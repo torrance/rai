@@ -12,6 +12,7 @@ from .search import resolve_location, widen
 from .store import Store, citation, loc_label
 
 NEAR_THRESHOLD = 95.0
+ELISION = re.compile(r"\s*(?:\.{3,}|\u2026)\s*")
 
 _TRANSLATE = str.maketrans(
     {
@@ -56,6 +57,62 @@ def _block_at(spans: list[tuple[int, int]], offset: int) -> int:
     return index
 
 
+def _elided_span(text: str, q: str) -> tuple[int, int] | None:
+    """Find a continuous source span the quote matches apart from omitted words.
+
+    Writers often quote around a mid-sentence attribution ("X," Name says,
+    "Y") without marking the omission. The words are in the source, but the
+    quote is not verbatim, so ``partial_ratio`` can fall below the near
+    threshold. Returning the actual span lets the caller correct the quote
+    instead of wrongly concluding the passage is absent.
+    """
+    if len(q) < 40:
+        return None
+    # Explicit ellipses are the writer marking the omission: verify each
+    # segment appears in order and return the whole span.
+    segments = [s.strip() for s in ELISION.split(q) if s.strip()]
+    if len(segments) >= 2:
+        start = end = None
+        pos = 0
+        for segment in segments:
+            at = text.find(segment, pos)
+            if at < 0:
+                break
+            if start is None:
+                start = at
+            end = at + len(segment)
+            pos = end
+        else:
+            if start is not None and end is not None and end - start <= 2000:
+                return start, end
+    # An unmarked omission: a verbatim prefix and suffix with a small gap
+    # between them in the source. The same words can occur elsewhere (a
+    # bibliography, a repeated phrase), so try every occurrence of each prefix
+    # until one has the suffix close behind it.
+    for length in range(min(len(q), 400), 7, -1):
+        prefix = q[:length]
+        at = text.find(prefix)
+        occurrences = 0
+        while at >= 0 and occurrences < 100:
+            occurrences += 1
+            for suffix_length in range(min(len(q) - length, 400), 23, -1):
+                suffix = q[-suffix_length:]
+                suffix_at = text.find(suffix, at + length)
+                if suffix_at < 0:
+                    continue
+                gap = suffix_at - (at + length)
+                if (
+                    0 < gap <= 80
+                    and length + suffix_length >= 40
+                    and length + suffix_length >= 0.5 * len(q)
+                ):
+                    return at, suffix_at + len(suffix)
+                # A shorter suffix starts later, so the gap only grows.
+                break
+            at = text.find(prefix, at + 1)
+    return None
+
+
 def _search(blocks: list[Any], quote: str) -> dict[str, Any] | None:
     text, spans = _joined(blocks)
     q = normalise(quote).strip("\"' ")
@@ -70,6 +127,11 @@ def _search(blocks: list[Any], quote: str) -> dict[str, Any] | None:
     if at >= 0:
         i = _block_at(spans, at)
         return {"status": "exact", "block": blocks[i], "actual": None}
+    span = _elided_span(text, q)
+    if span:
+        start, end = span
+        i = _block_at(spans, start)
+        return {"status": "near", "block": blocks[i], "actual": text[start:end]}
     alignment = fuzz.partial_ratio_alignment(q, text)
     if alignment and alignment.score >= NEAR_THRESHOLD:
         actual = text[alignment.dest_start : alignment.dest_end]
@@ -102,7 +164,13 @@ def verify_quote(
     if found is None:
         return {
             "status": "not_found",
-            "advice": "Don't use this quote. Paraphrase from a passage you've read.",
+            "advice": (
+                "The wording is not verbatim in this source. The passage may "
+                "still be present with a different start point or an omitted "
+                "clause: check it with read_location and quote exactly, marking "
+                "any omission with an ellipsis. Do not conclude it is absent "
+                "from not_found alone."
+            ),
         }
     where = loc_label([found["block"]])
     status = "elsewhere" if loc else found["status"]

@@ -147,7 +147,8 @@ def make_server(project: Project) -> FastMCP:
         """Check a quotation against the source text.
 
         Returns status exact | near (with the real wording to use instead) |
-        elsewhere (with the right location) | not_found (do not use it).
+        elsewhere (with the right location) | not_found (the wording is not
+        verbatim: check read_location before concluding the passage is absent).
         """
         s = store()
         try:

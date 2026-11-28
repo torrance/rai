@@ -440,8 +440,11 @@ answer or report, with [@cite_key, location]
 - `read_location` widens around a page or paragraph and returns a citation and
   a `seq` range.
 - `verify_quote` normalises punctuation/hyphenation, then checks exactly, then
-  fuzzily (≥95 similarity). `near` returns the real wording; `elsewhere` gives
-  the right location; `not_found` means do not use it.
+  fuzzily (≥95 similarity). It also recognises omitted clauses, with or without
+  an explicit ellipsis, and returns the source's full wording so the quote can be
+  corrected. `near` returns the real wording; `elsewhere` gives the right
+  location; `not_found` means the wording is not verbatim, not that the passage is
+  absent: check `read_location` and re-quote before concluding it is missing.
 - Citations are `[@cite_key, location]`, copied from tool output. In reports,
   quotations are written `"exact words" [@key, p. 79]`; that is the form
   `rai check` verifies.

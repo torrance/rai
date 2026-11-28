@@ -111,6 +111,62 @@ def test_search_read_and_verify(project, fake_ollama):
     store.close()
 
 
+def test_verify_quote_corrects_an_unmarked_mid_sentence_omission(project, fake_ollama):
+    (project.sources_local_dir / "quoting.md").write_text(
+        "# Quoting\n\n"
+        'A note mentions "meditations on anarchism, radical democracy and violence" '
+        "before the passage that matters.\n\n"
+        'Critics dismiss the positioning. "Even in most convivial communities," '
+        'Ruth Kinna points out, "individuals will organize themselves in ways that '
+        "advantage some members over others. When it comes to decision-making, "
+        'the more articulate, charismatic or knowledgeable are likely to dominate."\n\n'
+        'In the same vein, "Anarchism," he declares, "represents not the most '
+        "radical form of democracy, but an altogether different paradigm of "
+        'collective action."\n'
+    )
+    (project.sources_local_dir / "quoting.md.yaml").write_text(
+        "title: Quoting\nauthors: [A. Writer]\nyear: 2024\ncite_key: quoting2024\n"
+    )
+    ingest_local(project, say=lambda _: None)
+    store = Store(project)
+    try:
+        elided = verify_quote(
+            store,
+            "quoting2024",
+            '"Even in most convivial communities, individuals will organize '
+            "themselves in ways that advantage some members over others. When it "
+            "comes to decision-making, the more articulate, charismatic or "
+            'knowledgeable are likely to dominate"',
+        )
+        assert elided["status"] == "near"
+        assert "ruth kinna points out" in elided["actual_wording"]
+        marked = verify_quote(
+            store,
+            "quoting2024",
+            '"Even in most convivial communities," … "individuals will organize '
+            'themselves in ways that advantage some members over others."',
+        )
+        assert marked["status"] == "near"
+        assert "ruth kinna points out" in marked["actual_wording"]
+        # The same short prefix occurs earlier in the source; the verifier must
+        # keep looking until the suffix is close behind it.
+        gordon = verify_quote(
+            store,
+            "quoting2024",
+            '"Anarchism, represents not the most radical form of democracy, but an '
+            'altogether different paradigm of collective action."',
+        )
+        assert gordon["status"] == "near"
+        assert "he declares" in gordon["actual_wording"]
+        absent = verify_quote(
+            store, "quoting2024", "nothing like this is in the source at all"
+        )
+        assert absent["status"] == "not_found"
+        assert "not verbatim" in absent["advice"]
+    finally:
+        store.close()
+
+
 def test_search_can_be_restricted_and_balanced_across_sources(project, fake_ollama):
     _ingest(project)
     (project.sources_local_dir / "other.md").write_text(
