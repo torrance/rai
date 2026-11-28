@@ -158,10 +158,23 @@ def test_verify_quote_corrects_an_unmarked_mid_sentence_omission(project, fake_o
         )
         assert gordon["status"] == "near"
         assert "he declares" in gordon["actual_wording"]
+        nearest = verify_quote(
+            store,
+            "quoting2024",
+            '"Even in most convivial communities, Ruth Kinna notes, individuals '
+            'will arrange themselves to benefit a few members."',
+        )
+        assert nearest["status"] == "not_found"
+        assert nearest["overlap"] >= 70
+        assert "convivial" in nearest["nearest_match"]
+        assert nearest["nearest_citation"].startswith("[@quoting2024")
+        assert nearest["nearest_match"].lstrip('"').startswith("even")
+        assert "nearest_location" in nearest
         absent = verify_quote(
             store, "quoting2024", "nothing like this is in the source at all"
         )
         assert absent["status"] == "not_found"
+        assert "nearest_match" not in absent
         assert "not verbatim" in absent["advice"]
     finally:
         store.close()
@@ -267,6 +280,102 @@ def test_read_location_toc_handles_sources_without_headings(project):
     toc = read_location(store, source_id, "toc")
     assert toc["headings"] == [] and "No headings were extracted" in toc["text"]
     assert "error" in read_location(store, "missing", "toc")
+    store.close()
+
+
+def test_read_location_accepts_the_locations_toc_prints(project):
+    store = Store(project)
+    cur = store.conn.execute(
+        "INSERT INTO sources(key, title, cite_key) VALUES('local:sections', 'S', 's')"
+    )
+    source_id = cur.lastrowid
+    store.conn.executemany(
+        "INSERT INTO blocks(source_id, seq, kind, text, anchor) VALUES(?,?,?,?,?)",
+        [
+            (
+                source_id,
+                0,
+                "heading",
+                "Anarchist Reclamation",
+                "Anarchist Reclamation",
+            ),
+            (source_id, 1, "paragraph", "The text under the heading.", None),
+        ],
+    )
+    store.conn.commit()
+    toc = read_location(store, source_id, "toc")
+    location = toc["headings"][0]["location"]
+    assert location == "section 'Anarchist Reclamation'"
+    read = read_location(store, source_id, location, radius=0)
+    assert "error" not in read
+    assert "text under the heading" in read["text"]
+    bare = read_location(store, source_id, "Anarchist Reclamation", radius=0)
+    assert "text under the heading" in bare["text"]
+    store.close()
+
+
+def test_chapter_paragraph_ranges_resolve_to_the_whole_range(project):
+    store = Store(project)
+    cur = store.conn.execute(
+        "INSERT INTO sources(key, title, cite_key) VALUES('local:ch', 'C', 'c')"
+    )
+    source_id = cur.lastrowid
+    store.conn.executemany(
+        "INSERT INTO blocks(source_id, seq, kind, text, chapter, para) "
+        "VALUES(?,?,?,?,?,?)",
+        [(source_id, seq, "paragraph", f"p{seq}", 8, seq) for seq in range(35, 46)],
+    )
+    store.conn.commit()
+    assert resolve_location(store, source_id, "ch. 8, paras 36-44") == (36, 44)
+    assert resolve_location(store, source_id, "chapter 8, paragraphs 36-44") == (
+        36,
+        44,
+    )
+    # A reversed or absent range must fail, not fall back to one paragraph.
+    assert resolve_location(store, source_id, "ch. 8, paras 44-36") is None
+    assert resolve_location(store, source_id, "ch. 9, paras 1-4") is None
+    store.close()
+
+
+def test_bare_heading_titles_win_over_directive_words(project):
+    store = Store(project)
+    cur = store.conn.execute(
+        "INSERT INTO sources(key, title, cite_key) VALUES('local:heads', 'H', 'h')"
+    )
+    source_id = cur.lastrowid
+    store.conn.executemany(
+        "INSERT INTO blocks(source_id, seq, kind, text, anchor) VALUES(?,?,?,?,?)",
+        [
+            (source_id, 0, "heading", "Chapter Overview", "Chapter Overview"),
+            (source_id, 1, "heading", "Section Overview", "Section Overview"),
+            (source_id, 2, "heading", "100X Renewable", "100X Renewable"),
+            (source_id, 3, "heading", "100% Renewable", "100% Renewable"),
+        ],
+    )
+    store.conn.commit()
+    assert resolve_location(store, source_id, "Section Overview") == (1, 21)
+    assert resolve_location(store, source_id, "section 'Chapter Overview'") == (0, 20)
+    # LIKE wildcards in a title must be literal.
+    assert resolve_location(store, source_id, "100% Renewable") == (3, 23)
+    store.close()
+
+
+def test_a_missing_location_error_shows_the_toc_headings(project):
+    store = Store(project)
+    cur = store.conn.execute(
+        "INSERT INTO sources(key, title, cite_key) VALUES('local:err', 'E', 'e')"
+    )
+    source_id = cur.lastrowid
+    store.conn.execute(
+        "INSERT INTO blocks(source_id, seq, kind, text, anchor) "
+        "VALUES(?, 0, 'heading', 'Anarchist Reclamation', 'Anarchist Reclamation')",
+        (source_id,),
+    )
+    store.conn.commit()
+    result = read_location(store, source_id, "no such place", radius=0)
+    assert "error" in result
+    assert "Anarchist Reclamation" in result["error"]
+    assert "toc" in result["error"]
     store.close()
 
 

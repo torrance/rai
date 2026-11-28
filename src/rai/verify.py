@@ -12,6 +12,8 @@ from .search import resolve_location, widen
 from .store import Store, citation, loc_label
 
 NEAR_THRESHOLD = 95.0
+NEAREST_THRESHOLD = 70.0
+MIN_NEAREST = 12
 ELISION = re.compile(r"\s*(?:\.{3,}|\u2026)\s*")
 
 _TRANSLATE = str.maketrans(
@@ -113,11 +115,24 @@ def _elided_span(text: str, q: str) -> tuple[int, int] | None:
     return None
 
 
-def _search(blocks: list[Any], quote: str) -> dict[str, Any] | None:
+def _snap(text: str, start: int, end: int) -> tuple[int, int]:
+    """Grow a span to word boundaries so the nearest text can be re-quoted."""
+    if start > 0 and not text[start - 1].isspace():
+        # The fuzzy alignment began inside a word; skip the clipped fragment.
+        while start < len(text) and not text[start].isspace():
+            start += 1
+        while start < len(text) and text[start].isspace():
+            start += 1
+    while end < len(text) and not text[end].isspace():
+        end += 1
+    return start, end
+
+
+def _search(blocks: list[Any], quote: str) -> dict[str, Any]:
     text, spans = _joined(blocks)
     q = normalise(quote).strip("\"' ")
     if not q or not text:
-        return None
+        return {"status": "none", "nearest": None}
     at = text.find(q)
     if at < 0:
         # Writers often include or omit a final full stop inside the quotation.
@@ -137,7 +152,17 @@ def _search(blocks: list[Any], quote: str) -> dict[str, Any] | None:
         actual = text[alignment.dest_start : alignment.dest_end]
         i = _block_at(spans, alignment.dest_start)
         return {"status": "near", "block": blocks[i], "actual": actual}
-    return None
+    nearest = None
+    if alignment and alignment.score >= NEAREST_THRESHOLD:
+        start, end = _snap(text, alignment.dest_start, alignment.dest_end)
+        if end - start >= MIN_NEAREST:
+            index = _block_at(spans, start)
+            nearest = {
+                "block": blocks[index],
+                "actual": text[start:end],
+                "score": alignment.score,
+            }
+    return {"status": "none", "nearest": nearest}
 
 
 def verify_quote(
@@ -152,7 +177,7 @@ def verify_quote(
         if span:
             first, last = widen(store, sid, *span, radius=1)
             found = _search(store.blocks(sid, first, last), quote)
-            if found:
+            if found["status"] != "none":
                 where = loc_label([found["block"]])
                 return {
                     "status": found["status"],
@@ -160,9 +185,11 @@ def verify_quote(
                     "location": where,
                     "actual_wording": found["actual"],
                 }
-    found = _search(store.blocks(sid), quote)
-    if found is None:
-        return {
+    blocks = store.blocks(sid)
+    found = _search(blocks, quote)
+    if found["status"] == "none":
+        nearest = found.get("nearest")
+        result: dict[str, Any] = {
             "status": "not_found",
             "advice": (
                 "The wording is not verbatim in this source. The passage may "
@@ -172,6 +199,20 @@ def verify_quote(
                 "from not_found alone."
             ),
         }
+        if nearest:
+            where = loc_label([nearest["block"]])
+            result.update(
+                overlap=round(float(nearest["score"]), 1),
+                nearest_match=nearest["actual"],
+                nearest_location=where,
+                nearest_citation=citation(source, where),
+            )
+            result["advice"] = (
+                "The wording is not verbatim. The closest passage is at "
+                f"{where}: {nearest['actual']!r}. Check it with read_location "
+                "and quote exactly, marking any omission with an ellipsis."
+            )
+        return result
     where = loc_label([found["block"]])
     status = "elsewhere" if loc else found["status"]
     return {

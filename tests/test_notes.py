@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 import anyio
 from typer.testing import CliRunner
 
@@ -363,6 +365,10 @@ def call(server, name, **arguments):
     return anyio.run(lambda: server.call_tool(name, arguments))
 
 
+def payload(result):
+    return json.loads(result.content[0].text)
+
+
 def test_note_tools_round_trip_through_the_server(project, fake_ollama):
     server = make_server(project)
     saved = call(
@@ -401,8 +407,47 @@ def test_save_notes_batch_reports_each_entry(project, fake_ollama):
             {"title": "Missing abstract"},
         ],
     )
-    assert "saved" in str(result) and "errors" in str(result)
+    assert payload(result)["saved"] == 2
+    assert payload(result)["errors"] == 1
     assert [n["id"] for n in ledger.list_notes(project)] == ["N2", "N1"]
+
+
+def test_save_notes_explains_a_misplaced_required_field(project, fake_ollama):
+    server = make_server(project)
+    result = call(
+        server,
+        "save_notes",
+        notes=[
+            {"title": "Nested", "links": {"abstract": "A gist in the wrong place."}},
+        ],
+    )
+    text = str(result)
+    assert "sibling" in text
+    assert "links.abstract" in text
+    assert "Received keys" in text
+    assert ledger.list_notes(project) == []
+    nested_title = call(
+        server,
+        "save_notes",
+        notes=[{"abstract": "A gist.", "links": {"title": "Nested"}}],
+    )
+    assert "links.title" in str(nested_title)
+
+
+def test_save_notes_rejects_null_and_non_string_required_fields(project, fake_ollama):
+    server = make_server(project)
+    result = call(
+        server,
+        "save_notes",
+        notes=[
+            {"title": None, "abstract": "A gist."},
+            {"title": "Looks valid", "abstract": 0},
+            {"title": "Real", "abstract": "A real gist."},
+        ],
+    )
+    data = payload(result)
+    assert data["saved"] == 1 and data["errors"] == 2
+    assert [n["title"] for n in ledger.list_notes(project)] == ["Real"]
 
 
 def test_saving_a_note_refreshes_the_brief_count(project, fake_ollama):

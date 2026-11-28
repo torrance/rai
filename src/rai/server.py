@@ -293,6 +293,30 @@ def make_server(project: Project) -> FastMCP:
             build_brief(project)
         return result
 
+    def _note_text(value: Any) -> str:
+        return value.strip() if isinstance(value, str) else ""
+
+    def _missing_field(entry: dict, field: str) -> str:
+        """Explain a missing required field, including where it actually is."""
+        label = (
+            "A note needs a title"
+            if field == "title"
+            else "A note needs an abstract: a one- or two-sentence gist"
+        )
+        places = []
+        for key, value in entry.items():
+            if isinstance(value, dict) and _note_text(value.get(field)):
+                places.append(f"{key}.{field}")
+            elif isinstance(value, list):
+                for index, item in enumerate(value):
+                    if isinstance(item, dict) and _note_text(item.get(field)):
+                        places.append(f"{key}[{index}].{field}")
+        message = f"{label} as a sibling of the other note fields."
+        message += " Received keys: " + ", ".join(sorted(map(str, entry))) + "."
+        if places:
+            message += f" Found {field!r} under {places[0]}."
+        return message
+
     @mcp.tool()
     def save_notes(notes: list[dict]) -> dict:
         """Record several working notes in one call (for /remember).
@@ -309,11 +333,24 @@ def make_server(project: Project) -> FastMCP:
                 results.append({"ok": False, "error": "Each note must be an object."})
                 errors += 1
                 continue
+            title = _note_text(entry.get("title"))
+            abstract = _note_text(entry.get("abstract"))
+            if not title or not abstract:
+                results.append(
+                    {
+                        "ok": False,
+                        "error": _missing_field(
+                            entry, "title" if not title else "abstract"
+                        ),
+                    }
+                )
+                errors += 1
+                continue
             result = ledger.create_note(
                 project,
-                title=str(entry.get("title", "")),
-                abstract=str(entry.get("abstract", "")),
-                body=str(entry.get("body", "")),
+                title=title,
+                abstract=abstract,
+                body=_note_text(entry.get("body")),
                 sources=entry.get("sources"),
                 evidence=entry.get("evidence"),
                 links=entry.get("links"),

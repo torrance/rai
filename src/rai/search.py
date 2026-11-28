@@ -134,10 +134,7 @@ def search(
     for cid in ranked:
         chunk = store.conn.execute("SELECT * FROM chunks WHERE id=?", (cid,)).fetchone()
         source_id = chunk["source_id"]
-        if (
-            per_source_limit
-            and per_source.get(source_id, 0) >= per_source_limit
-        ):
+        if per_source_limit and per_source.get(source_id, 0) >= per_source_limit:
             continue
         source = store.source(source_id)
         words = chunk["text"].split()
@@ -169,7 +166,32 @@ BARE_PAGE_SPAN = re.compile(
     r"^[A-Za-z0-9]+(?:\s*[-\u2013]\s*[A-Za-z0-9]+)?"
     r"(?:\s*,\s*[A-Za-z0-9]+(?:\s*[-\u2013]\s*[A-Za-z0-9]+)?)*$"
 )
-CHAPTER_RE = re.compile(r"ch(?:apter)?\.?\s*(\d+)(?:\D+(\d+))?", re.IGNORECASE)
+CHAPTER_RE = re.compile(r"\bch(?:apter)?\.?\s*(\d+)(?:\D+(\d+))?", re.IGNORECASE)
+CHAPTER_PARA_RANGE_RE = re.compile(
+    r"ch(?:apter)?\.?\s*(\d+)\s*,?\s*(?:para(?:graph)?)s?\.?\s*"
+    r"(\d+)\s*[-\u2013]\s*(\d+)",
+    re.IGNORECASE,
+)
+SECTION_RE = re.compile(
+    r"^(?:section|heading|anchor)\s*:?\s*"
+    r"['\"\u2018\u2019\u201c\u201d]?(.+?)['\"\u2018\u2019\u201c\u201d]?\s*$",
+    re.IGNORECASE,
+)
+
+
+def _heading_span(store: Store, source_id: int, name: str) -> tuple[int, int] | None:
+    name = name.strip().strip("'\"\u2018\u2019\u201c\u201d").strip()
+    if not name:
+        return None
+    escaped = name.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    row = store.conn.execute(
+        "SELECT seq FROM blocks WHERE source_id=? AND kind='heading' "
+        "AND text LIKE ? ESCAPE '\\' ORDER BY seq LIMIT 1",
+        (source_id, f"%{escaped}%"),
+    ).fetchone()
+    if row:
+        return row["seq"], row["seq"] + 20
+    return None
 
 
 def _page_parts(loc: str) -> list[tuple[str, str]] | None:
@@ -288,9 +310,7 @@ def resolve_location_parts(
     spans = [
         (span[2], span[3])
         for first_label, last_label in parts
-        if (
-            span := _page_part_range(store, source_id, first_label, last_label)
-        )
+        if (span := _page_part_range(store, source_id, first_label, last_label))
         is not None
     ]
     return spans or None
@@ -303,9 +323,7 @@ def _page_span(store: Store, source_id: int, loc: str) -> tuple[int, int] | None
     ranges = [
         span
         for first_label, last_label in parts
-        if (
-            span := _page_part_range(store, source_id, first_label, last_label)
-        )
+        if (span := _page_part_range(store, source_id, first_label, last_label))
         is not None
     ]
     if not ranges:
@@ -332,6 +350,24 @@ def resolve_location(store: Store, source_id: int, loc: str) -> tuple[int, int] 
         parts = loc[4:].split("-")
         first = int(parts[0])
         return first, int(parts[1]) if len(parts) > 1 else first
+    if m := SECTION_RE.match(loc):
+        # A real heading can itself begin with "Section"/"Heading"/"Anchor";
+        # try the full string before treating the word as a directive.
+        span = _heading_span(store, source_id, loc)
+        if span is None:
+            span = _heading_span(store, source_id, m.group(1))
+        if span is not None:
+            return span
+    if m := CHAPTER_PARA_RANGE_RE.search(loc):
+        chapter = int(m.group(1))
+        row = conn.execute(
+            "SELECT min(seq) a, max(seq) b FROM blocks WHERE source_id=? "
+            "AND chapter=? AND para BETWEEN ? AND ?",
+            (source_id, chapter, int(m.group(2)), int(m.group(3))),
+        ).fetchone()
+        # Do not fall through to the single-paragraph parser: a reversed or
+        # absent range must fail rather than silently return another passage.
+        return (row["a"], row["b"]) if row and row["a"] is not None else None
     if m := CHAPTER_RE.search(loc):
         chapter = int(m.group(1))
         sql = (
@@ -357,13 +393,9 @@ def resolve_location(store: Store, source_id: int, loc: str) -> tuple[int, int] 
         if row and row["a"] is not None:
             return row["a"], row["b"]
     if loc:
-        row = conn.execute(
-            "SELECT seq FROM blocks WHERE source_id=? AND kind='heading' "
-            "AND text LIKE ? ORDER BY seq LIMIT 1",
-            (source_id, f"%{loc}%"),
-        ).fetchone()
-        if row:
-            return row["seq"], row["seq"] + 20
+        span = _heading_span(store, source_id, loc)
+        if span is not None:
+            return span
     return None
 
 
@@ -439,9 +471,13 @@ def outline(store: Store, source_ref: str | int) -> dict[str, Any]:
             }
         )
         lines.append(f"{'  ' * (level - 1)}- {row['text']} ({location})")
-    text = "\n".join(lines) if lines else (
-        "No headings were extracted for this source. Use page, paragraph or "
-        "seq: locations instead."
+    text = (
+        "\n".join(lines)
+        if lines
+        else (
+            "No headings were extracted for this source. Use page, paragraph or "
+            "seq: locations instead."
+        )
     )
     return {
         "source_id": source["id"],
@@ -467,11 +503,16 @@ def read_location(
         return outline(store, source_ref)
     span = resolve_location(store, source["id"], loc)
     if span is None:
-        return {
-            "error": f"Couldn't find location {loc!r} in {source['cite_key']}. "
-            "Use the location from a search result, e.g. 'p. 79', 'ch. 4 para 12', "
-            "'seq:120', or 'toc' for the source's outline."
-        }
+        headings = outline(store, source_ref).get("headings", [])[:5]
+        examples = ", ".join(f"{h['title']!r} ({h['location']})" for h in headings)
+        hint = (
+            f"Couldn't find location {loc!r} in {source['cite_key']}. "
+            "Use a page, paragraph, chapter, seq: number or heading title; "
+            "'toc' lists them with their locations."
+        )
+        if examples:
+            hint += f" Some headings: {examples}."
+        return {"error": hint}
     first, last = widen(store, source["id"], *span, radius=radius)
     blocks = store.blocks(source["id"], first, last)
     text, shown, truncated = format_blocks(blocks, max_tokens)
