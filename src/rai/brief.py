@@ -168,9 +168,11 @@ def build_brief(project: Project) -> str:
     parts.append(
         "## Where to look\n"
         "- read_notes: corpus_map, manuscript_map, chapter_note (file=), claims, "
-        "objections, decisions, reading, sources, candidates, notes\n"
+        "objections, decisions, reading, sources, candidates, pairings, notes\n"
         "- read_note (id) and search_notes: working notes are prior thinking, "
         "not source evidence\n"
+        "- read_notes(\"pairings\"): sources already cited together in notes, "
+        "claims or reports\n"
         "- read_card: a source's card\n"
         "- The writer's decisions reach you only through conversation: record "
         "them with the tools as they are made"

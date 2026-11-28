@@ -801,6 +801,9 @@ sources into a costly model.
 - A card is a model's reading, not the source itself. For facts and quotes,
   read the location and verify.
 - The corpus map is a map, not proof. Use it to decide where to look.
+  `read_notes("pairings")` lists source pairs the project already cites
+  together in notes, claims or reports; it shows the evidence, not a verdict
+  that the connection is new.
 - The system does not write or rewrite your prose.
 - Zotero is read-only. Adding a candidate to the library is your action.
 - Web and paper search are opt-in; the assistant does not browse on its own.
@@ -852,7 +855,7 @@ Useful commands:
 | `rai brief` | Rebuild the briefing |
 | `rai status` | Flagged sources, stale notes, claims, objections, decisions, unknown citations |
 | `rai check` | Verify quotes in reports and cards |
-| `rai show` | Print internal notes (`brief`, `corpus_map`, `manuscript_map`, etc.) |
+| `rai show` | Print internal notes (`brief`, `corpus_map`, `manuscript_map`, `pairings`, etc.) |
 | `rai inspect` | Print a source's extracted blocks and locations |
 | `rai config` | Show every setting in force and which file set it |
 | `rai sync` | Regenerate OpenCode config/agents/hook from settings |
@@ -903,6 +906,7 @@ Useful commands:
 | `claims.py` | Claims ledger rendering/status |
 | `ledger.py` | JSONL objections/decisions/reading/candidates/sessions/working notes |
 | `note_search.py` | Derived working-note index and hybrid note search |
+| `pairings.py` | Deterministic source pairs already cited together |
 | `candidates.py` | Candidate lookup, full text, reading list |
 | `brief.py` | Deterministic session briefing |
 | `notes.py` | Read-only views of internal notes and working notes |

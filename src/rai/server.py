@@ -222,8 +222,9 @@ def make_server(project: Project) -> FastMCP:
         draft path) | claims | objections (optionally file=, and status= open,
         will_address, answered, dismissed or unresolved) | decisions | reading |
         sources | candidates | sessions (summaries of past conversations, newest
-        first; limit= how many, default 5) | notes (working notes; status=
-        active, deleted or all; source= filters by cite key) | note (with
+        first; limit= how many, default 5) | pairings (library sources already
+        cited together in notes, claims or reports) | notes (working notes;
+        status= active, deleted or all; source= filters by cite key) | note (with
         note_id=, e.g. N7; include_deleted=True for an archived note).
         """
         return notes_view.read_notes(

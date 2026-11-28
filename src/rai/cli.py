@@ -601,7 +601,7 @@ def show(
         typer.Argument(
             help="brief, corpus_map, manuscript_map, chapter_note, claims, "
             "objections, decisions, reading, sources, candidates, sessions, "
-            "notes or note"
+            "pairings, notes or note"
         ),
     ],
     target: Annotated[str, typer.Argument(help="For note: the id, e.g. N7")] = "",
@@ -615,7 +615,10 @@ def show(
     ] = "",
     limit: Annotated[
         int,
-        typer.Option(help="For sessions or notes: how many, newest first"),
+        typer.Option(
+            help="For sessions, notes or pairings: how many (sessions default 5, "
+            "pairings 12)"
+        ),
     ] = 0,
     source: Annotated[
         str, typer.Option(help="For notes: only those citing this cite key")

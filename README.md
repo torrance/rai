@@ -769,6 +769,7 @@ rai show candidates
 rai show sessions             # summaries of past conversations; --limit 20 for more
 rai show notes                # the assistant's working notes; --status deleted, --status all
 rai show note N7              # one note in full; --history for its revisions
+rai show pairings             # sources the project already cites together
 rai show corpus_map            # also: brief, manuscript_map, chapter_note --file ..., claims
 ```
 
@@ -898,7 +899,7 @@ Run any command inside a project, or pass `--project PATH` first:
 | `rai new NAME [--title T] [--collection C] [--tag T ...] [--path P] [--no-git]` | Create a project from the template |
 | `rai doctor` | Check Ollama and the OpenCode Go model list, every stage model (local and OpenCode Go), keys, Zotero, pandoc, sqlite-vec, OpenCode, and that project files match the settings |
 | `rai config` | Show every setting in force and which file set it |
-| `rai show WHAT [--file F] [--status S] [--limit N]` | Print an internal note: brief, corpus_map, manuscript_map, chapter_note, claims, objections, decisions, reading, sources, candidates, sessions, notes, or note ID (with `--history`, `--include-deleted`) |
+| `rai show WHAT [--file F] [--status S] [--limit N]` | Print an internal note: brief, corpus_map, manuscript_map, chapter_note, claims, objections, decisions, reading, sources, candidates, sessions, pairings, notes, or note ID (with `--history`, `--include-deleted`) |
 | `rai sync [--check] [--force] [--all]` | Bring `opencode.jsonc`, `AGENTS.md`, the agent and command files and the git hook up to date, keeping your edits |
 | `rai ingest` | Index the project's Zotero scope (adds, updates, removes) |
 | `rai ingest --tag T [--tag U] [--match any\|all]` | Only items with these tags, this run only (never removes) |

@@ -10,6 +10,7 @@ import json
 from pathlib import Path
 
 from . import ledger
+from . import pairings as pairings_view
 from .config import Project
 from .store import Store, authors_list
 
@@ -27,6 +28,7 @@ WHAT = {
     "sessions": "past conversations: what was discussed, understood, where it stopped",
     "notes": "working notes: durable, revisable knowledge the assistant recorded",
     "note": "one working note in full (note_id=), with evidence and links",
+    "pairings": "library sources already cited together in notes, claims or reports",
 }
 NOT_BUILT = "Not built yet. Run `rai refresh`."
 
@@ -233,6 +235,28 @@ def note_history_text(project: Project, note_id: str) -> str:
     return "\n".join(out)
 
 
+def _pairings(project: Project, limit: int) -> str:
+    if not project.db_path.exists():
+        return "No sources indexed yet. Run `rai ingest` or `rai refresh`."
+    items = pairings_view.build_pairings(project)
+    if not items:
+        return (
+            "No source pairings are evidenced yet. A pairing comes from a working "
+            "note, a cited claim or a report paragraph that puts two library "
+            "sources together."
+        )
+    shown = items[: pairings_view.resolve_limit(limit)]
+    out = []
+    for pair in shown:
+        plural = "s" if pair.count != 1 else ""
+        lines = [f"{pair.a} × {pair.b}  ({pair.count} mention{plural})"]
+        lines += [f"  - {context}" for context in pair.contexts]
+        out.append("\n".join(lines))
+    if len(items) > len(shown):
+        out.append(f'({len(items) - len(shown)} more; read_notes("pairings", limit=N))')
+    return "\n\n".join(out)
+
+
 def read_notes(
     project: Project,
     what: str,
@@ -307,5 +331,7 @@ def read_notes(
         if not target:
             return "note needs note_id= (for example N7)."
         return read_note(project, target, include_deleted)
+    if key == "pairings":
+        return _pairings(project, limit)
     options = ", ".join(WHAT)
     return f"Unknown notes {what!r}. Choose one of: {options}."

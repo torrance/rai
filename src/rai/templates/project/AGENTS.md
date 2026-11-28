@@ -63,8 +63,11 @@ files. The conversation is the only channel, so:
 - A briefing on the whole project is loaded automatically; read_notes("brief")
   if you can't see it.
 - read_notes(what): corpus_map, manuscript_map, chapter_note (with file=),
-  claims, objections, decisions, reading, sources, candidates, sessions, notes.
+  claims, objections, decisions, reading, sources, candidates, sessions,
+  pairings, notes.
 - read_note (id) and search_notes: the assistant's working notes.
+- read_notes("pairings"): sources already cited together in notes, claims or
+  reports; a survey of connections the project has already made.
 - read_card(cite_key): a source's card and how it bears on the project.
 - read_location(cite_key, "toc"): the source's full heading outline, with
   locations to pass back to read_location.

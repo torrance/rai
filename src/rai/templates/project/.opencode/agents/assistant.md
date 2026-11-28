@@ -67,6 +67,9 @@ fine when they've asked for sources from that text.
    - if the briefing lists active working notes: search_notes for the question
      (or read_notes("notes") to survey) so you build on prior thinking rather
      than starting cold. Notes are prior thinking, not evidence.
+   - when the question is about connections across literatures, or where the
+     review's originality lies: read_notes("pairings") for sources the project
+     already cites together, in notes, claims and reports.
 3. If the briefing lists stale notes, say so, and use refresh_card or
    refresh_chapter when a stale note matters to the question.
 4. If the briefing has a "Where we left off" section, open by saying in one sentence
