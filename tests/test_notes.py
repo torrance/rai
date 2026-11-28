@@ -119,6 +119,62 @@ def test_a_citation_key_rename_follows_into_notes(project):
     assert any(h["event"] == "rename" for h in ledger.note_history(project, "N1"))
 
 
+def test_a_rename_only_applies_to_notes_that_existed_when_it_happened(project):
+    note(project, title="Before", sources=["old"])
+    ledger.rename_note_sources(project, "old", "new")
+    note(project, title="After", sources=["old"])
+    assert ledger.note(project, "N1")["sources"] == ["new"]
+    assert ledger.note(project, "N2")["sources"] == ["old"]
+    assert not any(h["event"] == "rename" for h in ledger.note_history(project, "N2"))
+
+
+def test_a_rename_before_a_note_does_not_rewrite_it(project):
+    ledger._append(project, "notes", {"event": "rename", "from": "old", "to": "new"})
+    note(project, sources=["old"])
+    assert ledger.note(project, "N1")["sources"] == ["old"]
+    assert not any(h["event"] == "rename" for h in ledger.note_history(project, "N1"))
+
+
+def test_a_rename_collapsing_duplicate_sources_is_not_reported_as_a_change(project):
+    note(
+        project,
+        sources=["old", "new"],
+        evidence=[{"cite_key": "old", "location": "p. 1"}],
+    )
+    ledger.rename_note_sources(project, "old", "new")
+    assert ledger.note(project, "N1")["sources"] == ["new"]
+    ledger.revise_note(project, "N1", body="Changed.")
+    assert ledger.note_history(project, "N1")[-1]["changed"] == ["body"]
+
+
+def test_chained_renames_apply_in_order(project):
+    note(project, sources=["a"], evidence=[{"cite_key": "a", "location": "p. 1"}])
+    ledger.rename_note_sources(project, "a", "b")
+    ledger.rename_note_sources(project, "b", "c")
+    current = ledger.note(project, "N1")
+    assert current["sources"] == ["c"]
+    assert current["evidence"][0]["cite_key"] == "c"
+    renames = [
+        (h["from"], h["to"])
+        for h in ledger.note_history(project, "N1")
+        if h["event"] == "rename"
+    ]
+    assert renames == [("a", "b"), ("b", "c")]
+
+
+def test_a_revision_after_a_rename_does_not_report_source_changes(project):
+    note(
+        project,
+        sources=["old"],
+        evidence=[{"cite_key": "old", "location": "p. 1"}],
+    )
+    ledger.rename_note_sources(project, "old", "new")
+    ledger.revise_note(project, "N1", body="A new body.")
+    last = ledger.note_history(project, "N1")[-1]
+    assert last["event"] == "revise"
+    assert "sources" not in last["changed"] and "evidence" not in last["changed"]
+
+
 # Evidence ---------------------------------------------------------------------
 def test_evidence_quotes_are_verified_when_a_note_is_saved(project, fake_ollama):
     _ingest(project)

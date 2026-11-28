@@ -573,23 +573,32 @@ def _verify_evidence(
     return entries, warnings
 
 
-def _renamed(value: str, renames: list[tuple[str, str]]) -> str:
-    for old, new in renames:
-        if value == old:
-            value = new
-    return value
+def _rename_note(item: dict[str, Any], old: str, new: str) -> None:
+    """Rename a citation key in one note's sources and evidence."""
+    item["sources"] = list(
+        dict.fromkeys(new if key == old else key for key in item["sources"])
+    )
+    for entry in item["evidence"]:
+        if entry["cite_key"] == old:
+            entry["cite_key"] = new
+
+
+def _rename_state(state: dict[str, dict[str, Any]], old: str, new: str) -> None:
+    """Apply one citation-key rename to the notes that exist at that point."""
+    for item in state.values():
+        _rename_note(item, old, new)
 
 
 def notes_state(project: Project) -> dict[str, dict[str, Any]]:
-    """Every working note, with citation-key renames applied at read time."""
+    """Every working note, with citation-key renames applied chronologically."""
     state: dict[str, dict[str, Any]] = {}
-    renames: list[tuple[str, str]] = []
     for event in _events(project, "notes"):
         kind = event.get("event")
         if kind == "rename":
-            old, new = event.get("from", ""), event.get("to", "")
+            old = str(event.get("from", "")).strip()
+            new = str(event.get("to", "")).strip()
             if old and new:
-                renames.append((old, new))
+                _rename_state(state, old, new)
             continue
         note_id = str(event.get("id", "")).strip().upper()
         if not note_id:
@@ -631,12 +640,6 @@ def notes_state(project: Project) -> dict[str, dict[str, Any]]:
                 deleted_at=event["ts"][:10],
                 delete_note=str(event.get("note", "")).strip(),
             )
-    for item in state.values():
-        item["sources"] = list(
-            dict.fromkeys(_renamed(key, renames) for key in item["sources"])
-        )
-        for entry in item["evidence"]:
-            entry["cite_key"] = _renamed(entry["cite_key"], renames)
     return state
 
 
@@ -808,6 +811,15 @@ def delete_note(project: Project, note_id: str, note: str = "") -> dict[str, Any
     return {"ok": True, "id": note_id, "status": "deleted"}
 
 
+def _history_snapshot(event: dict[str, Any]) -> dict[str, Any]:
+    """A normalized copy of a create/revise/delete event for comparison."""
+    return {
+        **event,
+        "sources": _strings(event.get("sources")),
+        "evidence": _normalise_evidence(event.get("evidence")),
+    }
+
+
 def note_history(project: Project, note_id: str) -> list[dict[str, Any]]:
     """The create/revise/delete (and relevant rename) events for one note."""
     note_id = str(note_id or "").strip().upper()
@@ -819,7 +831,8 @@ def note_history(project: Project, note_id: str) -> list[dict[str, Any]]:
     for event in _events(project, "notes"):
         kind = event.get("event")
         if kind == "rename":
-            old, new = str(event.get("from", "")), str(event.get("to", ""))
+            old = str(event.get("from", "")).strip()
+            new = str(event.get("to", "")).strip()
             if not seen or not old or not new:
                 continue
             changed = []
@@ -831,6 +844,8 @@ def note_history(project: Project, note_id: str) -> list[dict[str, Any]]:
                 changed.append("evidence")
                 evidence_keys.discard(old)
                 evidence_keys.add(new)
+            if previous is not None:
+                _rename_note(previous, old, new)
             if changed:
                 out.append(
                     {
@@ -845,12 +860,13 @@ def note_history(project: Project, note_id: str) -> list[dict[str, Any]]:
         if str(event.get("id", "")).strip().upper() != note_id:
             continue
         seen = True
+        current = _history_snapshot(event)
         if kind in ("create", "revise"):
-            sources = {str(k) for k in event.get("sources", []) if str(k).strip()}
+            sources = set(current["sources"])
             evidence_keys = {
                 str(entry.get("cite_key", ""))
-                for entry in event.get("evidence", [])
-                if isinstance(entry, dict) and str(entry.get("cite_key", "")).strip()
+                for entry in current["evidence"]
+                if str(entry.get("cite_key", "")).strip()
             }
         changed = []
         if kind == "create":
@@ -859,7 +875,7 @@ def note_history(project: Project, note_id: str) -> list[dict[str, Any]]:
             changed = [
                 field
                 for field in NOTE_FIELDS
-                if event.get(field) != previous.get(field)
+                if current.get(field) != previous.get(field)
             ]
         out.append(
             {
@@ -871,7 +887,7 @@ def note_history(project: Project, note_id: str) -> list[dict[str, Any]]:
                 "changed": changed,
             }
         )
-        previous = event
+        previous = current
     return out
 
 
