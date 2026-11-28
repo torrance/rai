@@ -564,6 +564,13 @@ def status() -> None:
     say(f"Claims: {c.get('total', 0)} " + str(c.get("by_status", {})))
     say(f"Unresolved objections: {s.open_objections}; decisions: {s.decisions}")
     say(f"Working notes: {s.active_notes} active, {s.deleted_notes} deleted")
+    if s.notes_with_unverified_evidence:
+        typer.secho(
+            "Active notes with unverified stored evidence: "
+            + ", ".join(s.notes_with_unverified_evidence)
+            + " (`rai show note N`; `rai check` re-verifies quotations)",
+            fg="yellow",
+        )
     if s.notes_citing_missing_sources:
         typer.secho(
             "Working notes cite sources no longer in the library: "

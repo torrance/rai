@@ -434,6 +434,7 @@ def sessions(project: Project) -> list[dict[str, Any]]:
 # Working notes ---------------------------------------------------------------
 NOTE_LINK_KEYS = ("notes", "decisions", "objections", "sessions", "questions")
 NOTE_FIELDS = ("title", "abstract", "body", "sources", "evidence", "links")
+NOTE_VERIFIED = ("exact", "near", "elsewhere", "unverified")
 
 
 def _strings(values: Any) -> list[str]:
@@ -470,16 +471,29 @@ def _normalise_evidence(evidence: Any) -> list[dict[str, Any]]:
         key = str(entry.get("cite_key", "")).strip()
         if not key:
             continue
+        quote = str(entry.get("quote", "")).strip()
+        raw = str(entry.get("verified", "")).strip().lower()
+        if raw in NOTE_VERIFIED:
+            verified = raw
+        else:
+            # A quotation needs checking; a bare location is only a pointer.
+            verified = "unverified" if quote else ""
         out.append(
             {
                 "cite_key": key,
                 "location": str(entry.get("location", "")).strip(),
-                "quote": str(entry.get("quote", "")).strip(),
-                "verified": str(entry.get("verified", "unverified")).strip()
-                or "unverified",
+                "quote": quote,
+                "verified": verified,
             }
         )
     return out
+
+
+def evidence_needs_verification(entry: dict[str, Any]) -> bool:
+    """Whether an entry stores a quotation that was not verified."""
+    return entry.get("verified") == "unverified" and bool(
+        str(entry.get("quote", "")).strip()
+    )
 
 
 def _normalise_links(links: Any, known_notes: set[str]) -> dict[str, list[str]]:

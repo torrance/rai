@@ -197,6 +197,54 @@ def test_check_and_status_see_note_evidence(project, fake_ollama):
     status = compute(project)
     assert status.active_notes == 2 and status.deleted_notes == 0
     assert status.notes_citing_missing_sources == ["N2"]
+    assert status.notes_with_unverified_evidence == ["N2"]
+
+
+def test_the_survey_marks_unverified_evidence(project, fake_ollama):
+    _ingest(project)
+    note(
+        project,
+        evidence=[
+            {
+                "cite_key": "gone2020",
+                "location": "p. 2",
+                "quote": "a quotation with no home",
+            }
+        ],
+    )
+    assert "Evidence: 1 (1 unverified)" in read_notes(project, "notes")
+    assert compute(project).notes_with_unverified_evidence == ["N1"]
+    ledger.delete_note(project, "N1")
+    assert compute(project).notes_with_unverified_evidence == []
+
+
+def test_location_only_evidence_is_a_pointer_not_an_unverified_quote(project):
+    note(project, evidence=[{"cite_key": "writer2024", "location": "p. 2"}])
+    entry = ledger.note(project, "N1")["evidence"][0]
+    assert entry["quote"] == "" and entry["verified"] == ""
+    assert compute(project).notes_with_unverified_evidence == []
+    survey = read_notes(project, "notes")
+    assert "Evidence: 1" in survey and "unverified" not in survey
+    assert "(unverified)" not in read_note(project, "N1")
+
+
+def test_evidence_states_are_canonicalised():
+    entries = ledger._normalise_evidence(
+        [
+            {"cite_key": "a", "location": "p. 1"},
+            {"cite_key": "b", "location": "p. 2", "quote": "words"},
+            {"cite_key": "c", "location": "p. 3", "quote": "q", "verified": "Exact"},
+            {"cite_key": "d", "location": "p. 4", "verified": "unverified"},
+            {"cite_key": "e", "location": "p. 5", "quote": "q", "verified": "yes"},
+        ]
+    )
+    assert [entry["verified"] for entry in entries] == [
+        "",
+        "unverified",
+        "exact",
+        "unverified",
+        "unverified",
+    ]
 
 
 # Views and the briefing -------------------------------------------------------
@@ -206,6 +254,7 @@ def test_the_survey_and_full_note_views(project):
     assert "N1  Abolish markets or constrain them?" in survey
     assert "Hahnel treats markets as corrosive" in survey
     assert "Sources: writer2024" in survey
+    assert "Evidence:" not in survey
     full = read_note(project, "N1")
     assert "Abstract:" in full and "Body:" in full and "Created:" in full
     assert "No note" in read_note(project, "N9")

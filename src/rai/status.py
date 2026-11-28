@@ -33,6 +33,7 @@ class Status:
     active_notes: int = 0
     deleted_notes: int = 0
     notes_citing_missing_sources: list[str] = field(default_factory=list)
+    notes_with_unverified_evidence: list[str] = field(default_factory=list)
     note_index_problem: str = ""
     unknown_citations: list[str] = field(default_factory=list)
 
@@ -131,6 +132,16 @@ def compute(project: Project) -> Status:
             if note["status"] == "active"
             for key in note["sources"]
             if key not in known and not external(key)
+        }
+    )
+    s.notes_with_unverified_evidence = sorted(
+        {
+            note["id"]
+            for note in notes.values()
+            if note["status"] == "active"
+            and any(
+                ledger.evidence_needs_verification(entry) for entry in note["evidence"]
+            )
         }
     )
     from .note_search import index_problem

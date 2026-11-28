@@ -824,10 +824,12 @@ ledger as an archive, readable with an explicit flag, but are never reactivated 
 revised.
 
 Notes are prior thinking, not evidence. Facts still come from the sources, and
-quotations are still checked with `verify_quote`. `rai show notes` surveys them;
-`rai show note N7` prints one in full. Sparring may read and search notes so it
-doesn't re-raise a point you've already worked through. The Reader has no note access;
-the assistant passes anything relevant in its prompt.
+quotations are still checked with `verify_quote`. Each stored quotation carries its
+verification state (`exact`, `near`, `elsewhere` or `unverified`); `rai show note N7`
+prints it, and `rai status` flags active notes with unverified evidence. `rai show
+notes` surveys them; `rai show note N7` prints one in full. Sparring may read and
+search notes so it doesn't re-raise a point you've already worked through. The Reader
+has no note access; the assistant passes anything relevant in its prompt.
 
 ### Commands inside OpenCode
 

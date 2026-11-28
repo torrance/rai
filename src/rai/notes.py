@@ -155,6 +155,16 @@ def _notes_survey(project: Project, status: str, limit: int, source: str = "") -
         lines = [f"{note['id']}{marker}  {note['title']}", f"    {note['abstract']}"]
         if note["sources"]:
             lines.append(f"    Sources: {', '.join(note['sources'])}")
+        if note["evidence"]:
+            unverified = sum(
+                1
+                for entry in note["evidence"]
+                if ledger.evidence_needs_verification(entry)
+            )
+            detail = f"    Evidence: {len(note['evidence'])}"
+            if unverified:
+                detail += f" ({unverified} unverified)"
+            lines.append(detail)
         lines.append(f"    Revised: {note['revised']}")
         out.append("\n".join(lines))
     if len(items) > len(shown):
@@ -170,7 +180,9 @@ def _note_evidence(note: dict) -> str:
         line = f"  - [@{key}, {location}]" if location else f"  - [@{key}]"
         if entry.get("quote"):
             line += f' "{entry["quote"]}"'
-        if entry.get("verified"):
+        if entry.get("verified") == "unverified" and not entry.get("quote"):
+            line += " (quote dropped)"
+        elif entry.get("verified"):
             line += f" ({entry['verified']})"
         lines.append(line)
     return "\n".join(lines)
