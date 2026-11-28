@@ -18,6 +18,7 @@ import numpy as np
 from . import ledger
 from .config import Project, parse_ref
 from .embed import embed_query, embed_texts
+from .search import fts_query
 from .store import Store
 
 RRF_K = 60
@@ -26,11 +27,6 @@ CANDIDATES = 50
 # 1 - d^2/2. Below this, a "nearest" note is unrelated and only adds noise.
 MIN_SIMILARITY = 0.25
 _MAX_DISTANCE = (2 - 2 * MIN_SIMILARITY) ** 0.5
-
-
-def _fts_query(query: str) -> str:
-    terms = [t for t in re.findall(r"\w+", query.lower()) if len(t) > 1]
-    return " OR ".join(f'"{t}"' for t in terms)
 
 
 def _embed_text(note: dict[str, Any]) -> str:
@@ -345,7 +341,7 @@ def _vector_hits(
 def _keyword_hits(
     store: Store, query: str, pool: int = CANDIDATES, active_only: bool = True
 ) -> list[int]:
-    match = _fts_query(query)
+    match = fts_query(query)
     if not match:
         return []
     status_clause = " AND w.status = 'active'" if active_only else ""

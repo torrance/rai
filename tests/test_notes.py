@@ -100,6 +100,16 @@ def test_a_session_summary_can_point_at_notes(project):
     assert ledger.sessions(project)[0]["notes"] == ["N1"]
 
 
+def test_link_ids_are_normalised_but_question_labels_are_kept(project):
+    note(
+        project,
+        links={"questions": ["q4", "q1: platform discipline"], "decisions": ["d4"]},
+    )
+    links = ledger.note(project, "N1")["links"]
+    assert links["questions"] == ["Q4", "q1: platform discipline"]
+    assert links["decisions"] == ["D4"]
+
+
 def test_a_citation_key_rename_follows_into_notes(project):
     note(project, sources=["old"], evidence=[{"cite_key": "old", "location": "p. 1"}])
     assert ledger.rename_note_sources(project, "old", "new")["moved"] is True
@@ -167,6 +177,24 @@ def test_a_fuzzy_quote_found_elsewhere_keeps_the_source_wording(project, fake_ol
     assert entry["verified"] == "elsewhere"
     assert "largely illusory" in entry["quote"]
     assert entry["location"] != "p. 99"
+
+
+def test_revising_rechecks_evidence_after_a_source_is_ingested(project, fake_ollama):
+    note(
+        project,
+        evidence=[
+            {
+                "cite_key": "writer2024",
+                "location": "para 3",
+                "quote": "flexibility is largely illusory",
+            }
+        ],
+    )
+    assert ledger.note(project, "N1")["evidence"][0]["verified"] == "unverified"
+    _ingest(project)
+    revised = ledger.revise_note(project, "N1", body="A revised body.")
+    assert revised["ok"]
+    assert ledger.note(project, "N1")["evidence"][0]["verified"] == "exact"
 
 
 def test_check_and_status_see_note_evidence(project, fake_ollama):

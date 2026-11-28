@@ -503,7 +503,15 @@ def _normalise_links(links: Any, known_notes: set[str]) -> dict[str, list[str]]:
         raise ValueError("links must be an object of lists.")
     out: dict[str, list[str]] = {}
     for key in NOTE_LINK_KEYS:
-        values = [v.upper() for v in _strings(links.get(key))]
+        values = _strings(links.get(key))
+        if key == "questions":
+            # Question ids are Q1, Q2...; free-form question labels are not.
+            values = [
+                value.upper() if re.fullmatch(r"[Qq]\d+", value) else value
+                for value in values
+            ]
+        else:
+            values = [value.upper() for value in values]
         if key == "notes":
             unknown = [v for v in values if v not in known_notes]
             if unknown:
@@ -722,7 +730,8 @@ def revise_note(
 ) -> dict[str, Any]:
     """Append a complete revised version of an active note, keeping history."""
     note_id = str(note_id or "").strip().upper()
-    current = notes_state(project).get(note_id)
+    state = notes_state(project)
+    current = state.get(note_id)
     if current is None:
         return {"ok": False, "error": f"No note {note_id!r}."}
     if current["status"] == "deleted":
@@ -739,7 +748,6 @@ def revise_note(
         return {"ok": False, "error": "A note needs a title."}
     if not new_abstract:
         return {"ok": False, "error": "A note needs an abstract."}
-    state = notes_state(project)
     try:
         clean_links = (
             current["links"]
@@ -749,7 +757,10 @@ def revise_note(
     except ValueError as exc:
         return {"ok": False, "error": str(exc)}
     if evidence is None:
-        clean_evidence, warnings = current["evidence"], []
+        if any(evidence_needs_verification(entry) for entry in current["evidence"]):
+            clean_evidence, warnings = _verify_evidence(project, current["evidence"])
+        else:
+            clean_evidence, warnings = current["evidence"], []
     else:
         clean_evidence, warnings = _verify_evidence(project, evidence)
     if len(new_abstract.split()) > 50:

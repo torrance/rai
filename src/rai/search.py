@@ -16,7 +16,7 @@ RRF_K = 60
 CANDIDATES = 50
 
 
-def _fts_query(query: str) -> str:
+def fts_query(query: str) -> str:
     terms = [t for t in re.findall(r"\w+", query.lower()) if len(t) > 1]
     return " OR ".join(f'"{t}"' for t in terms)
 
@@ -61,7 +61,7 @@ def _keyword_hits(
     source_ids: list[int] | None = None,
     pool: int = CANDIDATES,
 ) -> list[int]:
-    match = _fts_query(query)
+    match = fts_query(query)
     if not match:
         return []
     clause, source_args = _source_clause(source_ids)
