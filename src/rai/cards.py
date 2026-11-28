@@ -24,7 +24,7 @@ from .config import PROMPT_VERSION, Project, model_identity, same_model
 from .embed import embed_texts
 from .llm import chat_json, load_prompt
 from .search import resolve_location, resolve_location_parts
-from .store import Store, authors_list, now
+from .store import Store, authors_list, now, read_input_hashes
 from .verify import verify_quote
 
 UNIT_SCHEMA: dict[str, Any] = {
@@ -696,24 +696,38 @@ def _citations_hash(project: Project, cite_key: str) -> str:
     return text_hash(json.dumps(data.get(cite_key, {}), sort_keys=True))
 
 
-def stale_sources(project: Project, store: Store) -> list[Any]:
+def stale_card_details(project: Project, store: Store) -> list[tuple[Any, list[str]]]:
+    """Sources whose card is stale, with the reasons."""
     out = []
     for source in store.sources():
-        note = store.note(project.rel(card_path(project, source["cite_key"])))
+        path = card_path(project, source["cite_key"])
+        note = store.note(project.rel(path))
         if note is None:
-            out.append(source)
+            out.append(
+                (source, ["no card build record" if path.exists() else "no card yet"])
+            )
             continue
-        hashes = json.loads(note["input_hashes"] or "{}")
-        if (
-            hashes.get("source") != (source["file_sha256"] or "")
-            or note["prompt_version"] != PROMPT_VERSION
-            or note["model"] != card_model_signature(project)
-        ):
-            out.append(source)
+        hashes = read_input_hashes(note)
+        reasons = []
+        if hashes.get("source") != (source["file_sha256"] or ""):
+            reasons.append("source file changed")
+        if note["prompt_version"] != PROMPT_VERSION:
+            reasons.append("prompt version changed")
+        if note["model"] != card_model_signature(project):
+            reasons.append("card model changed")
+        if reasons:
+            out.append((source, reasons))
     return out
 
 
-def stale_project_notes(project: Project, store: Store) -> list[Any]:
+def stale_sources(project: Project, store: Store) -> list[Any]:
+    return [source for source, _ in stale_card_details(project, store)]
+
+
+def stale_project_note_details(
+    project: Project, store: Store
+) -> list[tuple[Any, list[str]]]:
+    """Sources whose project note is stale, with the reasons."""
     questions_hash = text_hash("\n".join(open_questions(project)))
     project_hash = text_hash(project.project_text.strip())
     out = []
@@ -722,19 +736,37 @@ def stale_project_notes(project: Project, store: Store) -> list[Any]:
         if not card.exists():
             continue
         note = project_note_path(project, source["cite_key"])
+        if not note.exists():
+            out.append((source, ["no project note yet"]))
+            continue
+        if store.note(project.rel(note)) is None:
+            out.append((source, ["no project-note build record"]))
+            continue
         meta, _ = read_frontmatter(note)
         card_hash = text_hash(card.read_text(encoding="utf-8"))
+        reasons = []
+        if meta.get("card_hash") != card_hash:
+            reasons.append("card changed")
+        if meta.get("questions_hash") != questions_hash:
+            reasons.append("open questions changed")
         if (
-            meta.get("card_hash") != card_hash
-            or meta.get("questions_hash") != questions_hash
-            or meta.get("project_hash") != project_hash
-            or meta.get("citations_hash")
-            != _citations_hash(project, source["cite_key"])
-            or not same_model(meta.get("model"), project.models.summarising)
-            or not store.note_prompt_current(project.rel(note))
+            meta.get("project_hash") != project_hash
+            and "open questions changed" not in reasons
         ):
-            out.append(source)
+            reasons.append("project.md changed")
+        if meta.get("citations_hash") != _citations_hash(project, source["cite_key"]):
+            reasons.append("draft citations changed")
+        if not same_model(meta.get("model"), project.models.summarising):
+            reasons.append("project-note model changed")
+        if not store.note_prompt_current(project.rel(note)):
+            reasons.append("prompt version changed")
+        if reasons:
+            out.append((source, reasons))
     return out
+
+
+def stale_project_notes(project: Project, store: Store) -> list[Any]:
+    return [source for source, _ in stale_project_note_details(project, store)]
 
 
 def card_diff(project: Project, cite_key: str) -> str:

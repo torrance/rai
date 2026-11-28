@@ -22,7 +22,7 @@ from .cards import read_frontmatter, text_hash, write_with_frontmatter
 from .claims import render_claims
 from .config import PROMPT_VERSION, Project, model_identity, same_model
 from .llm import chat_json, load_prompt
-from .store import Store, now
+from .store import Store, now, read_input_hashes
 
 DRAFT_SUFFIXES = {".md": "markdown", ".markdown": "markdown", ".typ": "typst"}
 MATCH_THRESHOLD = 80
@@ -400,18 +400,34 @@ def map_chapter(
     return out
 
 
-def stale_chapters(project: Project, store: Store) -> list[Path]:
+def stale_chapter_details(
+    project: Project, store: Store
+) -> list[tuple[Path, list[str]]]:
+    """Draft files whose chapter note is stale, with the reasons."""
     out = []
     for path in draft_files(project):
         note = note_path(project, path)
+        if not note.exists():
+            out.append((path, ["no chapter note yet"]))
+            continue
+        if store.note(project.rel(note)) is None:
+            out.append((path, ["no chapter-note build record"]))
+            continue
         meta, _ = read_frontmatter(note)
-        if (
-            meta.get("file_hash") != text_hash(path.read_text(encoding="utf-8"))
-            or not same_model(meta.get("model"), project.models.summarising)
-            or not store.note_prompt_current(project.rel(note))
-        ):
-            out.append(path)
+        reasons = []
+        if meta.get("file_hash") != text_hash(path.read_text(encoding="utf-8")):
+            reasons.append("draft file changed")
+        if not same_model(meta.get("model"), project.models.summarising):
+            reasons.append("chapter-note model changed")
+        if not store.note_prompt_current(project.rel(note)):
+            reasons.append("prompt version changed")
+        if reasons:
+            out.append((path, reasons))
     return out
+
+
+def stale_chapters(project: Project, store: Store) -> list[Path]:
+    return [path for path, _ in stale_chapter_details(project, store)]
 
 
 def write_citation_index(project: Project) -> None:
@@ -437,21 +453,44 @@ def _note_hashes(project: Project) -> dict[str, str]:
     return out
 
 
-def manuscript_map_stale(project: Project, store: Store) -> bool:
-    """Whether the project map no longer matches its notes, project.md or model."""
+def _unique(values: list[str]) -> list[str]:
+    return list(dict.fromkeys(values))
+
+
+def manuscript_map_stale_reasons(project: Project, store: Store) -> list[str]:
+    """Why the manuscript map no longer matches its notes, project.md or model."""
     out = project.manuscript_dir / "map.md"
     note = store.note(project.rel(out))
     current = _note_hashes(project)
     if note is None:
-        return out.exists()
-    if not current and out.exists():
-        return True
-    recorded = json.loads(note["input_hashes"] or "{}")
-    return (
-        recorded != current
-        or not same_model(note["model"], project.models.summarising)
-        or not store.note_prompt_current(project.rel(out))
-    )
+        return ["no map build record"] if out.exists() else []
+    recorded = read_input_hashes(note)
+    reasons: list[str] = []
+    if recorded != current:
+        for key, digest in current.items():
+            if recorded.get(key) != digest:
+                reasons.append(
+                    "project.md changed" if key == "project.md" else "draft changed"
+                )
+        for key in recorded:
+            if key not in current:
+                reasons.append(
+                    "project.md changed"
+                    if key == "project.md"
+                    else "a draft note was removed"
+                )
+        if not reasons:
+            reasons.append("inputs changed")
+    if not same_model(note["model"], project.models.summarising):
+        reasons.append("map model changed")
+    if not store.note_prompt_current(project.rel(out)):
+        reasons.append("prompt version changed")
+    return _unique(reasons)
+
+
+def manuscript_map_stale(project: Project, store: Store) -> bool:
+    """Whether the project map no longer matches its notes, project.md or model."""
+    return bool(manuscript_map_stale_reasons(project, store))
 
 
 def build_manuscript(

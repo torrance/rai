@@ -116,6 +116,15 @@ def now() -> str:
     return datetime.now(UTC).replace(microsecond=0).isoformat()
 
 
+def read_input_hashes(note: Any) -> dict[str, str]:
+    """Parse a note's recorded input hashes, tolerating a missing/bad record."""
+    try:
+        value = json.loads((note["input_hashes"] if note else "") or "{}")
+    except (TypeError, json.JSONDecodeError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
 def _load_vec(conn: sqlite3.Connection) -> bool:
     try:
         import sqlite_vec

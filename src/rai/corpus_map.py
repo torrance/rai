@@ -13,7 +13,7 @@ from .cards import card_path, open_questions, project_note_path, text_hash
 from .config import PROMPT_VERSION, Project, model_identity, same_model
 from .llm import chat_json, load_prompt
 from .search import search
-from .store import Store
+from .store import Store, read_input_hashes
 
 MEMBERS = {
     "type": "array",
@@ -133,6 +133,51 @@ def map_hashes(project: Project, store: Store) -> dict[str, str]:
     if not cards:
         return {}
     return _hashes(cards, open_questions(project), project.project_text.strip())
+
+
+def corpus_map_stale_reasons(project: Project, store: Store) -> list[str]:
+    """Why the corpus map no longer matches its cards, questions or project."""
+    path = project.corpus_dir / "map.md"
+    note = store.note(project.rel(path))
+    current = map_hashes(project, store)
+    if not current:
+        return []
+    if note is None:
+        return ["no corpus map build record" if path.exists() else "no corpus map yet"]
+    recorded = read_input_hashes(note)
+    reasons: list[str] = []
+    if recorded != current:
+        if recorded.get("_questions") != current.get("_questions"):
+            reasons.append("open questions changed")
+        if (
+            recorded.get("_project") != current.get("_project")
+            and "open questions changed" not in reasons
+        ):
+            reasons.append("project.md changed")
+        card_keys = {key for key in current if key.endswith(":card")}
+        if any(recorded.get(key) != current[key] for key in card_keys):
+            reasons.append("cards changed")
+        note_keys = {key for key in current if key.endswith(":note")}
+        if any(recorded.get(key) != current[key] for key in note_keys):
+            reasons.append("project notes changed")
+        for key in recorded:
+            if key in current:
+                continue
+            if key.endswith(":card"):
+                reasons.append("cards changed")
+            elif key.endswith(":note"):
+                reasons.append("project notes changed")
+            elif key == "_questions":
+                reasons.append("open questions changed")
+            elif key == "_project":
+                reasons.append("project.md changed")
+        if not reasons:
+            reasons.append("inputs changed")
+    if not same_model(note["model"], project.models.summarising):
+        reasons.append("map model changed")
+    if not store.note_prompt_current(project.rel(path)):
+        reasons.append("prompt version changed")
+    return list(dict.fromkeys(reasons))
 
 
 def _thesis_vectors(store: Store, cards: list[dict]) -> np.ndarray:
@@ -352,6 +397,7 @@ def render_map(m: dict[str, Any], n_cards: int) -> str:
         )
         debates.append(f"### {d['question']}\n{positions}")
     parts.append("## Debates\n" + ("\n\n".join(debates) or "(none found)"))
+
     def cell(text: Any) -> str:
         return str(text).replace("|", "/")
 

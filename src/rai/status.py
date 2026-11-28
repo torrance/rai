@@ -6,11 +6,14 @@ import json
 from dataclasses import dataclass, field
 
 from . import ledger
-from .cards import stale_project_notes, stale_sources
+from .cards import stale_card_details, stale_project_note_details
 from .claims import summary
-from .config import Project, same_model
-from .corpus_map import map_hashes
-from .manuscript import manuscript_map_stale, stale_chapters
+from .config import Project
+from .corpus_map import corpus_map_stale_reasons
+from .manuscript import (
+    manuscript_map_stale_reasons,
+    stale_chapter_details,
+)
 from .store import Store
 
 
@@ -21,6 +24,7 @@ class Status:
     stale_cards: list[str] = field(default_factory=list)
     stale_project_notes: list[str] = field(default_factory=list)
     stale_chapters: list[str] = field(default_factory=list)
+    stale_reasons: dict[str, list[str]] = field(default_factory=dict)
     corpus_map_stale: bool = False
     manuscript_map_stale: bool = False
     claims: dict = field(default_factory=dict)
@@ -41,6 +45,15 @@ class Status:
             out.append("corpus map")
         if self.manuscript_map_stale:
             out.append("manuscript map")
+        return out
+
+    @property
+    def stale_notes_detail(self) -> list[str]:
+        """Stale labels with the reason each is stale, for the brief/status."""
+        out = []
+        for label in self.stale_notes:
+            reasons = self.stale_reasons.get(label, [])
+            out.append(label + (f" ({'; '.join(reasons)})" if reasons else ""))
         return out
 
 
@@ -67,26 +80,32 @@ def compute(project: Project) -> Status:
         for r in rows
         if r["status"] != "ok"
     ]
-    s.stale_cards = [r["cite_key"] for r in stale_sources(project, store)]
-    s.stale_project_notes = [r["cite_key"] for r in stale_project_notes(project, store)]
-    s.stale_chapters = [project.rel(p) for p in stale_chapters(project, store)]
-
-    map_note = store.note(project.rel(project.corpus_dir / "map.md"))
-    current = map_hashes(project, store)
-    if current:
-        recorded = json.loads(map_note["input_hashes"]) if map_note else {}
-        s.corpus_map_stale = recorded != current or (
-            map_note is not None
-            and (
-                not same_model(map_note["model"], project.models.summarising)
-                or not store.note_prompt_current(
-                    project.rel(project.corpus_dir / "map.md")
-                )
-            )
-        )
-    s.manuscript_map_stale = bool(s.stale_chapters) or manuscript_map_stale(
-        project, store
+    card_details = stale_card_details(project, store)
+    s.stale_cards = [r["cite_key"] for r, _ in card_details]
+    s.stale_reasons.update(
+        {f"card:{r['cite_key']}": reasons for r, reasons in card_details}
     )
+    project_details = stale_project_note_details(project, store)
+    s.stale_project_notes = [r["cite_key"] for r, _ in project_details]
+    s.stale_reasons.update(
+        {f"project note:{r['cite_key']}": reasons for r, reasons in project_details}
+    )
+    chapter_details = stale_chapter_details(project, store)
+    s.stale_chapters = [project.rel(p) for p, _ in chapter_details]
+    s.stale_reasons.update(
+        {f"chapter note:{project.rel(p)}": reasons for p, reasons in chapter_details}
+    )
+
+    corpus_reasons = corpus_map_stale_reasons(project, store)
+    s.corpus_map_stale = bool(corpus_reasons)
+    if corpus_reasons:
+        s.stale_reasons["corpus map"] = corpus_reasons
+    map_reasons = manuscript_map_stale_reasons(project, store)
+    if s.stale_chapters:
+        map_reasons = list(dict.fromkeys([*map_reasons, "a chapter note is stale"]))
+    s.manuscript_map_stale = bool(map_reasons)
+    if map_reasons:
+        s.stale_reasons["manuscript map"] = map_reasons
     s.claims = summary(store)
     known = {r["cite_key"] for r in rows}
     citations = project.state_dir / "citations.json"

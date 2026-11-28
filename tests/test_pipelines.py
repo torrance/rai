@@ -6,11 +6,11 @@ import shutil
 import pytest
 
 from rai import cards, corpus_map, manuscript
-from rai.brief import build_brief
+from rai.brief import _stale_summary, build_brief
 from rai.check import check_quotes
 from rai.claims import update_claim
 from rai.ingest import ingest_local
-from rai.status import compute
+from rai.status import Status, compute
 from rai.store import Store
 
 from .conftest import SAMPLE
@@ -197,6 +197,7 @@ def test_card_drops_bad_locations_and_quotes(project, scripted):
     assert [s["cite_key"] for s in cards.stale_sources(project, store)] == [
         "writer2024"
     ]
+    assert "card model changed" in compute(project).stale_reasons["card:writer2024"]
 
     # An old bare model name means the same Ollama model: units are reused.
     store.conn.execute(
@@ -361,6 +362,9 @@ def test_project_note_staleness_tracks_draft_citations(project, scripted):
     assert [s["cite_key"] for s in cards.stale_project_notes(project, store)] == [
         "writer2024"
     ]
+    assert compute(project).stale_reasons["project note:writer2024"] == [
+        "draft citations changed"
+    ]
     STAGES.clear()
     cards.build_project_note(project, store, source, say=lambda _: None)
     assert STAGES == []  # citation-only change reuses the existing relevance
@@ -373,6 +377,57 @@ def test_project_note_staleness_tracks_draft_citations(project, scripted):
         "writer2024"
     ]
     store.close()
+
+
+def test_staleness_names_a_missing_build_record(project):
+    store = Store(project)
+    store.conn.execute(
+        "INSERT INTO sources(key, title, cite_key, file_sha256) "
+        "VALUES('local:x', 'X', 'x', 'hash')"
+    )
+    store.conn.commit()
+    card = cards.card_path(project, "x")
+    card.parent.mkdir(parents=True, exist_ok=True)
+    card.write_text("# Card\n")
+    assert cards.stale_card_details(project, store)[0][1] == ["no card build record"]
+    note = cards.project_note_path(project, "x")
+    note.parent.mkdir(parents=True, exist_ok=True)
+    note.write_text("# Note\n")
+    assert cards.stale_project_note_details(project, store)[0][1] == [
+        "no project-note build record"
+    ]
+    draft = project.drafts_dir / "intro.md"
+    draft.parent.mkdir(parents=True, exist_ok=True)
+    draft.write_text("A draft.\n")
+    chapter_note = manuscript.note_path(project, draft)
+    chapter_note.parent.mkdir(parents=True, exist_ok=True)
+    chapter_note.write_text("# Chapter\n")
+    assert manuscript.stale_chapter_details(project, store)[0][1] == [
+        "no chapter-note build record"
+    ]
+    corpus_path = project.corpus_dir / "map.md"
+    corpus_path.parent.mkdir(parents=True, exist_ok=True)
+    corpus_path.write_text("# Map\n")
+    assert corpus_map.corpus_map_stale_reasons(project, store) == [
+        "no corpus map build record"
+    ]
+    store.close()
+
+
+def test_stale_summary_keeps_items_whole_and_counts_the_rest():
+    status = Status(
+        stale_cards=[f"k{i}" for i in range(20)],
+        stale_reasons={f"card:k{i}": ["source file changed"] for i in range(20)},
+    )
+    line = _stale_summary(status)
+    assert "card:k0 (source file changed)" in line
+    assert "card:k19" not in line
+    assert "more; see `rai status`" in line
+    huge = Status(
+        stale_cards=["k"],
+        stale_reasons={"card:k": ["x" * 700]},
+    )
+    assert _stale_summary(huge).endswith("...")
 
 
 def test_prompt_version_invalidates_every_generated_note(project, scripted):
@@ -403,7 +458,18 @@ def test_prompt_version_invalidates_every_generated_note(project, scripted):
     ]
     assert manuscript.stale_chapters(project, store) == [draft]
     assert manuscript.manuscript_map_stale(project, store)
-    assert compute(project).corpus_map_stale
+    status = compute(project)
+    assert status.corpus_map_stale
+    assert status.stale_reasons["card:writer2024"] == ["prompt version changed"]
+    assert status.stale_reasons["project note:writer2024"] == ["prompt version changed"]
+    assert status.stale_reasons[f"chapter note:{project.rel(draft)}"] == [
+        "prompt version changed"
+    ]
+    assert "prompt version changed" in status.stale_reasons["corpus map"]
+    assert "prompt version changed" in status.stale_reasons["manuscript map"]
+    assert "a chapter note is stale" in status.stale_reasons["manuscript map"]
+    assert set(status.stale_reasons) == set(status.stale_notes)
+    assert all(status.stale_reasons[label] for label in status.stale_notes)
 
     # Rebuilding must actually call the model, not reuse the cached relevance.
     STAGES.clear()

@@ -13,9 +13,32 @@ from . import ledger
 from .cards import read_frontmatter
 from .config import Project, estimate_tokens
 from .manuscript import draft_files, note_path
-from .status import compute
+from .status import Status, compute
 
 BUDGET_TOKENS = 3000
+
+
+def _stale_summary(status: Status) -> str:
+    """Stale labels and reasons, keeping each item whole and counting the rest."""
+    if not status.stale_notes:
+        return "- All notes are current."
+    details = status.stale_notes_detail
+    shown: list[str] = []
+    used = 0
+    for item in details:
+        addition = (", " if shown else "") + item
+        if shown and used + len(addition) > 600:
+            break
+        if not shown and len(item) > 600:
+            item = item[:597] + "..."
+            addition = item
+        shown.append(item)
+        used += len(addition)
+    remaining = len(details) - len(shown)
+    text = ", ".join(shown)
+    if remaining:
+        text += f" (+{remaining} more; see `rai status`)"
+    return "- STALE NOTES (treat with care; run `rai refresh`): " + text
 
 
 def _section(text: str, heading: str) -> str:
@@ -92,12 +115,7 @@ def build_brief(project: Project) -> str:
         )
 
     claims = status.claims
-    stale = (
-        "- STALE NOTES (treat with care; run `rai refresh`): "
-        + _clip(", ".join(status.stale_notes), 600)
-        if status.stale_notes
-        else "- All notes are current."
-    )
+    stale = _stale_summary(status)
     thesis_section = "## Thesis\n" + _clip(
         thesis or "project.md has no thesis yet.", 1200
     )

@@ -556,7 +556,7 @@ def status() -> None:
     for key, st, detail in s.flagged:
         typer.secho(f"  flagged {key} [{st}]: {detail}", fg="yellow")
     if s.stale_notes:
-        typer.secho("Stale notes: " + ", ".join(s.stale_notes), fg="yellow")
+        typer.secho("Stale notes: " + ", ".join(s.stale_notes_detail), fg="yellow")
         say("  run `rai refresh`")
     else:
         say("All notes current.")
