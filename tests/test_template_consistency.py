@@ -67,6 +67,13 @@ def test_commands_point_at_existing_agents():
         assert agent is None or agent in agents
 
 
+def test_provenance_and_reading_rules_are_in_the_templates():
+    agents = (TEMPLATE_DIR / "AGENTS.md").read_text()
+    assert "Reading status only ever records the writer's reading" in agents
+    assistant = (AGENTS / "assistant.md").read_text()
+    assert "you have no reading status" in assistant
+
+
 def test_working_note_permissions_split_by_agent():
     def allows(agent: str, action: str) -> bool:
         return any(

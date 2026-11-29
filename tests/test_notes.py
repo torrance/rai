@@ -312,6 +312,26 @@ def test_location_only_evidence_is_a_pointer_not_an_unverified_quote(project):
     assert "(unverified)" not in read_note(project, "N1")
 
 
+def test_reading_status_is_writer_only(project):
+    assert "No writer reading status recorded" in read_notes(project, "reading")
+    ledger.set_reading_status(project, "x", "read")
+    text = read_notes(project, "reading")
+    assert text.startswith(
+        "Writer's reading status (the assistant has no reading status)"
+    )
+    assert "x: read" in text
+
+
+def test_an_old_corpus_map_gets_a_provenance_line_on_read(project):
+    project.corpus_dir.mkdir(parents=True, exist_ok=True)
+    (project.corpus_dir / "map.md").write_text(
+        "# Corpus map\n\n## Overview\nOld assessment.\n"
+    )
+    text = read_notes(project, "corpus_map")
+    assert text.startswith("> Provenance:")
+    assert "not a record of what the writer has read" in text
+
+
 def test_evidence_states_are_canonicalised():
     entries = ledger._normalise_evidence(
         [

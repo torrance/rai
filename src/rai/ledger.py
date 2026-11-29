@@ -246,6 +246,7 @@ def list_decisions(project: Project) -> list[dict[str, Any]]:
 def set_reading_status(
     project: Project, cite_key: str, status: str, note: str = ""
 ) -> dict[str, Any]:
+    """Record the writer's reading status. The assistant has no reading status."""
     if status not in READING_STATUSES:
         return {"error": f"status must be one of {', '.join(READING_STATUSES)}"}
     _append(

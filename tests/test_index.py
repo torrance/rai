@@ -399,7 +399,9 @@ def test_read_notes_sources_inventory(project, fake_ollama):
         json.dumps({"writer2024": {"drafts/intro.md": 2}})
     )
     text = read_notes(project, "sources")
-    assert text.startswith("1 sources indexed.")
+    assert text.startswith("Reading status is the writer's record only")
+    assert "1 source indexed." in text
+    assert "Writer's reading" in text
     assert "| Cite key | Author (year) | Title | Kind |" in text
     assert "| writer2024 | A. Writer (2024) | Riders | note |" in text
     assert "| read | 2 |" in text

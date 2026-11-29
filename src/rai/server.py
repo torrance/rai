@@ -461,6 +461,9 @@ def make_server(project: Project) -> FastMCP:
     def set_reading_status(cite_key: str, status: str, note: str = "") -> dict:
         """Record how much of a source the writer has read.
 
+        Reading status belongs to the writer only. Never record your own reading
+        here; the assistant has no reading status.
+
         status: not read | skimmed | read | studied.
         """
         s = store()

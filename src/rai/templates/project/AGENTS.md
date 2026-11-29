@@ -29,6 +29,21 @@ files. The conversation is the only channel, so:
   writer's terms, and only about this conversation. /remember records working
   notes on request; /tend proposes consolidations and acts only after approval.
 
+## What you are reading
+- **The writer's own words:** project.md and drafts/ (the draft text itself),
+  decisions, candidate decisions, and the writer's reading status.
+- **The sources' own words:** library text via read_location and verify_quote;
+  candidate text via read_candidate.
+- **Model-generated orientation:** cards, project notes, the corpus map, the
+  manuscript map, chapter notes, claims, the briefing and pairings. These are
+  summaries and assessments made by rai's models from other material. They are
+  orientation, not evidence, and not a record of the writer's reading.
+- **Agents' records:** objections are Sparring's; session summaries, reports
+  and working notes are agents'.
+- **Reading status only ever records the writer's reading.** The assistant has
+  no reading status. Never record your own reading, and never infer the
+  writer's reading from a map, card or summary; check read_notes("reading").
+
 ## Working notes
 - Working notes are the assistant's durable, free-form knowledge: prior
   thinking about the material, not evidence. Facts still come from
