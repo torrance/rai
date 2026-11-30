@@ -5,11 +5,11 @@ import shutil
 
 import pytest
 
-from rai import candidates, cards, corpus_map, ledger, manuscript
+from rai import candidates, cards, corpus_map, manuscript
 from rai.brief import _stale_summary, build_brief
 from rai.check import check_quotes
-from rai.claims import update_claim
 from rai.ingest import ingest_local
+from rai.memory import CommitmentsStore
 from rai.status import Status, compute
 from rai.store import Store
 
@@ -177,9 +177,9 @@ def test_card_drops_bad_locations_and_quotes(project, scripted):
     assert "made up" not in unit
     note = cards.project_note_path(project, "writer2024").read_text()
     assert "central" in note
-    from rai import ledger
-
-    ledger.set_reading_status(project, "writer2024", "read", "chapter 2 only")
+    CommitmentsStore(project).set_reading_status(
+        "writer2024", "read", "chapter 2 only"
+    )
     shown = cards.read_card(project, "writer2024")
     assert "Writer's reading status: read (chapter 2 only)" in shown
     assert "Generated card: a model's summary" in shown
@@ -325,7 +325,7 @@ def test_brief_marks_provenance_and_writer_reading(project):
     )
     store.conn.commit()
     store.close()
-    ledger.set_reading_status(project, "x", "read")
+    CommitmentsStore(project).set_reading_status("x", "read")
     text = build_brief(project)
     assert "## How to read this briefing" in text
     assert "coverage assessment is a model's estimate" in text
@@ -357,37 +357,63 @@ def test_inventory_counts_kinds_and_years(project):
     store.close()
 
 
-def test_brief_reads_an_old_map_overview(project):
+def test_brief_reads_corpus_map_overview_from_json(project):
     project.corpus_dir.mkdir(parents=True, exist_ok=True)
-    (project.corpus_dir / "map.md").write_text(
-        "# Corpus map\n\n1 sources.\n\n## Overview\nOld assessment.\n"
+    cards.write_json(
+        project.corpus_dir / "map.json",
+        {"overview": "Canonical JSON assessment.", "themes": []},
     )
-    assert "Old assessment." in build_brief(project)
+    assert "Canonical JSON assessment." in build_brief(project)
 
 
-def test_interlocutors_section_is_available_for_large_libraries():
-    card = (
-        "## Main claims and evidence\n- A claim\n\n"
-        "## Interlocutors\n- Wright: responds to Hahnel\n\n"
-        "## Limits\n- none\n"
-    )
-    assert corpus_map._interlocutors_section(card) == (
-        "## Interlocutors\n- Wright: responds to Hahnel"
-    )
+def test_interlocutors_extracted_from_card_json_for_large_libraries():
+    card_entry = {
+        "cite_key": "wright2010",
+        "source_key": "zotero:W1",
+        "source_id": 1,
+        "card_data": {
+            "card": {
+                "thesis": "Real utopias.",
+                "claims": [{"claim": "A claim", "evidence": "ev", "location": "p. 1"}],
+                "interlocutors": [
+                    {"who": "Hahnel", "relation": "debates markets", "location": "p. 4"}
+                ],
+            }
+        },
+        "note_data": {},
+    }
+    extracted = corpus_map._claims_and_interlocutors(card_entry)
+    assert extracted["cite_key"] == "wright2010"
+    assert extracted["interlocutors"][0]["who"] == "Hahnel"
 
 
-def test_quote_patterns_handle_internal_quotes_and_multi_citations():
-    from rai.check import CARD_QUOTE, NOTE_QUOTE
+def test_check_card_quotes_reads_canonical_json_directly(project, fake_ollama):
+    from rai.check import NOTE_QUOTE, check_card_quotes
 
-    line = (
-        '- para 3: key line Why it matters: thesis. Quote: '
-        '"What we need, then, is "real utopias": utopian ideals"'
+    (project.sources_local_dir / "r.md").write_text(
+        SAMPLE.replace("largely illusory", 'largely "real utopias": illusory')
     )
-    card_match = CARD_QUOTE.search(line)
-    assert card_match
-    assert card_match.group(2) == (
-        'What we need, then, is "real utopias": utopian ideals'
+    (project.sources_local_dir / "r.md.yaml").write_text("cite_key: writer2024\n")
+    ingest_local(project, say=lambda _: None)
+    cards.write_json(
+        cards.card_json_path(project, "writer2024"),
+        {
+            "cite_key": "writer2024",
+            "card": {
+                "passages": [
+                    {
+                        "location": "para 3",
+                        "quote": 'flexibility is largely "real utopias": illusory',
+                    }
+                ]
+            },
+        },
     )
+    store = Store(project)
+    checks = check_card_quotes(project, store)
+    store.close()
+    assert len(checks) == 1 and checks[0].status == "exact"
+
     note = '"a quoted passage that is long enough" [@one, p. 4; @two, p. 8]'
     note_match = NOTE_QUOTE.search(note)
     assert note_match
@@ -401,8 +427,10 @@ def test_quote_patterns_handle_internal_quotes_and_multi_citations():
 
 def test_project_note_staleness_tracks_draft_citations(project, scripted):
     project.project_md.write_text("# T\n\n## Open questions\n- Is it flexible?\n")
-    card = cards.card_path(project, "writer2024")
-    cards.write_with_frontmatter(card, {"cite_key": "writer2024"}, "# Card\n")
+    cards.write_json(
+        cards.card_json_path(project, "writer2024"),
+        {"cite_key": "writer2024", "card": {"thesis": "T"}},
+    )
     store = Store(project)
     store.conn.execute(
         "INSERT INTO sources(key, title, cite_key) "
@@ -442,28 +470,24 @@ def test_staleness_names_a_missing_build_record(project):
         "VALUES('local:x', 'X', 'x', 'hash')"
     )
     store.conn.commit()
-    card = cards.card_path(project, "x")
-    card.parent.mkdir(parents=True, exist_ok=True)
-    card.write_text("# Card\n")
+    card = cards.card_json_path(project, "x")
+    cards.write_json(card, {"cite_key": "x"})
     assert cards.stale_card_details(project, store)[0][1] == ["no card build record"]
-    note = cards.project_note_path(project, "x")
-    note.parent.mkdir(parents=True, exist_ok=True)
-    note.write_text("# Note\n")
+    note = cards.project_note_json_path(project, "x")
+    cards.write_json(note, {"cite_key": "x"})
     assert cards.stale_project_note_details(project, store)[0][1] == [
         "no project-note build record"
     ]
     draft = project.drafts_dir / "intro.md"
     draft.parent.mkdir(parents=True, exist_ok=True)
     draft.write_text("A draft.\n")
-    chapter_note = manuscript.note_path(project, draft)
-    chapter_note.parent.mkdir(parents=True, exist_ok=True)
-    chapter_note.write_text("# Chapter\n")
+    chapter_note = manuscript.chapter_json_path(project, draft)
+    cards.write_json(chapter_note, {"file": "drafts/intro.md"})
     assert manuscript.stale_chapter_details(project, store)[0][1] == [
         "no chapter-note build record"
     ]
-    corpus_path = project.corpus_dir / "map.md"
-    corpus_path.parent.mkdir(parents=True, exist_ok=True)
-    corpus_path.write_text("# Map\n")
+    corpus_path = project.corpus_dir / "map.json"
+    cards.write_json(corpus_path, {"overview": "x"})
     assert corpus_map.corpus_map_stale_reasons(project, store) == [
         "no corpus map build record"
     ]
@@ -640,20 +664,17 @@ def test_manuscript_claims_and_brief(project, scripted):
     done = manuscript.build_manuscript(project, say=lambda _: None)
     assert len(done) == 1
     assert set(STAGES) == {"summarising"}
-    store = Store(project)
-    row = store.conn.execute("SELECT * FROM claims").fetchone()
-    assert row["id"] == "intro-c01" and row["cited"] == "@writer2024, para 2"
-    assert update_claim(
-        store,
+    cs = CommitmentsStore(project)
+    rows = cs.claims_for()
+    assert rows[0]["id"] == "intro-c01" and rows[0]["cited"] == "@writer2024, para 2"
+    assert cs.update_claim(
         "intro-c01",
         "supported",
         [{"citation": "[@writer2024, para 2]", "note": "ok"}],
     )["ok"]
     # Unchanged file: nothing re-mapped, claim keeps its status.
     assert manuscript.build_manuscript(project, say=lambda _: None) == []
-    status = store.conn.execute("SELECT status FROM claims").fetchone()[0]
-    assert status == "supported"
-    store.close()
+    assert cs.claims_for()[0]["status"] == "supported"
     text = build_brief(project)
     assert "drafts/intro.md" in text and "Claims: 1 total" in text
     assert "1 supported" in project.claims_path.read_text()
@@ -666,10 +687,12 @@ def test_manuscript_claims_and_brief(project, scripted):
 
 def test_manuscript_map_with_no_chapters_is_stale(project):
     map_path = project.manuscript_dir / "map.md"
+    json_path = project.manuscript_dir / "map.json"
     map_path.write_text("# stale map\n")
+    cards.write_json(json_path, {"argument_line": "stale"})
     store = Store(project)
     store.record_note(
-        project.rel(map_path),
+        project.rel(json_path),
         "book_map",
         {},
         project.models.summarising,
@@ -679,3 +702,4 @@ def test_manuscript_map_with_no_chapters_is_stale(project):
     store.close()
     manuscript.build_manuscript(project, say=lambda _: None)
     assert not map_path.exists()
+    assert not json_path.exists()

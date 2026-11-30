@@ -17,9 +17,9 @@ from typing import Any
 
 import httpx
 
-from . import ledger
 from .config import Project, estimate_tokens
 from .extract import extract, extract_html_string
+from .memory import CANDIDATE_FIELDS, CommitmentsStore
 from .store import Store, now
 
 UA = "rai/0.1 (non-fiction research harness; mailto:{email})"
@@ -174,7 +174,9 @@ def _text(blocks: list[dict], max_tokens: int | None = None) -> str:
 def _previous_decision(
     project: Project, ref: str, data: dict[str, Any]
 ) -> dict[str, str] | None:
-    found = ledger.find_candidate(project, data.get("doi") or data.get("url") or ref)
+    found = CommitmentsStore(project).find_candidate(
+        data.get("doi") or data.get("url") or ref
+    )
     if found is None:
         return None
     return {"id": found["id"], "status": found["status"], "note": found["note"]}
@@ -319,7 +321,7 @@ READING_LIST_FIELDS = (
 
 def render_reading_list(project: Project) -> Path:
     """Write reports/reading-list.md from proposed works and your decisions."""
-    items = ledger.candidates(project)
+    items = CommitmentsStore(project).candidates()
     lines = [
         "# Reading list",
         "",
@@ -361,13 +363,13 @@ def render_reading_list(project: Project) -> Path:
 
 def save_candidate(project: Project, entry: dict[str, Any]) -> dict[str, Any]:
     """Record a proposed work (unless it's a duplicate) and refresh the list."""
-    result = ledger.propose_candidate(project, entry)
+    result = CommitmentsStore(project).propose_candidate(entry)
     render_reading_list(project)
     result["list"] = project.rel(project.reading_list)
     return result
 
 
-CANDIDATE_REQUIRED = ("url_or_doi", *ledger.CANDIDATE_FIELDS)
+CANDIDATE_REQUIRED = ("url_or_doi", *CANDIDATE_FIELDS)
 
 
 def save_candidates(
@@ -398,7 +400,7 @@ def save_candidates(
             )
             errors += 1
             continue
-        result = ledger.propose_candidate(project, entry)
+        result = CommitmentsStore(project).propose_candidate(entry)
         if result.get("ok"):
             saved += 1
         elif result.get("duplicate"):

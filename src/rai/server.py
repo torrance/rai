@@ -12,17 +12,23 @@ except ImportError:  # pragma: no cover - mcp 1.x
     from mcp.server.fastmcp import FastMCP
 
 from . import candidates as cand
-from . import ledger, note_search
 from . import notes as notes_view
 from .brief import build_brief
 from .cards import build_card
 from .cards import read_card as _read_card
-from .claims import update_claim as _update_claim
 from .config import Project, load_project
 from .manuscript import DRAFT_SUFFIXES, build_manuscript
+from .memory import (
+    CommitmentsStore,
+    KnowledgeStore,
+    draft_rel,
+    search_knowledge,
+    sync_knowledge_index,
+)
 from .search import read_location as _read_location
 from .search import search
 from .store import Store
+from .tending import TendEngine
 from .verify import verify_quote as _verify_quote
 
 INSTRUCTIONS = """\
@@ -46,16 +52,12 @@ the writer has decided. How the tools fit together:
   (resolve_objection, record_decision, set_reading_status, decide_candidate) and
   confirm in one line what you recorded.
 - /wrap asks you to summarise the conversation: record it with record_session
-  (what was discussed, new understandings, where you left off).
-- Working notes (save_note, save_notes, revise_note, set_note_status) are the
-  assistant's durable, free-form knowledge. Write them only when the writer asks
-  (/remember, "remember this", or a directed /wrap). Search first with
-  search_notes and revise rather than duplicate. Notes are prior thinking, not
-  evidence: facts still come from read_location and quotations from
-  verify_quote. /tend consolidates notes by deleting the old ones and creating a
-  linked replacement. Deleted notes remain readable with include_deleted=True
-  and cannot be reactivated. Sparring may read and search notes; the Reader has
-  no note access, so pass anything relevant in its prompt.
+  (what was discussed, new understandings, where you left off), which also
+  stages sleep-time tending proposals when warranted.
+- Knowledge nodes (save_note, save_notes, revise_note, set_note_status) store
+  durable synthesis. Search first with search_notes and revise rather than
+  duplicate. Nodes are prior thinking, not evidence: facts still come from
+  read_location and quotations from verify_quote.
 - refresh_card / refresh_chapter rebuild a stale note; they take minutes.
 - read_candidate, read_candidate_section, save_candidate and save_candidates are
   for texts that are not in the library yet.
@@ -70,13 +72,19 @@ def make_server(project: Project) -> FastMCP:
     def store() -> Store:
         return Store(project)
 
+    def commitments() -> CommitmentsStore:
+        return CommitmentsStore(project)
+
+    def knowledge() -> KnowledgeStore:
+        return KnowledgeStore(project)
+
     def reindex_notes() -> str:
         try:
-            result = note_search.sync_index(project)
+            result = sync_knowledge_index(project)
             return str(result.get("warning", ""))
-        except Exception as exc:  # noqa: BLE001 - a note is still saved
+        except Exception as exc:  # noqa: BLE001 - a node is still saved
             return (
-                "The note was saved, but the search index could not be updated "
+                "The node was saved, but the search index could not be updated "
                 f"({exc}); run `rai refresh`."
             )
 
@@ -169,7 +177,6 @@ def make_server(project: Project) -> FastMCP:
             source = s.source(cite_key)
             if source is None:
                 return f"No source {cite_key!r}."
-            # build_card ends by rebuilding the source's project note too.
             path = build_card(project, s, source, say=log.info)
             return f"Rebuilt {project.rel(path)}."
         finally:
@@ -178,7 +185,7 @@ def make_server(project: Project) -> FastMCP:
     @mcp.tool()
     def refresh_chapter(path: str) -> str:
         """Rebuild the note and claims for one draft file, e.g. drafts/intro.md."""
-        rel = ledger.draft_rel(project, path)
+        rel = draft_rel(project, path)
         target = (project.root / rel).resolve()
         if (
             not target.is_relative_to(project.drafts_dir.resolve())
@@ -194,17 +201,13 @@ def make_server(project: Project) -> FastMCP:
     def update_claim(
         claim_id: str, status: str, evidence: list[dict[str, Any]]
     ) -> dict:
-        """Record a claim check in the ledger.
+        """Record a claim check in the commitments ledger.
 
         status: supported | partly supported | contradicted | unsupported |
         unchecked. evidence: list of {"citation": "[@key, p. 4]", "note": "..."}
         drawn from passages you have read.
         """
-        s = store()
-        try:
-            return _update_claim(s, claim_id, status, evidence)
-        finally:
-            s.close()
+        return commitments().update_claim(claim_id, status, evidence)
 
     @mcp.tool()
     def read_notes(
@@ -223,9 +226,10 @@ def make_server(project: Project) -> FastMCP:
         will_address, answered, dismissed or unresolved) | decisions | reading |
         sources | candidates | sessions (summaries of past conversations, newest
         first; limit= how many, default 5) | pairings (library sources already
-        cited together in notes, claims or reports) | notes (working notes;
-        status= active, deleted or all; source= filters by cite key) | note (with
-        note_id=, e.g. N7; include_deleted=True for an archived note).
+        cited together in notes, claims or reports) | notes (knowledge nodes;
+        status= active, superseded, archived or all; source= filters by cite key) |
+        note (with note_id=, e.g. K7; include_deleted=True for an archived/superseded
+        node) | pending_tend (staged memory-tending proposals).
         """
         return notes_view.read_notes(
             project,
@@ -240,10 +244,9 @@ def make_server(project: Project) -> FastMCP:
 
     @mcp.tool()
     def read_note(note_id: str, include_deleted: bool = False) -> str:
-        """Read one working note in full, including evidence and links.
+        """Read one knowledge node in full, including evidence and links.
 
-        Deleted notes need include_deleted=True. They remain archived and cannot
-        be revised or reactivated.
+        Archived or superseded nodes need include_deleted=True.
         """
         return notes_view.read_note(project, note_id, include_deleted)
 
@@ -251,16 +254,20 @@ def make_server(project: Project) -> FastMCP:
     def search_notes(
         query: str, limit: int = 8, include_deleted: bool = False
     ) -> list[dict]:
-        """Semantic + keyword search over working notes.
+        """Semantic + keyword search over knowledge nodes.
 
-        Use this before writing a note, to find one to revise instead of
-        duplicating it. Returns id, title, abstract, status, sources, revised and
-        score; call read_note for the body. Active notes only unless
-        include_deleted=True. Notes are prior thinking, not source evidence.
+        Use this before writing a node, to find one to revise instead of
+        duplicating it. Returns id, kind, title, abstract, lifecycle, sources,
+        revised, score and provenance; call read_note for the body. Active nodes
+        only unless include_deleted=True. Nodes are prior thinking, not source
+        evidence.
         """
         try:
-            return note_search.search_notes(
-                project, query, limit=min(limit, 20), include_deleted=include_deleted
+            return search_knowledge(
+                project,
+                query,
+                limit=min(limit, 20),
+                include_inactive=include_deleted,
             )
         except (ValueError, RuntimeError) as exc:
             return [{"error": str(exc)}]
@@ -273,19 +280,26 @@ def make_server(project: Project) -> FastMCP:
         sources: list[str] | None = None,
         evidence: list[dict] | None = None,
         links: dict | None = None,
+        kind: str = "concept_note",
     ) -> dict:
-        """Record one working note. Only when the writer asks you to.
+        """Record one knowledge node. Only when the writer asks you to.
 
         title: a short handle. abstract: a one- or two-sentence gist, maintained
-        as the note changes. body: free-form, as long as it needs to be. sources:
-        cite keys or candidate ids the note is about. evidence: list of
+        as the node changes. body: free-form, as long as it needs to be. sources:
+        cite keys or candidate ids the node is about. evidence: list of
         {"cite_key", "location", "quote"?}; quotations are checked against the
-        library before they are stored. links: {"notes": [...], "decisions":
-        [...], "objections": [...], "sessions": [...], "questions": [...]}.
-        Returns the new id (N1...) and any warnings.
+        library before they are stored. links: {"nodes": [...], "decisions":
+        [...], "anchors": [...], "questions": [...]}. kind: concept_note |
+        tension | source_bridge | thread. Returns the new id (K1...) and warnings.
         """
-        result = ledger.create_note(
-            project, title, abstract, body, sources, evidence, links
+        result = knowledge().create_node(
+            title=title,
+            abstract=abstract,
+            body=body,
+            kind=kind,
+            sources=sources,
+            citations=evidence,
+            links=links,
         )
         if result.get("ok"):
             warning = reindex_notes()
@@ -320,7 +334,7 @@ def make_server(project: Project) -> FastMCP:
 
     @mcp.tool()
     def save_notes(notes: list[dict]) -> dict:
-        """Record several working notes in one call (for /remember).
+        """Record several knowledge nodes in one call.
 
         Each entry has the same fields as save_note. Returns one result per entry
         plus saved and errors counts.
@@ -329,6 +343,7 @@ def make_server(project: Project) -> FastMCP:
             return {"ok": False, "error": "No notes supplied."}
         results = []
         saved = errors = 0
+        ks = knowledge()
         for entry in notes:
             if not isinstance(entry, dict):
                 results.append({"ok": False, "error": "Each note must be an object."})
@@ -347,13 +362,13 @@ def make_server(project: Project) -> FastMCP:
                 )
                 errors += 1
                 continue
-            result = ledger.create_note(
-                project,
+            result = ks.create_node(
                 title=title,
                 abstract=abstract,
                 body=_note_text(entry.get("body")),
+                kind=_note_text(entry.get("kind")) or "concept_note",
                 sources=entry.get("sources"),
-                evidence=entry.get("evidence"),
+                citations=entry.get("evidence") or entry.get("citations"),
                 links=entry.get("links"),
             )
             if result.get("ok"):
@@ -381,15 +396,22 @@ def make_server(project: Project) -> FastMCP:
         sources: list[str] | None = None,
         evidence: list[dict] | None = None,
         links: dict | None = None,
+        kind: str | None = None,
     ) -> dict:
-        """Append a revised version of an active working note, keeping history.
+        """Append a revised version of an active knowledge node, keeping history.
 
-        Supply only the fields that change; the rest are kept. The abstract must
-        still be a short, accurate gist after the revision. Deleted notes cannot
-        be revised: create a new note and link the old one.
+        Supply only the fields that change; the rest are kept. Archived or
+        superseded nodes cannot be revised: create a new node and link the old one.
         """
-        result = ledger.revise_note(
-            project, note_id, title, abstract, body, sources, evidence, links
+        result = knowledge().revise_node(
+            note_id,
+            kind=kind,
+            title=title,
+            abstract=abstract,
+            body=body,
+            sources=sources,
+            citations=evidence,
+            links=links,
         )
         if result.get("ok"):
             warning = reindex_notes()
@@ -400,21 +422,21 @@ def make_server(project: Project) -> FastMCP:
 
     @mcp.tool()
     def set_note_status(note_id: str, status: str, note: str = "") -> dict:
-        """Move a working note to the archive. Only status="deleted" is accepted.
+        """Move a knowledge node to the archive. Accepts 'deleted' or 'archived'.
 
-        Deleted notes stay in the ledger, are readable with include_deleted=True,
-        and cannot be reactivated or revised. To consolidate, delete the old
-        notes and create a new note that links them.
+        Archived nodes stay in the ledger, are readable with include_deleted=True,
+        and cannot be reactivated or revised.
         """
-        if str(status).strip().lower() != "deleted":
+        normalized = str(status).strip().lower()
+        if normalized not in {"deleted", "archived"}:
             return {
                 "ok": False,
                 "error": (
-                    "Only status='deleted' is accepted. Deleted notes cannot be "
-                    "reactivated; create a new note instead."
+                    "Only status='deleted' or 'archived' is accepted. "
+                    "Inactive nodes cannot be reactivated; create a new node instead."
                 ),
             }
-        result = ledger.delete_note(project, note_id, note)
+        result = knowledge().archive_node(note_id, note)
         if result.get("ok"):
             warning = reindex_notes()
             if warning:
@@ -429,7 +451,7 @@ def make_server(project: Project) -> FastMCP:
         objections: a list of {"paras": "14-16", "summary": "one sentence"}.
         Present them to the writer with these ids.
         """
-        return ledger.raise_objections(project, file, objections)
+        return commitments().raise_objections(file, objections)
 
     @mcp.tool()
     def resolve_objection(objection_id: str, status: str, note: str = "") -> dict:
@@ -439,12 +461,12 @@ def make_server(project: Project) -> FastMCP:
         plan to fix it), answered (they've dealt with it in the draft), or open
         (reopen it).
         """
-        return ledger.resolve_objection(project, objection_id, status, note)
+        return commitments().resolve_objection(objection_id, status, note)
 
     @mcp.tool()
     def record_decision(text: str, refs: str = "") -> dict:
         """Record something the writer explicitly decided, in their own terms."""
-        result = ledger.record_decision(project, text, refs)
+        result = commitments().record_decision(text, refs)
         if result.get("ok"):
             build_brief(project)
         return result
@@ -452,7 +474,7 @@ def make_server(project: Project) -> FastMCP:
     @mcp.tool()
     def revoke_decision(decision_id: str) -> dict:
         """Withdraw a recorded decision (D1, D2...) at the writer's request."""
-        result = ledger.revoke_decision(project, decision_id)
+        result = commitments().revoke_decision(decision_id)
         if result.get("ok"):
             build_brief(project)
         return result
@@ -469,11 +491,15 @@ def make_server(project: Project) -> FastMCP:
         s = store()
         try:
             source = s.source(cite_key)
+            if source is None:
+                return {"error": f"No source {cite_key!r} in the library."}
+            source_key = str(source["key"] or "")
+            resolved_cite_key = str(source["cite_key"] or cite_key)
         finally:
             s.close()
-        if source is None:
-            return {"error": f"No source {cite_key!r} in the library."}
-        return ledger.set_reading_status(project, source["cite_key"], status, note)
+        return commitments().set_reading_status(
+            resolved_cite_key, status, note, source_key=source_key
+        )
 
     @mcp.tool()
     def record_session(
@@ -487,26 +513,19 @@ def make_server(project: Project) -> FastMCP:
     ) -> dict:
         """Record a summary of this conversation (what /wrap asks for).
 
-        discussed: what was covered, in order. understandings: new understandings
-        that arose, one sentence each (not decisions; empty if none). left_off: where
-        you stopped and what's next. agent: your name. reports: files you saved in
-        reports/. replaces: an earlier summary id (S1...) the writer corrected.
-        notes: working-note ids (N1...) touched in this conversation, if any.
-        The next conversation starts with this in its briefing.
+        Stores an episodic KnowledgeNode, runs sleep-time tending analysis when
+        warranted to stage candidate memory consolidations, and rebuilds the
+        session briefing.
         """
-        result = ledger.record_session(
-            project,
-            discussed,
-            understandings,
-            left_off,
-            agent,
-            reports,
-            replaces,
-            notes,
+        return TendEngine(project).wrap_session(
+            discussed=discussed,
+            understandings=understandings,
+            left_off=left_off,
+            agent=agent,
+            reports=reports,
+            replaces=replaces,
+            note_ids=notes,
         )
-        if result.get("ok"):
-            build_brief(project)
-        return result
 
     @mcp.tool()
     def decide_candidate(candidate_id: str, decision: str, note: str = "") -> dict:
@@ -514,7 +533,7 @@ def make_server(project: Project) -> FastMCP:
 
         decision: shortlisted | dismissed | proposed (to undo).
         """
-        result = ledger.decide_candidate(project, candidate_id, decision, note)
+        result = commitments().decide_candidate(candidate_id, decision, note)
         if result.get("ok"):
             cand.render_reading_list(project)
         return result

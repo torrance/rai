@@ -113,9 +113,9 @@ def test_manuscript_claims_and_brief(indexed):
     # behind; map only this test's file.
     done = manuscript.build_manuscript(indexed, only=draft, force=True, say=print)
     assert len(done) == 1
-    store = Store(indexed)
-    claims = list(store.conn.execute("SELECT * FROM claims WHERE active=1"))
-    store.close()
+    from rai.memory import CommitmentsStore
+
+    claims = CommitmentsStore(indexed).claims_for()
     assert claims, "no claims extracted from the draft"
     assert any(c["cited"] for c in claims), "citation not attached to a claim"
     brief = build_brief(indexed)

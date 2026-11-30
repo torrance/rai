@@ -563,19 +563,27 @@ def status() -> None:
     c = s.claims
     say(f"Claims: {c.get('total', 0)} " + str(c.get("by_status", {})))
     say(f"Unresolved objections: {s.open_objections}; decisions: {s.decisions}")
-    say(f"Working notes: {s.active_notes} active, {s.deleted_notes} deleted")
+    say(
+        f"Knowledge nodes: {s.active_notes} active, "
+        f"{s.deleted_notes} archived/superseded"
+    )
+    if s.pending_tend_ops:
+        typer.secho(
+            f"Pending tend proposals: {s.pending_tend_ops} (run `rai tend`)",
+            fg="cyan",
+        )
     if s.notes_with_unverified_evidence:
         typer.secho(
-            "Active notes with unverified stored evidence: "
+            "Active knowledge nodes with unverified stored evidence: "
             + ", ".join(s.notes_with_unverified_evidence)
-            + " (`rai show note N`; `rai check` re-verifies quotations)",
+            + " (`rai show note K`; `rai check` re-verifies quotations)",
             fg="yellow",
         )
     if s.notes_citing_missing_sources:
         typer.secho(
-            "Working notes cite sources no longer in the library: "
+            "Knowledge nodes cite sources no longer in the library: "
             + ", ".join(s.notes_citing_missing_sources)
-            + " (the notes are kept; recheck their evidence)",
+            + " (the nodes are kept; recheck their evidence)",
             fg="yellow",
         )
     if s.note_index_problem:
@@ -608,10 +616,10 @@ def show(
         typer.Argument(
             help="brief, corpus_map, manuscript_map, chapter_note, claims, "
             "objections, decisions, reading, sources, candidates, sessions, "
-            "pairings, notes or note"
+            "pairings, notes, note or pending_tend"
         ),
     ],
-    target: Annotated[str, typer.Argument(help="For note: the id, e.g. N7")] = "",
+    target: Annotated[str, typer.Argument(help="For note: the id, e.g. K7")] = "",
     file: Annotated[str, typer.Option(help="A draft file (for chapter_note)")] = "",
     status: Annotated[
         str,
@@ -805,9 +813,10 @@ def refresh(
     from .corpus_map import build_map
     from .ingest import ingest_local, ingest_zotero
     from .manuscript import build_manuscript
-    from .note_search import sync_index
+    from .memory import sync_knowledge_index
     from .status import compute
     from .store import Store
+    from .tending import TendEngine
     from .zotero import ZoteroError
 
     project = _project()
@@ -825,20 +834,77 @@ def refresh(
     build_manuscript(project, say=say)
     store = Store(project)
     stale = stale_sources(project, store)
+    updated_keys: list[str] = []
     for n, source in enumerate(stale, start=1):
         say(f"card [{n}/{len(stale)}] {source['cite_key']}")
         build_card(project, store, source, say=say)
+        updated_keys.append(source["cite_key"])
     for source in stale_project_notes(project, store):
         say(f"project note {source['cite_key']}")
         build_project_note(project, store, source, say=say)
+        if source["cite_key"] not in updated_keys:
+            updated_keys.append(source["cite_key"])
     store.close()
     if compute(project).corpus_map_stale:
         build_map(project, say=say)
-    note_result = sync_index(project)
+    note_result = sync_knowledge_index(project)
     if note_result.get("warning"):
         typer.secho(note_result["warning"], fg="yellow")
+    TendEngine(project).tend_after_refresh(updated_keys=updated_keys or None, say=say)
     build_brief(project)
     say("Refresh complete.")
+
+
+@app.command()
+def tend(
+    approve_all: Annotated[
+        bool, typer.Option("--approve-all", "-y", help="Approve all pending proposals")
+    ] = False,
+    dismiss: Annotated[
+        bool, typer.Option("--dismiss", help="Discard the pending tend plan")
+    ] = False,
+    approve: Annotated[
+        list[str] | None,
+        typer.Option("--approve", help="Approve specific op id(s), e.g. T1"),
+    ] = None,
+    skip: Annotated[
+        list[str] | None,
+        typer.Option("--skip", help="Skip specific op id(s), e.g. T2"),
+    ] = None,
+) -> None:
+    """Inspect, approve, or dismiss staged memory-tending proposals."""
+    from .tending import (
+        apply_tend_plan,
+        dismiss_tend_plan,
+        format_tend_plan,
+        pending_tend_plan,
+    )
+
+    project = _project()
+    if dismiss:
+        res = dismiss_tend_plan(project)
+        say(f"Dismissed {res['dismissed']} tending proposal(s).")
+        return
+    plan = pending_tend_plan(project)
+    if plan is None:
+        say("No pending tending proposals.")
+        return
+    if approve_all or approve or skip:
+        decisions = {}
+        for oid in approve or []:
+            decisions[oid.strip().upper()] = {"action": "approve"}
+        for oid in skip or []:
+            decisions[oid.strip().upper()] = {"action": "skip"}
+        res = apply_tend_plan(project, decisions=decisions, approve_all=approve_all)
+        say(
+            f"Applied {res['applied']}, skipped {res['skipped']}, "
+            f"{res['remaining']} remaining."
+        )
+        for err in res["errors"]:
+            typer.secho(err, fg="red")
+        return
+    say(format_tend_plan(plan))
+    say("\nRun `rai tend --approve-all`, `--approve T1`, `--skip T2`, or `--dismiss`.")
 
 
 @app.command()

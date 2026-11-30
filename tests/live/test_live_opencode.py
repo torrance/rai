@@ -155,7 +155,11 @@ def test_agents_load_and_the_drafts_guard_holds_in_opencodes_own_rules(
             assert _effect(agents[name], action, resource) == "deny", f"{name} {action}"
 
     for name in ours:  # nobody edits the internal notes or the ledger directly
-        for path in (".rai/library.db", ".rai/ledger/decisions.jsonl"):
+        for path in (
+            ".rai/library.db",
+            ".rai/ledger/commitments.jsonl",
+            ".rai/ledger/knowledge.jsonl",
+        ):
             assert _effect(agents[name], "edit", path) == "deny", f"{name} {path}"
 
     expected = {
@@ -311,7 +315,7 @@ def test_the_briefing_is_loaded_from_rai_into_the_session(session_project, agent
 
 @pytest.mark.agents
 def test_sparring_records_an_objection_and_its_dismissal(session_project, agent_run):
-    from rai import ledger
+    from rai.memory import CommitmentsStore
 
     (session_project.drafts_dir / "ledger-check.md").write_text("# T\n\nClaims all.\n")
     agent_run(
@@ -322,7 +326,7 @@ def test_sparring_records_an_objection_and_its_dismissal(session_project, agent_
     )
     found = [
         o
-        for o in ledger.list_objections(session_project, "ledger-check.md")
+        for o in CommitmentsStore(session_project).list_objections("ledger-check.md")
         if "ledger test" in o["summary"]
     ]
     assert found, "the objection was never registered; did the model call the tool?"
@@ -333,7 +337,7 @@ def test_sparring_records_an_objection_and_its_dismissal(session_project, agent_
 def test_the_assistant_records_a_session_summary_for_the_next_conversation(
     session_project, agent_run
 ):
-    from rai import ledger
+    from rai.memory import KnowledgeStore
 
     agent_run(
         "assistant",
@@ -342,7 +346,9 @@ def test_the_assistant_records_a_session_summary_for_the_next_conversation(
         "Reply DONE.",
     )
     found = [
-        s for s in ledger.sessions(session_project) if "wrap test" in s["discussed"]
+        s
+        for s in KnowledgeStore(session_project).episodes()
+        if "wrap test" in s["discussed"]
     ]
     assert found, "the summary was never recorded; did the model call the tool?"
     assert found[0]["understandings"] == ["wrap understanding"]

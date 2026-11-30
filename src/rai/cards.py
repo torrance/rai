@@ -1,8 +1,13 @@
-"""Source cards: a general card per source plus a project note.
+"""Source cards: canonical JSON records plus one-way rendered Markdown views.
 
 Pipeline: divide into units -> read each unit in full (structured JSON) ->
 check every location and quote -> combine -> relate to the project's open
 questions -> index card sections for search.
+
+Canonical state lives in ``.rai/cards/<cite_key>.json`` and
+``.rai/sources/<cite_key>.json``. The companion ``.md`` files are strictly
+one-way rendered views for human inspection; internal pipelines never parse
+generated Markdown back into data.
 """
 
 from __future__ import annotations
@@ -18,11 +23,11 @@ from typing import Any
 
 import yaml
 
-from . import ledger
 from .chunk import embedding_text, make_units, marked_text
 from .config import PROMPT_VERSION, Project, model_identity, same_model
 from .embed import embed_texts
 from .llm import chat_json, load_prompt
+from .memory import CommitmentsStore
 from .search import resolve_location, resolve_location_parts
 from .store import Store, authors_list, now, read_input_hashes
 from .verify import verify_quote
@@ -147,6 +152,27 @@ def text_hash(text: str) -> str:
     return "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
 
 
+def json_hash(data: Any) -> str:
+    return text_hash(json.dumps(data, sort_keys=True, ensure_ascii=False))
+
+
+def write_json(path: Path, data: Any) -> str:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    raw = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
+    path.write_text(raw, encoding="utf-8")
+    return raw
+
+
+def read_json(path: Path) -> dict[str, Any]:
+    if not path.exists():
+        return {}
+    try:
+        loaded = json.loads(path.read_text(encoding="utf-8"))
+        return loaded if isinstance(loaded, dict) else {}
+    except json.JSONDecodeError:
+        return {}
+
+
 def card_model_signature(project: Project) -> str:
     """Both stages that shape a card; a change in either makes it stale."""
     return (
@@ -177,12 +203,7 @@ LIST_ITEM = re.compile(r"^(?:[-*+]|\d+[.)])\s+(.*)$")
 
 
 def open_questions(project: Project) -> list[str]:
-    """Top-level list items under the 'Open questions' heading of project.md.
-
-    A top-level item keeps its indented continuation lines and sub-bullets as
-    part of the same question. Non-indented prose ends the list, so bullets in
-    a following taxonomy or explanatory paragraph are not numbered as questions.
-    """
+    """Top-level list items under the 'Open questions' heading of project.md."""
     if not project.project_md.exists():
         return []
     text = project.project_md.read_text(encoding="utf-8")
@@ -202,7 +223,7 @@ def open_questions(project: Project) -> list[str]:
         indent = len(raw) - len(raw.lstrip())
         item = LIST_ITEM.match(raw.strip())
         if current is None:
-            if item is None:  # prose before the list is not a question
+            if item is None:
                 continue
             base_indent = indent
             current = [item.group(1).strip()]
@@ -215,7 +236,7 @@ def open_questions(project: Project) -> list[str]:
         if item is not None or indent > (base_indent or 0):
             current.append(item.group(1).strip() if item else raw.strip())
             continue
-        break  # a non-indented paragraph interrupts the list
+        break
     if current is not None:
         questions.append(" ".join(current))
     return [q for q in questions if q]
@@ -225,8 +246,24 @@ def card_path(project: Project, cite_key: str) -> Path:
     return project.cards_dir / f"{cite_key}.md"
 
 
+def card_json_path(project: Project, cite_key: str) -> Path:
+    return project.cards_dir / f"{cite_key}.json"
+
+
 def project_note_path(project: Project, cite_key: str) -> Path:
     return project.sources_notes_dir / f"{cite_key}.md"
+
+
+def project_note_json_path(project: Project, cite_key: str) -> Path:
+    return project.sources_notes_dir / f"{cite_key}.json"
+
+
+def read_card_data(project: Project, cite_key: str) -> dict[str, Any]:
+    return read_json(card_json_path(project, cite_key))
+
+
+def read_project_note_data(project: Project, cite_key: str) -> dict[str, Any]:
+    return read_json(project_note_json_path(project, cite_key))
 
 
 # Checks ----------------------------------------------------------------------
@@ -373,6 +410,31 @@ def render_card(source: Any, card: dict[str, Any]) -> str:
             + ("\n".join(f"- {x}" for x in card.get("limits", [])) or "- (none noted)"),
         ]
     )
+
+
+def render_project_note(note_data: dict[str, Any]) -> str:
+    overall = str(note_data.get("overall", "")).strip()
+    relevance = note_data.get("relevance") or []
+    if relevance or overall:
+        lines = [f"## Relevance\n{overall}".strip()]
+        if lines[0] == "## Relevance" and relevance:
+            lines = ["## Relevance"]
+        for r in relevance:
+            lines.append(
+                f"- {r['question']} ({r['role']}): {r['note']} Read: {r['read']}"
+            )
+        rel_block = "\n".join(lines)
+    else:
+        rel_block = "## Relevance\nproject.md has no 'Open questions' section yet."
+
+    uses = note_data.get("cited_in_drafts")
+    if uses is None:
+        cited = "- (run rai manuscript to fill this in)"
+    elif not uses:
+        cited = "- Not cited yet"
+    else:
+        cited = "\n".join(f"- {f}: {n} time(s)" for f, n in sorted(uses.items()))
+    return f"{rel_block}\n\n## Cited in drafts\n{cited}"
 
 
 # Pipeline --------------------------------------------------------------------
@@ -530,13 +592,20 @@ def build_card(
     if structure_dropped:
         rows = "row" if structure_dropped == 1 else "rows"
         checks += f", {structure_dropped} structure {rows} dropped"
-    body = render_card(source, combined)
-    path = card_path(project, source["cite_key"])
-    if path.exists():
-        path.with_suffix(".prev.md").write_text(
-            path.read_text(encoding="utf-8"), encoding="utf-8"
+
+    json_file = card_json_path(project, source["cite_key"])
+    md_file = card_path(project, source["cite_key"])
+    if md_file.exists():
+        md_file.with_suffix(".prev.md").write_text(
+            md_file.read_text(encoding="utf-8"), encoding="utf-8"
         )
+    if json_file.exists():
+        json_file.with_suffix(".prev.json").write_text(
+            json_file.read_text(encoding="utf-8"), encoding="utf-8"
+        )
+
     meta = {
+        "source_key": source["key"],
         "cite_key": source["cite_key"],
         "title": source["title"],
         "authors": authors_list(source),
@@ -548,17 +617,20 @@ def build_card(
         "generated": now()[:10],
         "checks": checks,
     }
-    text = write_with_frontmatter(path, meta, body)
+    card_record = {**meta, "card": combined}
+    write_json(json_file, card_record)
+    write_with_frontmatter(md_file, meta, render_card(source, combined))
+
     store.record_note(
-        project.rel(path),
+        project.rel(json_file),
         "card",
         {"source": source["file_sha256"] or ""},
         card_model_signature(project),
         PROMPT_VERSION,
     )
     _index_card(project, store, source, combined)
-    build_project_note(project, store, source, text, say=say)
-    return path
+    build_project_note(project, store, source, card_record, say=say)
+    return md_file
 
 
 def _index_card(project: Project, store: Store, source: Any, card: dict) -> None:
@@ -602,87 +674,95 @@ def build_project_note(
     project: Project,
     store: Store,
     source: Any,
-    card_text: str | None = None,
+    card_record: dict[str, Any] | None = None,
     say: Callable[[str], None] = print,
 ) -> Path:
-    path = project_note_path(project, source["cite_key"])
-    card_text = card_text or card_path(project, source["cite_key"]).read_text(
-        encoding="utf-8"
-    )
+    md_path = project_note_path(project, source["cite_key"])
+    json_file = project_note_json_path(project, source["cite_key"])
+    card_record = card_record or read_card_data(project, source["cite_key"])
+    card_digest = json_hash(card_record)
     questions = open_questions(project)
-    questions_text = "\n".join(questions)
+    questions_digest = text_hash("\n".join(questions))
     project_text = project.project_text.strip()
-    project_hash = text_hash(project_text)
-    existing_meta, existing_body = read_frontmatter(path)
+    project_digest = text_hash(project_text)
+
+    existing = read_json(json_file)
     reuse = (
-        bool(existing_body)
-        and existing_meta.get("card_hash") == text_hash(card_text)
-        and existing_meta.get("questions_hash") == text_hash(questions_text)
-        and existing_meta.get("project_hash") == project_hash
-        and same_model(existing_meta.get("model"), project.models.summarising)
-        and store.note_prompt_current(project.rel(path))
+        bool(existing)
+        and existing.get("card_hash") == card_digest
+        and existing.get("questions_hash") == questions_digest
+        and existing.get("project_hash") == project_digest
+        and same_model(existing.get("model"), project.models.summarising)
+        and store.note_prompt_current(project.rel(json_file))
     )
-    relevance = (
-        existing_body.split("\n## Cited in drafts", 1)[0].strip() if reuse else ""
-    )
-    if not relevance.startswith("## Relevance"):
-        if questions:
-            say("  relating to the project's open questions")
-            rel = chat_json(
-                project,
-                load_prompt("card_relevance"),
-                "Project (project.md):\n"
-                + (project_text or "(project.md is empty)")
-                + "\n\nOpen questions, with the labels to use:\n"
-                + "\n".join(f"Q{i + 1}: {q}" for i, q in enumerate(questions))
-                + f"\n\nSource card:\n{card_text}",
-                RELEVANCE_SCHEMA,
-                think=True,
-                stage="summarising",
-            )
-            lines = [f"## Relevance\n{rel.get('overall', '').strip()}\n"]
-            for r in rel.get("relevance", []):
-                lines.append(
-                    f"- {r['question']} ({r['role']}): {r['note']} Read: {r['read']}"
-                )
-            relevance = "\n".join(lines)
-        else:
-            relevance = "## Relevance\nproject.md has no 'Open questions' section yet."
-    cited = _cited_in_drafts(project, source["cite_key"])
-    citations_hash = _citations_hash(project, source["cite_key"])
+    if reuse:
+        overall = existing.get("overall", "")
+        relevance = existing.get("relevance", [])
+    elif questions:
+        say("  relating to the project's open questions")
+        rel = chat_json(
+            project,
+            load_prompt("card_relevance"),
+            "Project (project.md):\n"
+            + (project_text or "(project.md is empty)")
+            + "\n\nOpen questions, with the labels to use:\n"
+            + "\n".join(f"Q{i + 1}: {q}" for i, q in enumerate(questions))
+            + "\n\nSource card (JSON):\n"
+            + json.dumps(card_record, indent=2, ensure_ascii=False),
+            RELEVANCE_SCHEMA,
+            think=True,
+            stage="summarising",
+        )
+        overall = str(rel.get("overall", "")).strip()
+        relevance = list(rel.get("relevance", []))
+    else:
+        overall = ""
+        relevance = []
+
+    cited_uses = _cited_in_drafts_map(project, source["cite_key"])
+    citations_digest = _citations_hash(project, source["cite_key"])
     meta = {
+        "source_key": source["key"],
         "cite_key": source["cite_key"],
-        "card_hash": text_hash(card_text),
-        "questions_hash": text_hash(questions_text),
-        "project_hash": project_hash,
-        "citations_hash": citations_hash,
+        "card_hash": card_digest,
+        "questions_hash": questions_digest,
+        "project_hash": project_digest,
+        "citations_hash": citations_digest,
         "model": model_identity(project.models.summarising),
     }
-    write_with_frontmatter(path, meta, f"{relevance}\n\n## Cited in drafts\n{cited}")
+    note_record = {
+        **meta,
+        "overall": overall,
+        "relevance": relevance,
+        "cited_in_drafts": cited_uses,
+    }
+    write_json(json_file, note_record)
+    write_with_frontmatter(md_path, meta, render_project_note(note_record))
     store.record_note(
-        project.rel(path),
+        project.rel(json_file),
         "project_note",
         {
-            "card": meta["card_hash"],
-            "questions": meta["questions_hash"],
-            "project": project_hash,
-            "citations": citations_hash,
+            "card": card_digest,
+            "questions": questions_digest,
+            "project": project_digest,
+            "citations": citations_digest,
         },
         model_identity(project.models.summarising),
         PROMPT_VERSION,
     )
-    return path
+    return md_path
 
 
-def _cited_in_drafts(project: Project, cite_key: str) -> str:
+def _cited_in_drafts_map(project: Project, cite_key: str) -> dict[str, int] | None:
     index = project.state_dir / "citations.json"
     if not index.exists():
-        return "- (run rai manuscript to fill this in)"
-    data = json.loads(index.read_text(encoding="utf-8"))
+        return None
+    try:
+        data = json.loads(index.read_text(encoding="utf-8"))
+    except json.JSONDecodeError:
+        return None
     uses = data.get(cite_key, {})
-    if not uses:
-        return "- Not cited yet"
-    return "\n".join(f"- {f}: {n} time(s)" for f, n in sorted(uses.items()))
+    return uses if isinstance(uses, dict) else {}
 
 
 def _citations_hash(project: Project, cite_key: str) -> str:
@@ -697,14 +777,17 @@ def _citations_hash(project: Project, cite_key: str) -> str:
 
 
 def stale_card_details(project: Project, store: Store) -> list[tuple[Any, list[str]]]:
-    """Sources whose card is stale, with the reasons."""
+    """Sources whose canonical card is stale, with the reasons."""
     out = []
     for source in store.sources():
-        path = card_path(project, source["cite_key"])
-        note = store.note(project.rel(path))
+        json_file = card_json_path(project, source["cite_key"])
+        note = store.note(project.rel(json_file))
         if note is None:
             out.append(
-                (source, ["no card build record" if path.exists() else "no card yet"])
+                (
+                    source,
+                    ["no card build record" if json_file.exists() else "no card yet"],
+                )
             )
             continue
         hashes = read_input_hashes(note)
@@ -732,20 +815,20 @@ def stale_project_note_details(
     project_hash = text_hash(project.project_text.strip())
     out = []
     for source in store.sources():
-        card = card_path(project, source["cite_key"])
-        if not card.exists():
+        c_json = card_json_path(project, source["cite_key"])
+        if not c_json.exists():
             continue
-        note = project_note_path(project, source["cite_key"])
-        if not note.exists():
+        n_json = project_note_json_path(project, source["cite_key"])
+        if not n_json.exists():
             out.append((source, ["no project note yet"]))
             continue
-        if store.note(project.rel(note)) is None:
+        if store.note(project.rel(n_json)) is None:
             out.append((source, ["no project-note build record"]))
             continue
-        meta, _ = read_frontmatter(note)
-        card_hash = text_hash(card.read_text(encoding="utf-8"))
+        meta = read_json(n_json)
+        card_digest = json_hash(read_json(c_json))
         reasons = []
-        if meta.get("card_hash") != card_hash:
+        if meta.get("card_hash") != card_digest:
             reasons.append("card changed")
         if meta.get("questions_hash") != questions_hash:
             reasons.append("open questions changed")
@@ -758,7 +841,7 @@ def stale_project_note_details(
             reasons.append("draft citations changed")
         if not same_model(meta.get("model"), project.models.summarising):
             reasons.append("project-note model changed")
-        if not store.note_prompt_current(project.rel(note)):
+        if not store.note_prompt_current(project.rel(n_json)):
             reasons.append("prompt version changed")
         if reasons:
             out.append((source, reasons))
@@ -785,7 +868,7 @@ def card_diff(project: Project, cite_key: str) -> str:
 
 
 def read_card(project: Project, cite_key: str, part: str = "both") -> str:
-    reading = ledger.reading_statuses(project).get(cite_key)
+    reading = CommitmentsStore(project).reading_statuses().get(cite_key)
     out = [
         "Writer's reading status: "
         + (reading["status"] if reading else "not read")
@@ -793,30 +876,68 @@ def read_card(project: Project, cite_key: str, part: str = "both") -> str:
         + ". Reading status records only what the writer has read."
     ]
     if part in {"general", "both"}:
-        path = card_path(project, cite_key)
+        json_file = card_json_path(project, cite_key)
+        md_file = card_path(project, cite_key)
+        content = (
+            md_file.read_text(encoding="utf-8")
+            if md_file.exists()
+            else (
+                json_file.read_text(encoding="utf-8")
+                if json_file.exists()
+                else "No card yet."
+            )
+        )
         out.append(
             "Generated card: a model's summary of the source text, not the source "
             "itself. Verify facts with read_location and quotations with "
-            "verify_quote.\n\n"
-            + (path.read_text(encoding="utf-8") if path.exists() else "No card yet.")
+            f"verify_quote.\n\n{content}"
         )
     if part in {"project", "both"}:
-        path = project_note_path(project, cite_key)
-        out.append(
-            "Project note: generated by rai from the card and project.md; it is a "
-            "model's relevance assessment, not the writer's view.\n\n"
-            + (
-                path.read_text(encoding="utf-8")
-                if path.exists()
+        json_file = project_note_json_path(project, cite_key)
+        md_file = project_note_path(project, cite_key)
+        content = (
+            md_file.read_text(encoding="utf-8")
+            if md_file.exists()
+            else (
+                json_file.read_text(encoding="utf-8")
+                if json_file.exists()
                 else "No project note yet."
             )
+        )
+        out.append(
+            "Project note: generated by rai from the card and project.md; it is a "
+            f"model's relevance assessment, not the writer's view.\n\n{content}"
         )
     return "\n\n---\n\n".join(out)
 
 
 def rename_source_notes(project: Project, store: Store, old: str, new: str) -> None:
-    """Follow a citation key change in Zotero: move the card and project note."""
-    pairs = [
+    """Follow a citation key change in Zotero: move JSON and rendered views."""
+
+    json_pairs = [
+        (card_json_path(project, old), card_json_path(project, new)),
+        (
+            card_json_path(project, old).with_suffix(".prev.json"),
+            card_json_path(project, new).with_suffix(".prev.json"),
+        ),
+        (project_note_json_path(project, old), project_note_json_path(project, new)),
+    ]
+    for src, dest in json_pairs:
+        if not src.exists():
+            continue
+        data = read_json(src)
+        if data:
+            data["cite_key"] = new
+            write_json(dest, data)
+        else:
+            dest.write_text(src.read_text(encoding="utf-8"), encoding="utf-8")
+        src.unlink()
+        store.conn.execute(
+            "UPDATE notes SET path=? WHERE path=?",
+            (project.rel(dest), project.rel(src)),
+        )
+
+    md_pairs = [
         (card_path(project, old), card_path(project, new)),
         (
             card_path(project, old).with_suffix(".prev.md"),
@@ -824,11 +945,7 @@ def rename_source_notes(project: Project, store: Store, old: str, new: str) -> N
         ),
         (project_note_path(project, old), project_note_path(project, new)),
     ]
-    reading = ledger.reading_statuses(project).get(old)
-    if reading:
-        ledger.rename_reading_status(project, old, new)
-    ledger.rename_note_sources(project, old, new)
-    for src, dest in pairs:
+    for src, dest in md_pairs:
         if not src.exists():
             continue
         text = src.read_text(encoding="utf-8")

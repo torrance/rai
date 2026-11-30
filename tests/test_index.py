@@ -3,8 +3,8 @@ import json
 import numpy as np
 import pytest
 
-from rai import ledger
 from rai.ingest import ingest_local, reembed
+from rai.memory import CommitmentsStore
 from rai.notes import read_notes
 from rai.search import (
     read_location,
@@ -394,7 +394,7 @@ def test_toc_for_markdown_uses_seq_locations(project, fake_ollama):
 
 def test_read_notes_sources_inventory(project, fake_ollama):
     _ingest(project)
-    ledger.set_reading_status(project, "writer2024", "read")
+    CommitmentsStore(project).set_reading_status("writer2024", "read")
     (project.state_dir / "citations.json").write_text(
         json.dumps({"writer2024": {"drafts/intro.md": 2}})
     )
@@ -586,36 +586,65 @@ def test_removed_local_file_leaves_index(project, fake_ollama):
 
 
 def test_removed_source_cleans_up_cards_notes_and_index(project, fake_ollama):
-    from rai.cards import card_path, project_note_path, write_with_frontmatter
+    from rai.cards import (
+        card_json_path,
+        card_path,
+        project_note_json_path,
+        project_note_path,
+        write_json,
+        write_with_frontmatter,
+    )
 
     _ingest(project)
     card = card_path(project, "writer2024")
     previous = card.with_suffix(".prev.md")
     note = project_note_path(project, "writer2024")
+    c_json = card_json_path(project, "writer2024")
+    p_json = c_json.with_suffix(".prev.json")
+    n_json = project_note_json_path(project, "writer2024")
     for path in (card, previous, note):
         write_with_frontmatter(path, {"cite_key": "writer2024"}, "x")
+    for path in (c_json, p_json, n_json):
+        write_json(path, {"cite_key": "writer2024"})
     store = Store(project)
-    for path in (card, previous, note):
+    for path in (c_json, p_json, n_json):
         store.record_note(project.rel(path), "card", {}, "m", "1")
     store.close()
 
     (project.sources_local_dir / "riders.md").unlink()
     report = ingest_local(project, say=lambda _: None)
     assert report.removed == ["writer2024"]
-    assert not any(path.exists() for path in (card, previous, note))
+    assert not any(
+        path.exists() for path in (card, previous, note, c_json, p_json, n_json)
+    )
     store = Store(project)
-    assert all(store.note(project.rel(path)) is None for path in (card, previous, note))
+    assert all(
+        store.note(project.rel(path)) is None
+        for path in (c_json, p_json, n_json)
+    )
     store.close()
 
 
 def test_content_change_with_a_new_key_moves_the_card(project, fake_ollama):
-    from rai.cards import card_path, project_note_path, write_with_frontmatter
+    from rai.cards import (
+        card_json_path,
+        card_path,
+        project_note_json_path,
+        project_note_path,
+        read_json,
+        write_json,
+        write_with_frontmatter,
+    )
 
     _ingest(project)
     old_card = card_path(project, "writer2024")
     old_note = project_note_path(project, "writer2024")
+    old_card_js = card_json_path(project, "writer2024")
+    old_note_js = project_note_json_path(project, "writer2024")
     write_with_frontmatter(old_card, {"cite_key": "writer2024"}, "card")
     write_with_frontmatter(old_note, {"cite_key": "writer2024"}, "note")
+    write_json(old_card_js, {"cite_key": "writer2024"})
+    write_json(old_note_js, {"cite_key": "writer2024"})
 
     (project.sources_local_dir / "riders.md").write_text(
         SAMPLE + "\n\nA new paragraph.\n"
@@ -627,10 +656,15 @@ def test_content_change_with_a_new_key_moves_the_card(project, fake_ollama):
     assert report.renamed == [("writer2024", "writer2024new")]
     assert report.updated == ["writer2024new"]
     assert not old_card.exists() and not old_note.exists()
+    assert not old_card_js.exists() and not old_note_js.exists()
     assert "cite_key: writer2024new" in card_path(project, "writer2024new").read_text()
     assert "cite_key: writer2024new" in project_note_path(
         project, "writer2024new"
     ).read_text()
+    assert (
+        read_json(card_json_path(project, "writer2024new"))["cite_key"]
+        == "writer2024new"
+    )
 
 
 def test_key_change_in_zotero_moves_card_and_note(project, fake_ollama):
@@ -638,9 +672,8 @@ def test_key_change_in_zotero_moves_card_and_note(project, fake_ollama):
     from rai.status import compute
 
     _ingest(project)
-    from rai import ledger
-
-    ledger.set_reading_status(project, "writer2024", "read")
+    cs = CommitmentsStore(project)
+    cs.set_reading_status("writer2024", "read")
     write_with_frontmatter(
         card_path(project, "writer2024"), {"cite_key": "writer2024"}, "x"
     )
@@ -658,10 +691,8 @@ def test_key_change_in_zotero_moves_card_and_note(project, fake_ollama):
     assert not card_path(project, "writer2024").exists()
     note = project_note_path(project, "writer2024riders").read_text()
     assert "cite_key: writer2024riders" in note
-    from rai import ledger
-
-    assert ledger.reading_statuses(project)["writer2024riders"]["status"] == "read"
-    assert "writer2024" not in ledger.reading_statuses(project)
+    assert cs.reading_statuses()["writer2024riders"]["status"] == "read"
+    assert "writer2024" not in cs.reading_statuses()
     store = Store(project)
     assert store.source("writer2024riders") is not None
     store.close()

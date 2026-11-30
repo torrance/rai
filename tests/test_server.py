@@ -54,8 +54,9 @@ def call(server, name, **arguments):
 
 def test_decision_tools_round_trip_through_the_server(project):
     """Calls the tools as an agent would, which checks their signatures too."""
-    from rai import ledger
+    from rai.memory import CommitmentsStore
 
+    cs = CommitmentsStore(project)
     server = make_server(project)
     (project.drafts_dir / "a.md").write_text("# A\n\nText.\n")
     call(
@@ -64,14 +65,14 @@ def test_decision_tools_round_trip_through_the_server(project):
         file="a.md",
         objections=[{"paras": "1", "summary": "Too sweeping"}],
     )
-    assert ledger.list_objections(project)[0]["file"] == "drafts/a.md"
+    assert cs.list_objections()[0]["file"] == "drafts/a.md"
     call(
         server, "resolve_objection", objection_id="o1", status="dismissed", note="fine"
     )
-    assert ledger.list_objections(project)[0]["status"] == "dismissed"
+    assert cs.list_objections()[0]["status"] == "dismissed"
     call(server, "record_decision", text="Keep the Weber comparison", refs="ch. 3")
     call(server, "revoke_decision", decision_id="D1")
-    assert ledger.list_decisions(project) == []
+    assert cs.list_decisions() == []
     call(
         server,
         "save_candidate",
@@ -132,9 +133,9 @@ def test_search_passages_reports_index_errors(project, monkeypatch):
 def test_set_reading_status_checks_the_source_exists(project):
     server = make_server(project)
     call(server, "set_reading_status", cite_key="nobody", status="read")
-    from rai import ledger
+    from rai.memory import CommitmentsStore
 
-    assert ledger.reading_statuses(project) == {}
+    assert CommitmentsStore(project).reading_statuses() == {}
 
 
 def test_save_candidate_builds_the_reading_list(project):
@@ -204,7 +205,7 @@ def test_save_candidates_tool_accepts_a_batch(project):
 
 
 def test_record_session_round_trips_and_refreshes_the_briefing(project):
-    from rai import ledger
+    from rai.memory import KnowledgeStore
 
     server = make_server(project)
     call(
@@ -216,7 +217,7 @@ def test_record_session_round_trips_and_refreshes_the_briefing(project):
         agent="assistant",
         reports=["reports/research/seeds.md"],
     )
-    item = ledger.sessions(project)[0]
+    item = KnowledgeStore(project).episodes()[0]
     assert item["agent"] == "assistant" and item["reports"] == [
         "reports/research/seeds.md"
     ]

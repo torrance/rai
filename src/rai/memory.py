@@ -1,0 +1,2020 @@
+"""Two-Plane Working Memory for rai.
+
+Plane 1 — ``CommitmentsStore`` (``.rai/ledger/commitments.jsonl``):
+  Authoritative writer state: explicit ``Decision`` records, writer-only
+  ``WriterReadingRecord`` entries (keyed by immutable ``source_key``),
+  draft-anchored ``DraftAnchor`` entries (unifying critic objections and claim
+  checks), and assessed ``CandidateRecord`` proposals.
+
+Plane 2 — ``KnowledgeStore`` (``.rai/ledger/knowledge.jsonl`` + derived SQLite
+hybrid index in ``library.db``):
+  Unified typed ``KnowledgeNode`` graph (``episode``, ``concept_note``,
+  ``tension``, ``source_bridge``, ``thread``) with non-destructive lifecycle
+  (``active`` / ``superseded`` / ``archived``), pre-verified ``SourceCitation``
+  links, and FTS5 + vector retrieval.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from collections import Counter
+from enum import StrEnum
+from pathlib import Path
+from typing import Any, Literal
+
+import numpy as np
+from pydantic import BaseModel, ConfigDict, Field
+from rapidfuzz import fuzz
+
+from .config import Project, parse_ref
+from .embed import embed_query, embed_texts
+from .provenance import (
+    EpistemicStatus,
+    Provenance,
+    SourceCitation,
+    agent_memory_provenance,
+    candidate_provenance,
+    writer_record_provenance,
+)
+from .search import fts_query
+from .store import Store, now
+
+# Constants -------------------------------------------------------------------
+OBJECTION_STATUSES = ("open", "will_address", "answered", "dismissed")
+CLAIM_STATUSES = (
+    "unchecked",
+    "supported",
+    "partly supported",
+    "contradicted",
+    "unsupported",
+)
+READING_STATUSES = ("not read", "skimmed", "read", "studied")
+CANDIDATE_DECISIONS = ("proposed", "shortlisted", "dismissed")
+CANDIDATE_FIELDS = (
+    "title",
+    "serves",
+    "claim",
+    "evidence",
+    "standing",
+    "fit",
+    "read_depth",
+    "access",
+    "verdict",
+)
+
+MATCH_THRESHOLD = 80
+NODE_VERIFIED = ("exact", "near", "elsewhere", "unverified")
+CANONICAL_LINK_KEYS = ("nodes", "decisions", "anchors", "questions")
+LINK_ALIASES = {
+    "nodes": "nodes",
+    "notes": "nodes",
+    "sessions": "nodes",
+    "decisions": "decisions",
+    "anchors": "anchors",
+    "objections": "anchors",
+    "claims": "anchors",
+    "questions": "questions",
+}
+
+RRF_K = 60
+CANDIDATES = 50
+MIN_SIMILARITY = 0.25
+_MAX_DISTANCE = (2 - 2 * MIN_SIMILARITY) ** 0.5
+
+
+# Typed schemas ---------------------------------------------------------------
+class NodeKind(StrEnum):
+    EPISODE = "episode"
+    CONCEPT_NOTE = "concept_note"
+    TENSION = "tension"
+    SOURCE_BRIDGE = "source_bridge"
+    THREAD = "thread"
+
+
+class NodeLifecycle(StrEnum):
+    ACTIVE = "active"
+    SUPERSEDED = "superseded"
+    ARCHIVED = "archived"
+
+
+class Decision(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: str
+    text: str
+    refs: str = ""
+    date: str = ""
+    revoked: bool = False
+    provenance: Provenance = Field(default_factory=writer_record_provenance)
+
+
+class WriterReadingRecord(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    source_key: str
+    cite_key: str
+    status: Literal["not read", "skimmed", "read", "studied"]
+    note: str = ""
+    date: str = ""
+    provenance: Provenance = Field(
+        default_factory=lambda: writer_record_provenance(source_key="")
+    )
+
+
+class DraftAnchor(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: str
+    kind: Literal["objection", "claim_check"]
+    draft_path: str
+    chapter: str = ""
+    para: int | None = None
+    para_range: str = ""
+    opening: str = ""
+    content_hash: str = ""
+    summary_or_claim: str
+    claim_type: str = ""
+    cited: str | None = None
+    status: str
+    evidence: list[dict[str, Any]] = Field(default_factory=list)
+    note: str = ""
+    raised: str = ""
+    decided: str = ""
+    active: bool = True
+    draft_changed_since: bool = False
+    provenance: Provenance
+
+
+class CandidateRecord(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: str
+    ref: str
+    status: Literal["proposed", "shortlisted", "dismissed"] = "proposed"
+    note: str = ""
+    proposed: str = ""
+    decided: str = ""
+    title: str = ""
+    serves: str = ""
+    claim: str = ""
+    evidence: str = ""
+    standing: str = ""
+    fit: str = ""
+    read_depth: str = ""
+    access: str = ""
+    verdict: str = ""
+    provenance: Provenance = Field(default_factory=candidate_provenance)
+
+
+class KnowledgeNode(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: str
+    kind: NodeKind = NodeKind.CONCEPT_NOTE
+    title: str
+    abstract: str
+    body: str = ""
+    lifecycle: NodeLifecycle = NodeLifecycle.ACTIVE
+    superseded_by: str | None = None
+    supersedes: list[str] = Field(default_factory=list)
+    source_keys: list[str] = Field(default_factory=list)
+    sources: list[str] = Field(default_factory=list)
+    citations: list[SourceCitation] = Field(default_factory=list)
+    links: dict[str, list[str]] = Field(default_factory=dict)
+    episode: dict[str, Any] | None = None
+    created: str = ""
+    revised: str = ""
+    archived_at: str = ""
+    archive_note: str = ""
+    provenance: Provenance = Field(default_factory=agent_memory_provenance)
+
+
+# Shared helpers --------------------------------------------------------------
+def _append_jsonl(path: Path, record: dict[str, Any]) -> dict[str, Any]:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    entry = {"ts": now(), **record}
+    with path.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    return entry
+
+
+def _read_jsonl(path: Path) -> list[dict[str, Any]]:
+    if not path.exists():
+        return []
+    out: list[dict[str, Any]] = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        try:
+            data = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(data, dict):
+            out.append(data)
+    return out
+
+
+def _next_id(
+    events: list[dict[str, Any]],
+    prefix: str,
+    *,
+    predicate: Any = None,
+) -> str:
+    numbers = []
+    for e in events:
+        if predicate is not None and not predicate(e):
+            continue
+        raw_id = str(e.get("id", ""))
+        if raw_id.startswith(prefix) and raw_id[len(prefix) :].isdigit():
+            numbers.append(int(raw_id[len(prefix) :]))
+    return f"{prefix}{max(numbers, default=0) + 1}"
+
+
+def draft_rel(project: Project, file: str) -> str:
+    """A draft's project-relative path, from 'ch1.md', 'drafts/ch1.md' or absolute."""
+    raw = Path(file)
+    options = [
+        raw if raw.is_absolute() else project.root / raw,
+        project.drafts_dir / raw,
+    ]
+    for option in options:
+        if option.exists():
+            return project.rel(option)
+    return file
+
+
+def file_hash(project: Project, rel: str) -> str:
+    path = project.root / rel
+    if not path.is_file():
+        return ""
+    return hashlib.sha256(path.read_bytes()).hexdigest()[:16]
+
+
+def norm_ref(ref: str) -> str:
+    ref = ref.strip().lower()
+    ref = re.sub(r"^(https?://)?(dx\.)?doi\.org/", "", ref)
+    ref = re.sub(r"^doi:\s*", "", ref)
+    return ref.rstrip("/")
+
+
+def _source_maps(
+    project: Project, store: Store | None = None
+) -> tuple[dict[str, str], dict[str, str]]:
+    """Return ``(source_key -> cite_key, cite_key -> source_key)``.
+
+    Never creates ``library.db`` if it does not already exist.
+    """
+    if store is None and not project.db_path.exists():
+        return {}, {}
+    owns = store is None
+    active_store = store or Store(project)
+    try:
+        key_to_cite: dict[str, str] = {}
+        cite_to_key: dict[str, str] = {}
+        for row in active_store.sources():
+            skey = str(row["key"] or "").strip()
+            ckey = str(row["cite_key"] or "").strip()
+            if skey and ckey:
+                key_to_cite[skey] = ckey
+                cite_to_key[ckey] = skey
+                cite_to_key[skey] = skey
+        return key_to_cite, cite_to_key
+    finally:
+        if owns:
+            active_store.close()
+
+
+def _clip(text: str, limit: int) -> str:
+    cleaned = " ".join((text or "").split())
+    return cleaned if len(cleaned) <= limit else cleaned[: limit - 1].rstrip() + "…"
+
+
+def _strings(values: Any) -> list[str]:
+    if values is None:
+        return []
+    if isinstance(values, str):
+        values = [values]
+    out: list[str] = []
+    for value in values:
+        text = str(value).strip()
+        if text and text not in out:
+            out.append(text)
+    return out
+
+
+# Plane 1: CommitmentsStore ---------------------------------------------------
+class CommitmentsStore:
+    """Authoritative writer commitments, reading log, draft anchors, candidates."""
+
+    def __init__(self, project: Project) -> None:
+        self.project = project
+        self.path = project.commitments_path
+
+    def _events(self) -> list[dict[str, Any]]:
+        return _read_jsonl(self.path)
+
+    def _append(self, record: dict[str, Any]) -> dict[str, Any]:
+        return _append_jsonl(self.path, record)
+
+    # Decisions ---------------------------------------------------------------
+    def decisions_state(self) -> dict[str, Decision]:
+        state: dict[str, Decision] = {}
+        for e in self._events():
+            if e.get("entity") != "decision":
+                continue
+            did = str(e.get("id", "")).strip().upper()
+            if e.get("event") == "decide" and did:
+                state[did] = Decision(
+                    id=did,
+                    text=str(e.get("text", "")),
+                    refs=str(e.get("refs", "")),
+                    date=str(e.get("ts", ""))[:10],
+                    revoked=False,
+                    provenance=writer_record_provenance(),
+                )
+            elif e.get("event") == "revoke" and did in state:
+                state[did].revoked = True
+        return state
+
+    def list_decisions(self) -> list[dict[str, Any]]:
+        return [
+            {
+                "id": d.id,
+                "text": d.text,
+                "refs": d.refs,
+                "date": d.date,
+                "provenance": d.provenance.model_dump(mode="json"),
+            }
+            for d in self.decisions_state().values()
+            if not d.revoked
+        ]
+
+    def record_decision(self, text: str, refs: str = "") -> dict[str, Any]:
+        text = str(text or "").strip()
+        if not text:
+            return {"error": "A decision needs some text."}
+        events = self._events()
+        did = _next_id(
+            events,
+            "D",
+            predicate=lambda e: e.get("entity") == "decision",
+        )
+        self._append(
+            {
+                "entity": "decision",
+                "event": "decide",
+                "id": did,
+                "text": text,
+                "refs": str(refs or "").strip(),
+            }
+        )
+        return {"ok": True, "id": did}
+
+    def revoke_decision(self, did: str) -> dict[str, Any]:
+        did = str(did or "").strip().upper()
+        known = {d["id"] for d in self.list_decisions()}
+        if did not in known:
+            return {"error": f"No active decision {did!r}."}
+        self._append({"entity": "decision", "event": "revoke", "id": did})
+        return {"ok": True, "id": did}
+
+    # Writer reading status ---------------------------------------------------
+    def set_reading_status(
+        self,
+        cite_key: str,
+        status: str,
+        note: str = "",
+        *,
+        source_key: str = "",
+    ) -> dict[str, Any]:
+        if status not in READING_STATUSES:
+            return {"error": f"status must be one of {', '.join(READING_STATUSES)}"}
+        cite_key = str(cite_key or "").strip()
+        resolved_source_key = str(source_key or "").strip()
+        if not resolved_source_key and self.project.db_path.exists():
+            store = Store(self.project)
+            try:
+                src = store.source(cite_key)
+                if src is not None:
+                    resolved_source_key = str(src["key"] or "").strip()
+                    cite_key = str(src["cite_key"] or cite_key).strip()
+            finally:
+                store.close()
+        resolved_source_key = resolved_source_key or cite_key
+        self._append(
+            {
+                "entity": "reading",
+                "event": "set",
+                "source_key": resolved_source_key,
+                "cite_key": cite_key,
+                "status": status,
+                "note": str(note or "").strip(),
+            }
+        )
+        return {
+            "ok": True,
+            "source_key": resolved_source_key,
+            "cite_key": cite_key,
+            "status": status,
+        }
+
+    def reading_records(self, store: Store | None = None) -> list[WriterReadingRecord]:
+        key_to_cite, cite_to_key = _source_maps(self.project, store)
+        by_key: dict[str, WriterReadingRecord] = {}
+        for e in self._events():
+            if e.get("entity") != "reading":
+                continue
+            stored_ckey = str(e.get("cite_key", "")).strip()
+            stored_skey = str(e.get("source_key", "")).strip() or stored_ckey
+            # If a record was saved before ingest with cite_key only, upgrade its
+            # identity once the source is ingested under that cite_key.
+            canonical_skey = (
+                stored_skey
+                if stored_skey in key_to_cite
+                else cite_to_key.get(
+                    stored_skey, cite_to_key.get(stored_ckey, stored_skey)
+                )
+            )
+            current_ckey = key_to_cite.get(
+                canonical_skey, stored_ckey or canonical_skey
+            )
+            status = str(e.get("status", "not read"))
+            if status not in READING_STATUSES:
+                continue
+            by_key[canonical_skey] = WriterReadingRecord(
+                source_key=canonical_skey,
+                cite_key=current_ckey,
+                status=status,  # type: ignore[arg-type]
+                note=str(e.get("note", "")),
+                date=str(e.get("ts", ""))[:10],
+                provenance=writer_record_provenance(source_key=canonical_skey),
+            )
+        return list(by_key.values())
+
+    def reading_statuses(self, store: Store | None = None) -> dict[str, dict[str, Any]]:
+        out: dict[str, dict[str, Any]] = {}
+        for rec in self.reading_records(store):
+            out[rec.cite_key] = {
+                "source_key": rec.source_key,
+                "cite_key": rec.cite_key,
+                "status": rec.status,
+                "note": rec.note,
+                "date": rec.date,
+                "provenance": rec.provenance.model_dump(mode="json"),
+            }
+        return out
+
+    # Draft anchors (objections + claim checks) -------------------------------
+    def _anchors_state(self) -> dict[str, DraftAnchor]:
+        state: dict[str, DraftAnchor] = {}
+        for e in self._events():
+            if e.get("entity") != "anchor":
+                continue
+            aid = str(e.get("id", "")).strip()
+            ev = e.get("event")
+            if ev == "raise_objection" and aid:
+                state[aid] = DraftAnchor(
+                    id=aid,
+                    kind="objection",
+                    draft_path=str(e.get("file", "")),
+                    chapter=Path(str(e.get("file", ""))).stem,
+                    para_range=str(e.get("paras", "")),
+                    content_hash=str(e.get("file_hash", "")),
+                    summary_or_claim=str(e.get("summary", "")),
+                    status="open",
+                    raised=str(e.get("ts", ""))[:10],
+                    decided="",
+                    active=True,
+                    provenance=agent_memory_provenance(
+                        epistemic_status=EpistemicStatus.SYNTHESIS
+                    ),
+                )
+            elif ev == "resolve_objection" and aid in state:
+                anchor = state[aid]
+                anchor.status = str(e.get("status", anchor.status))
+                anchor.note = str(e.get("note", ""))
+                anchor.decided = str(e.get("ts", ""))[:10]
+                anchor.content_hash = str(e.get("file_hash", ""))
+                if anchor.status in {"answered", "dismissed"}:
+                    anchor.provenance = writer_record_provenance()
+                else:
+                    anchor.provenance = agent_memory_provenance(
+                        epistemic_status=EpistemicStatus.SYNTHESIS
+                    )
+            elif ev == "upsert_claim" and aid:
+                state[aid] = DraftAnchor(
+                    id=aid,
+                    kind="claim_check",
+                    draft_path=str(e.get("draft_path", "")),
+                    chapter=str(e.get("chapter", "")),
+                    para=e.get("para"),
+                    para_range=str(e.get("para") or ""),
+                    opening=str(e.get("opening", "")),
+                    content_hash=str(e.get("chapter_hash", "")),
+                    summary_or_claim=str(e.get("claim", "")),
+                    claim_type=str(e.get("claim_type", "")),
+                    cited=e.get("cited"),
+                    status=str(e.get("status", "unchecked")),
+                    evidence=list(e.get("evidence") or []),
+                    decided=str(e.get("checked_at", "")),
+                    active=bool(e.get("active", True)),
+                    provenance=writer_record_provenance(),
+                )
+            elif ev == "update_claim" and aid in state:
+                anchor = state[aid]
+                anchor.status = str(e.get("status", anchor.status))
+                anchor.evidence = list(e.get("evidence") or [])
+                anchor.decided = str(e.get("checked_at", e.get("ts", "")))
+                anchor.provenance = writer_record_provenance()
+            elif ev == "deactivate_claim" and aid in state:
+                state[aid].active = False
+        return state
+
+    def raise_objections(
+        self, file: str, items: list[dict[str, Any]]
+    ) -> list[dict[str, Any]]:
+        rel = draft_rel(self.project, file)
+        digest = file_hash(self.project, rel)
+        events = self._events()
+        raised = []
+        for item in items:
+            summary = str(item.get("summary", "")).strip()
+            if not summary:
+                continue
+            oid = _next_id(
+                events,
+                "O",
+                predicate=lambda e: (
+                    e.get("entity") == "anchor"
+                    and e.get("event") == "raise_objection"
+                ),
+            )
+            paras = str(item.get("paras", "")).strip()
+            record = self._append(
+                {
+                    "entity": "anchor",
+                    "event": "raise_objection",
+                    "id": oid,
+                    "file": rel,
+                    "paras": paras,
+                    "summary": summary,
+                    "file_hash": digest,
+                }
+            )
+            events.append(record)
+            raised.append({"id": oid, "file": rel, "paras": paras, "summary": summary})
+        return raised
+
+    def resolve_objection(
+        self, oid: str, status: str, note: str = ""
+    ) -> dict[str, Any]:
+        if status not in OBJECTION_STATUSES:
+            return {"error": f"status must be one of {', '.join(OBJECTION_STATUSES)}"}
+        state = {
+            k: v
+            for k, v in self._anchors_state().items()
+            if v.kind == "objection"
+        }
+        current = state.get(oid.strip().upper())
+        if current is None:
+            known = ", ".join(state) or "none yet"
+            return {"error": f"No objection {oid!r}. Known: {known}."}
+        self._append(
+            {
+                "entity": "anchor",
+                "event": "resolve_objection",
+                "id": current.id,
+                "status": status,
+                "note": note,
+                "file_hash": file_hash(self.project, current.draft_path),
+            }
+        )
+        return {"ok": True, "id": current.id, "status": status}
+
+    def list_objections(
+        self, file: str = "", status: str = ""
+    ) -> list[dict[str, Any]]:
+        rel = draft_rel(self.project, file) if file else ""
+        out: list[dict[str, Any]] = []
+        for item in self._anchors_state().values():
+            if item.kind != "objection":
+                continue
+            if rel and item.draft_path != rel:
+                continue
+            if status == "unresolved":
+                if item.status not in ("open", "will_address"):
+                    continue
+            elif status and item.status != status:
+                continue
+            current = file_hash(self.project, item.draft_path)
+            out.append(
+                {
+                    "id": item.id,
+                    "file": item.draft_path,
+                    "paras": item.para_range,
+                    "summary": item.summary_or_claim,
+                    "status": item.status,
+                    "note": item.note,
+                    "raised": item.raised,
+                    "decided": item.decided,
+                    "hash_when_decided": item.content_hash,
+                    "draft_changed_since": bool(current)
+                    and current != item.content_hash,
+                }
+            )
+        return out
+
+    # Claims (as claim_check DraftAnchors) ------------------------------------
+    def sync_draft_claims(
+        self,
+        chapter: str,
+        draft_path: str,
+        chapter_hash: str,
+        extracted: list[dict[str, Any]],
+        paragraphs: dict[int, dict[str, Any]],
+    ) -> list[str]:
+        all_anchors = self._anchors_state()
+        chapter_all = [
+            a
+            for a in all_anchors.values()
+            if a.kind == "claim_check" and a.chapter == chapter
+        ]
+        existing = [a for a in chapter_all if a.active]
+        numbers = [
+            int(m.group(1))
+            for a in chapter_all
+            if (m := re.search(r"-c(\d+)$", a.id))
+        ]
+        next_n = max(numbers, default=0) + 1
+        used: set[str] = set()
+        ids: list[str] = []
+
+        for claim in extracted:
+            para = paragraphs.get(claim["para"], {})
+            cited = "; ".join(para.get("citations", [])) or None
+            opening = " ".join(para.get("text", "").split()[:8])
+            best: DraftAnchor | None = None
+            best_score = 0.0
+            for anchor in existing:
+                if anchor.id in used:
+                    continue
+                score = fuzz.token_set_ratio(claim["claim"], anchor.summary_or_claim)
+                if score > best_score:
+                    best, best_score = anchor, score
+            if best is not None and best_score >= MATCH_THRESHOLD:
+                used.add(best.id)
+                changed = best_score < 95 or (best.cited or None) != cited
+                status = "unchecked" if changed else best.status
+                evidence = [] if changed else best.evidence
+                self._append(
+                    {
+                        "entity": "anchor",
+                        "event": "upsert_claim",
+                        "id": best.id,
+                        "draft_path": draft_path,
+                        "chapter": chapter,
+                        "para": claim["para"],
+                        "opening": opening,
+                        "claim": claim["claim"],
+                        "claim_type": claim["type"],
+                        "cited": cited,
+                        "status": status,
+                        "evidence": evidence,
+                        "chapter_hash": chapter_hash,
+                        "active": True,
+                    }
+                )
+                ids.append(best.id)
+            else:
+                cid = f"{chapter}-c{next_n:02d}"
+                next_n += 1
+                self._append(
+                    {
+                        "entity": "anchor",
+                        "event": "upsert_claim",
+                        "id": cid,
+                        "draft_path": draft_path,
+                        "chapter": chapter,
+                        "para": claim["para"],
+                        "opening": opening,
+                        "claim": claim["claim"],
+                        "claim_type": claim["type"],
+                        "cited": cited,
+                        "status": "unchecked",
+                        "evidence": [],
+                        "chapter_hash": chapter_hash,
+                        "active": True,
+                    }
+                )
+                ids.append(cid)
+
+        for anchor in existing:
+            if anchor.id not in used:
+                self._append(
+                    {"entity": "anchor", "event": "deactivate_claim", "id": anchor.id}
+                )
+        return ids
+
+    def deactivate_missing_chapters(self, live_chapters: set[str]) -> None:
+        for anchor in self._anchors_state().values():
+            if (
+                anchor.kind == "claim_check"
+                and anchor.active
+                and anchor.chapter not in live_chapters
+            ):
+                self._append(
+                    {"entity": "anchor", "event": "deactivate_claim", "id": anchor.id}
+                )
+
+    def update_claim(
+        self, claim_id: str, status: str, evidence: list[dict[str, Any]]
+    ) -> dict[str, Any]:
+        if status not in CLAIM_STATUSES:
+            return {"error": f"status must be one of {', '.join(CLAIM_STATUSES)}"}
+        anchor = self._anchors_state().get(claim_id)
+        if anchor is None or anchor.kind != "claim_check":
+            return {"error": f"No claim {claim_id}."}
+        self._append(
+            {
+                "entity": "anchor",
+                "event": "update_claim",
+                "id": claim_id,
+                "status": status,
+                "evidence": evidence,
+                "checked_at": now(),
+            }
+        )
+        self.render_claims()
+        return {"ok": True, "id": claim_id, "status": status}
+
+    def claims_for(self, chapter: str | None = None) -> list[dict[str, Any]]:
+        rows = [
+            a
+            for a in self._anchors_state().values()
+            if a.kind == "claim_check"
+            and a.active
+            and (chapter is None or a.chapter == chapter)
+        ]
+        rows.sort(key=lambda a: (a.chapter, a.para or 0, a.id))
+        return [
+            {
+                "id": a.id,
+                "draft_path": a.draft_path,
+                "chapter": a.chapter,
+                "para": a.para or 0,
+                "opening": a.opening,
+                "claim": a.summary_or_claim,
+                "type": a.claim_type,
+                "cited": a.cited,
+                "status": a.status,
+                "evidence": a.evidence,
+                "checked_at": a.decided,
+                "chapter_hash": a.content_hash,
+                "active": 1 if a.active else 0,
+            }
+            for a in rows
+        ]
+
+    def claims_summary(self) -> dict[str, Any]:
+        rows = self.claims_for()
+        by_status = Counter(r["status"] for r in rows)
+        uncited_empirical = [
+            r["id"] for r in rows if r["type"] == "empirical" and not r["cited"]
+        ]
+        single_source = []
+        for r in rows:
+            evidence = r["evidence"] or []
+            if (
+                r["status"] == "supported"
+                and len({e.get("source") for e in evidence}) == 1
+            ):
+                single_source.append(r["id"])
+        return {
+            "total": len(rows),
+            "by_status": dict(by_status),
+            "uncited_empirical": uncited_empirical,
+            "contradicted": [r["id"] for r in rows if r["status"] == "contradicted"],
+            "single_source": single_source,
+        }
+
+    def render_claims(self) -> str:
+        rows = self.claims_for()
+        s = self.claims_summary()
+        lines = [
+            "# Claims ledger",
+            "",
+            "Generated by rai from the drafts; statuses are set by claim checks.",
+            "",
+            "## Summary",
+            f"- {s['total']} claims: "
+            + ", ".join(f"{n} {k}" for k, n in sorted(s["by_status"].items())),
+            "- Uncited empirical claims: "
+            + (", ".join(s["uncited_empirical"]) or "none"),
+            f"- Contradicted: {', '.join(s['contradicted']) or 'none'}",
+            "- Supported by one source only: "
+            + (", ".join(s["single_source"]) or "none"),
+            "",
+            "## Claims",
+            "| ID | Where | Claim | Type | Cited | Status | Evidence |",
+            "| --- | --- | --- | --- | --- | --- | --- |",
+        ]
+        for r in rows:
+            evidence = "; ".join(
+                f"{e.get('citation', e.get('source', ''))} {e.get('note', '')}".strip()
+                for e in (r["evidence"] or [])
+            )
+            claim = str(r["claim"]).replace("|", "/")
+            lines.append(
+                f"| {r['id']} | {r['chapter']} para {r['para']} | {claim} | "
+                f"{r['type']} | {r['cited'] or '-'} | "
+                f"{r['status']} | {evidence or '-'} |"
+            )
+        text = "\n".join(lines) + "\n"
+        self.project.claims_path.parent.mkdir(parents=True, exist_ok=True)
+        self.project.claims_path.write_text(text, encoding="utf-8")
+        return text
+
+    # Candidates --------------------------------------------------------------
+    def candidates(self) -> list[dict[str, Any]]:
+        state: dict[str, dict[str, Any]] = {}
+        for e in self._events():
+            if e.get("entity") != "candidate":
+                continue
+            cid = str(e.get("id", ""))
+            if e.get("event") == "propose" and cid:
+                state[cid] = {
+                    **{k: e.get(k, "") for k in CANDIDATE_FIELDS},
+                    "id": cid,
+                    "ref": e.get("ref", ""),
+                    "status": "proposed",
+                    "note": "",
+                    "proposed": str(e.get("ts", ""))[:10],
+                }
+            elif e.get("event") == "decide" and cid in state:
+                state[cid].update(
+                    status=e["decision"],
+                    note=e.get("note", ""),
+                    decided=str(e.get("ts", ""))[:10],
+                )
+        return list(state.values())
+
+    def find_candidate(self, ref: str) -> dict[str, Any] | None:
+        wanted = norm_ref(ref)
+        if not wanted:
+            return None
+        for item in self.candidates():
+            if norm_ref(item["ref"]) == wanted:
+                return item
+        return None
+
+    def propose_candidate(self, entry: dict[str, Any]) -> dict[str, Any]:
+        ref = str(entry.get("url_or_doi", "")).strip()
+        if not ref:
+            return {"ok": False, "error": "A candidate needs a DOI or URL."}
+        existing = self.find_candidate(ref)
+        if existing:
+            message = (
+                f"{existing['id']} is already on the list ({existing['status']}); "
+                "not added again."
+            )
+            if existing["status"] == "dismissed":
+                message = f"{existing['id']} was dismissed earlier; not proposed again."
+            return {
+                "ok": False,
+                "duplicate": True,
+                "id": existing["id"],
+                "status": existing["status"],
+                "message": message,
+            }
+        cid = _next_id(
+            self._events(),
+            "C",
+            predicate=lambda e: (
+                e.get("entity") == "candidate" and e.get("event") == "propose"
+            ),
+        )
+        self._append(
+            {
+                "entity": "candidate",
+                "event": "propose",
+                "id": cid,
+                "ref": ref,
+                **{k: str(entry.get(k, "")).strip() for k in CANDIDATE_FIELDS},
+            }
+        )
+        return {"ok": True, "id": cid, "status": "proposed"}
+
+    def decide_candidate(
+        self, cid: str, decision: str, note: str = ""
+    ) -> dict[str, Any]:
+        if decision not in CANDIDATE_DECISIONS:
+            allowed = ", ".join(CANDIDATE_DECISIONS)
+            return {"error": f"decision must be one of {allowed}"}
+        cid = cid.strip().upper()
+        if cid not in {c["id"] for c in self.candidates()}:
+            return {"error": f"No candidate {cid!r}."}
+        self._append(
+            {
+                "entity": "candidate",
+                "event": "decide",
+                "id": cid,
+                "decision": decision,
+                "note": str(note or "").strip(),
+            }
+        )
+        return {"ok": True, "id": cid, "status": decision}
+
+
+# Plane 2: KnowledgeStore -----------------------------------------------------
+def citation_needs_verification(entry: SourceCitation | dict[str, Any]) -> bool:
+    """Whether a citation entry stores a quotation that was not verified."""
+    if isinstance(entry, SourceCitation):
+        return entry.match_note == "unverified" and bool(entry.quote.strip())
+    verified = entry.get("match_note") or entry.get("verified")
+    quote = str(entry.get("quote", "")).strip()
+    return verified == "unverified" and bool(quote)
+
+
+def _normalise_citations(
+    raw_citations: Any,
+    cite_to_key: dict[str, str],
+) -> list[SourceCitation]:
+    if not raw_citations or not isinstance(raw_citations, list):
+        return []
+    out: list[SourceCitation] = []
+    for entry in raw_citations:
+        if isinstance(entry, SourceCitation):
+            entry = entry.model_dump()
+        if not isinstance(entry, dict):
+            continue
+        ckey = str(entry.get("cite_key") or "").strip()
+        skey = str(entry.get("source_key") or "").strip()
+        if not ckey and not skey:
+            continue
+        resolved_skey = skey or cite_to_key.get(ckey, ckey)
+        resolved_ckey = ckey or skey
+        quote = str(entry.get("quote", "")).strip()
+        loc = str(entry.get("loc") or entry.get("location") or "").strip()
+        raw_match = str(
+            entry.get("match_note") or entry.get("verified") or ""
+        ).strip().lower()
+        if raw_match in NODE_VERIFIED:
+            match_note = raw_match
+        else:
+            match_note = "unverified" if quote else ""
+        out.append(
+            SourceCitation(
+                source_key=resolved_skey,
+                cite_key=resolved_ckey,
+                quote=quote,
+                loc=loc,
+                verified=match_note in {"exact", "near", "elsewhere"},
+                match_note=match_note,
+            )
+        )
+    return out
+
+
+def _normalise_source_keys(
+    sources: Any,
+    citations: list[SourceCitation],
+    cite_to_key: dict[str, str],
+) -> list[str]:
+    raw_list = _strings(sources)
+    out: list[str] = []
+    for item in raw_list:
+        skey = cite_to_key.get(item, item)
+        if skey not in out:
+            out.append(skey)
+    for cit in citations:
+        skey = cit.source_key or cite_to_key.get(cit.cite_key, cit.cite_key)
+        if skey and skey not in out:
+            out.append(skey)
+    return out
+
+
+def _normalise_links(links: Any, known_nodes: set[str]) -> dict[str, list[str]]:
+    if not links:
+        return {}
+    if not isinstance(links, dict):
+        raise ValueError("links must be an object of lists.")
+    out: dict[str, list[str]] = {}
+    for raw_key, raw_vals in links.items():
+        canonical = LINK_ALIASES.get(str(raw_key).strip().lower())
+        if canonical is None:
+            continue
+        values = _strings(raw_vals)
+        if canonical == "questions":
+            values = [
+                v.upper() if re.fullmatch(r"[Qq]\d+", v) else v for v in values
+            ]
+        else:
+            values = [v.upper() for v in values]
+        if canonical == "nodes":
+            unknown = [v for v in values if v not in known_nodes]
+            if unknown:
+                raise ValueError(
+                    "No knowledge node "
+                    + ", ".join(repr(v) for v in unknown)
+                    + " to link."
+                )
+        if values:
+            existing = out.setdefault(canonical, [])
+            for v in values:
+                if v not in existing:
+                    existing.append(v)
+    return out
+
+
+def verify_citations_against_library(
+    project: Project, raw_citations: Any
+) -> tuple[list[SourceCitation], list[str]]:
+    """Verify quotations against the library before storing on a KnowledgeNode."""
+    from .verify import verify_quote
+
+    _, cite_to_key = _source_maps(project)
+    entries = _normalise_citations(raw_citations, cite_to_key)
+    if not entries:
+        return [], []
+    warnings: list[str] = []
+    store = Store(project)
+    try:
+        for entry in entries:
+            lookup = entry.source_key or entry.cite_key
+            src = store.source(lookup) or store.source(entry.cite_key)
+            if src is not None:
+                entry.source_key = str(src["key"])
+                entry.cite_key = str(src["cite_key"] or entry.cite_key)
+            if not entry.quote:
+                continue
+            if src is None:
+                entry.match_note = "unverified"
+                entry.verified = False
+                warnings.append(
+                    f"{entry.cite_key or lookup}: not in the library, "
+                    "so the quotation is unverified."
+                )
+                continue
+            result = verify_quote(store, src["id"], entry.quote, entry.loc or None)
+            status = str(result.get("status", ""))
+            if status == "exact":
+                entry.match_note = "exact"
+                entry.verified = True
+            elif status == "near":
+                entry.quote = str(result.get("actual_wording") or entry.quote)
+                entry.match_note = "near"
+                entry.verified = True
+            elif status == "elsewhere":
+                if result.get("actual_wording"):
+                    entry.quote = str(result["actual_wording"])
+                entry.loc = str(result.get("location") or entry.loc)
+                entry.match_note = "elsewhere"
+                entry.verified = True
+            else:
+                entry.quote = ""
+                entry.match_note = "unverified"
+                entry.verified = False
+                warnings.append(
+                    f"{entry.cite_key}: quotation not found at "
+                    f"{entry.loc or 'the source'}; kept the location and dropped "
+                    "the quotation."
+                )
+    finally:
+        store.close()
+    return entries, warnings
+
+
+class KnowledgeStore:
+    """Unified episodic + semantic memory graph for the assistant's synthesis."""
+
+    def __init__(self, project: Project) -> None:
+        self.project = project
+        self.path = project.knowledge_path
+
+    def _events(self) -> list[dict[str, Any]]:
+        return _read_jsonl(self.path)
+
+    def _append(self, record: dict[str, Any]) -> dict[str, Any]:
+        return _append_jsonl(self.path, record)
+
+    def _resolve_citations_and_sources(
+        self,
+        node: KnowledgeNode,
+        key_to_cite: dict[str, str],
+    ) -> KnowledgeNode:
+        resolved_sources: list[str] = []
+        for skey in node.source_keys:
+            ckey = key_to_cite.get(skey, skey)
+            if ckey and ckey not in resolved_sources:
+                resolved_sources.append(ckey)
+        resolved_citations: list[SourceCitation] = []
+        for cit in node.citations:
+            ckey = key_to_cite.get(cit.source_key, cit.cite_key or cit.source_key)
+            resolved_citations.append(cit.model_copy(update={"cite_key": ckey}))
+        return node.model_copy(
+            update={"sources": resolved_sources, "citations": resolved_citations}
+        )
+
+    def nodes_state(
+        self, store: Store | None = None
+    ) -> dict[str, KnowledgeNode]:
+        key_to_cite, cite_to_key = _source_maps(self.project, store)
+        state: dict[str, KnowledgeNode] = {}
+        for event in self._events():
+            ev = event.get("event")
+            nid = str(event.get("id", "")).strip().upper()
+            if not nid:
+                continue
+            if ev == "create":
+                raw_kind = str(event.get("kind", NodeKind.CONCEPT_NOTE.value))
+                try:
+                    kind = NodeKind(raw_kind)
+                except ValueError:
+                    kind = NodeKind.CONCEPT_NOTE
+                citations = _normalise_citations(event.get("citations"), cite_to_key)
+                skeys = _normalise_source_keys(
+                    event.get("source_keys", event.get("sources")),
+                    citations,
+                    cite_to_key,
+                )
+                links = {
+                    LINK_ALIASES.get(k, k): _strings(v)
+                    for k, v in (event.get("links") or {}).items()
+                    if LINK_ALIASES.get(k, k) in CANONICAL_LINK_KEYS
+                }
+                ts_date = str(event.get("ts", ""))[:10]
+                state[nid] = KnowledgeNode(
+                    id=nid,
+                    kind=kind,
+                    title=str(event.get("title", "")).strip(),
+                    abstract=str(event.get("abstract", "")).strip(),
+                    body=str(event.get("body", "")).strip(),
+                    lifecycle=NodeLifecycle.ACTIVE,
+                    supersedes=_strings(event.get("supersedes")),
+                    source_keys=skeys,
+                    citations=citations,
+                    links=links,
+                    episode=event.get("episode"),
+                    created=ts_date,
+                    revised=ts_date,
+                    provenance=agent_memory_provenance(),
+                )
+                for target_id in _strings(event.get("supersedes")):
+                    t_upper = target_id.upper()
+                    if t_upper in state:
+                        state[t_upper].lifecycle = NodeLifecycle.SUPERSEDED
+                        state[t_upper].superseded_by = nid
+                        state[t_upper].provenance = agent_memory_provenance(
+                            epistemic_status=EpistemicStatus.SUPERSEDED
+                        )
+            elif ev == "revise" and nid in state:
+                node = state[nid]
+                raw_kind = str(event.get("kind") or node.kind.value)
+                try:
+                    kind = NodeKind(raw_kind)
+                except ValueError:
+                    kind = node.kind
+                citations = _normalise_citations(event.get("citations"), cite_to_key)
+                skeys = _normalise_source_keys(
+                    event.get("source_keys", event.get("sources")),
+                    citations,
+                    cite_to_key,
+                )
+                links = {
+                    LINK_ALIASES.get(k, k): _strings(v)
+                    for k, v in (event.get("links") or {}).items()
+                    if LINK_ALIASES.get(k, k) in CANONICAL_LINK_KEYS
+                }
+                node.kind = kind
+                node.title = str(event.get("title", "")).strip()
+                node.abstract = str(event.get("abstract", "")).strip()
+                node.body = str(event.get("body", "")).strip()
+                node.source_keys = skeys
+                node.citations = citations
+                node.links = links
+                node.revised = str(event.get("ts", ""))[:10]
+            elif ev == "supersede" and nid in state:
+                state[nid].lifecycle = NodeLifecycle.SUPERSEDED
+                state[nid].superseded_by = str(event.get("by", "")).strip().upper()
+                state[nid].archive_note = str(event.get("note", "")).strip()
+                state[nid].provenance = agent_memory_provenance(
+                    epistemic_status=EpistemicStatus.SUPERSEDED
+                )
+            elif ev == "archive" and nid in state:
+                state[nid].lifecycle = NodeLifecycle.ARCHIVED
+                state[nid].archived_at = str(event.get("ts", ""))[:10]
+                state[nid].archive_note = str(event.get("note", "")).strip()
+
+        return {
+            nid: self._resolve_citations_and_sources(node, key_to_cite)
+            for nid, node in state.items()
+        }
+
+    def node(self, node_id: str, store: Store | None = None) -> KnowledgeNode | None:
+        return self.nodes_state(store).get(str(node_id).strip().upper())
+
+    def list_nodes(
+        self,
+        *,
+        kind: str = "",
+        lifecycle: str = "active",
+        include_inactive: bool = False,
+        source: str = "",
+        store: Store | None = None,
+    ) -> list[KnowledgeNode]:
+        lc = lifecycle.strip().lower()
+        valid_lc = {"active", "superseded", "archived", "all"}
+        if lc and lc not in valid_lc:
+            return []
+        _, cite_to_key = _source_maps(self.project, store)
+        wanted_skey = cite_to_key.get(source, source) if source else ""
+        items = list(self.nodes_state(store).values())
+        if lc == "all" or include_inactive:
+            pass
+        elif lc:
+            items = [n for n in items if n.lifecycle.value == lc]
+        else:
+            items = [n for n in items if n.lifecycle == NodeLifecycle.ACTIVE]
+        if kind:
+            k_norm = kind.strip().lower()
+            items = [n for n in items if n.kind.value == k_norm]
+        if source:
+            items = [
+                n
+                for n in items
+                if source in n.sources or wanted_skey in n.source_keys
+            ]
+        items.sort(
+            key=lambda n: (n.revised, int(n.id[1:]) if n.id[1:].isdigit() else 0),
+            reverse=True,
+        )
+        return items
+
+    def episodes(self, *, include_superseded: bool = False) -> list[dict[str, Any]]:
+        """Episode nodes newest first, excluding superseded/archived by default."""
+        items = [
+            n
+            for n in self.list_nodes(
+                kind=NodeKind.EPISODE.value,
+                lifecycle="all" if include_superseded else "active",
+            )
+        ]
+        items.sort(
+            key=lambda n: int(n.id[1:]) if n.id[1:].isdigit() else 0,
+            reverse=True,
+        )
+        out: list[dict[str, Any]] = []
+        for n in items:
+            ep = n.episode or {}
+            out.append(
+                {
+                    "id": n.id,
+                    "date": n.created,
+                    "agent": ep.get("agent", ""),
+                    "discussed": ep.get("discussed", ""),
+                    "understandings": ep.get("understandings", []),
+                    "left_off": ep.get("left_off", ""),
+                    "reports": ep.get("reports", []),
+                    "notes": (n.links.get("nodes") or []),
+                    "title": n.title,
+                    "abstract": n.abstract,
+                    "lifecycle": n.lifecycle.value,
+                    "superseded_by": n.superseded_by,
+                }
+            )
+        return out
+
+    def create_node(
+        self,
+        *,
+        title: str,
+        abstract: str,
+        body: str = "",
+        kind: str | NodeKind = NodeKind.CONCEPT_NOTE,
+        sources: list[str] | None = None,
+        citations: list[dict[str, Any] | SourceCitation] | None = None,
+        links: dict[str, list[str]] | None = None,
+        supersedes: list[str] | None = None,
+        episode: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        title = str(title or "").strip()
+        abstract = str(abstract or "").strip()
+        if not title:
+            return {"ok": False, "error": "A knowledge node needs a title."}
+        if not abstract:
+            return {
+                "ok": False,
+                "error": (
+                    "A knowledge node needs an abstract: a one- or two-sentence gist."
+                ),
+            }
+        try:
+            kind_enum = NodeKind(str(kind).strip().lower())
+        except ValueError:
+            valid = ", ".join(k.value for k in NodeKind)
+            return {
+                "ok": False,
+                "error": f"Unknown node kind {kind!r}; choose {valid}.",
+            }
+
+        state = self.nodes_state()
+        try:
+            clean_links = _normalise_links(links, set(state))
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}
+
+        clean_supersedes = [s.strip().upper() for s in (supersedes or []) if s.strip()]
+        unknown_sup = [s for s in clean_supersedes if s not in state]
+        if unknown_sup:
+            return {
+                "ok": False,
+                "error": "Cannot supersede missing node(s): " + ", ".join(unknown_sup),
+            }
+
+        clean_citations, warnings = verify_citations_against_library(
+            self.project, citations
+        )
+        if len(abstract.split()) > 50:
+            warnings.append(
+                f"The abstract is {len(abstract.split())} words; keep it to about 50 "
+                "so knowledge nodes stay easy to survey."
+            )
+        _, cite_to_key = _source_maps(self.project)
+        source_keys = _normalise_source_keys(sources, clean_citations, cite_to_key)
+
+        node_id = _next_id(self._events(), "K")
+        self._append(
+            {
+                "event": "create",
+                "id": node_id,
+                "kind": kind_enum.value,
+                "title": title,
+                "abstract": abstract,
+                "body": str(body or "").strip(),
+                "source_keys": source_keys,
+                "citations": [c.model_dump(mode="json") for c in clean_citations],
+                "links": clean_links,
+                "supersedes": clean_supersedes,
+                "episode": episode,
+            }
+        )
+        return {"ok": True, "id": node_id, "warnings": warnings}
+
+    def record_episode(
+        self,
+        discussed: str,
+        understandings: list[str],
+        left_off: str,
+        agent: str = "",
+        reports: list[str] | None = None,
+        replaces: str = "",
+        note_ids: list[str] | None = None,
+        title: str = "",
+    ) -> dict[str, Any]:
+        discussed_clean = str(discussed or "").strip()
+        left_off_clean = str(left_off or "").strip()
+        if not (discussed_clean or left_off_clean):
+            return {
+                "error": (
+                    "An episode summary needs what was discussed or where you left off."
+                )
+            }
+        replaces_clean = str(replaces or "").strip().upper()
+        known_episodes = {ep["id"] for ep in self.episodes(include_superseded=True)}
+        if replaces_clean and replaces_clean not in known_episodes:
+            return {"error": f"No episode {replaces_clean!r} to replace."}
+
+        clean_understandings = [
+            str(u).strip() for u in (understandings or []) if u and str(u).strip()
+        ]
+        clean_reports = [
+            str(r).strip() for r in (reports or []) if r and str(r).strip()
+        ]
+        clean_agent = str(agent or "").strip()
+        clean_note_ids = [
+            str(n).strip().upper() for n in (note_ids or []) if n and str(n).strip()
+        ]
+
+        ep_title = title.strip() or (
+            f"Session {now()[:10]}" + (f" ({clean_agent})" if clean_agent else "")
+        )
+        ep_abstract = _clip(left_off_clean or discussed_clean, 280)
+        body_lines = [f"Discussed: {discussed_clean or '-'}"]
+        if clean_understandings:
+            body_lines.append("Understandings:")
+            body_lines.extend(f"- {u}" for u in clean_understandings)
+        body_lines.append(f"Left off: {left_off_clean or '-'}")
+        if clean_reports:
+            body_lines.append("Reports: " + ", ".join(clean_reports))
+
+        links = {"nodes": clean_note_ids} if clean_note_ids else None
+        result = self.create_node(
+            title=ep_title,
+            abstract=ep_abstract,
+            body="\n".join(body_lines),
+            kind=NodeKind.EPISODE,
+            links=links,
+            supersedes=[replaces_clean] if replaces_clean else None,
+            episode={
+                "agent": clean_agent,
+                "discussed": discussed_clean,
+                "understandings": clean_understandings,
+                "left_off": left_off_clean,
+                "reports": clean_reports,
+                "replaces": replaces_clean,
+            },
+        )
+        return result
+
+    def revise_node(
+        self,
+        node_id: str,
+        *,
+        kind: str | NodeKind | None = None,
+        title: str | None = None,
+        abstract: str | None = None,
+        body: str | None = None,
+        sources: list[str] | None = None,
+        citations: list[dict[str, Any] | SourceCitation] | None = None,
+        links: dict[str, list[str]] | None = None,
+    ) -> dict[str, Any]:
+        node_id = str(node_id or "").strip().upper()
+        state = self.nodes_state()
+        current = state.get(node_id)
+        if current is None:
+            return {"ok": False, "error": f"No knowledge node {node_id!r}."}
+        if current.lifecycle != NodeLifecycle.ACTIVE:
+            return {
+                "ok": False,
+                "error": (
+                    f"{node_id} is {current.lifecycle.value} and cannot be revised. "
+                    "Create a new node and link the old one."
+                ),
+            }
+        new_kind = current.kind
+        if kind is not None:
+            try:
+                new_kind = NodeKind(str(kind).strip().lower())
+            except ValueError:
+                return {"ok": False, "error": f"Unknown node kind {kind!r}."}
+        new_title = current.title if title is None else str(title).strip()
+        new_abstract = current.abstract if abstract is None else str(abstract).strip()
+        if not new_title:
+            return {"ok": False, "error": "A knowledge node needs a title."}
+        if not new_abstract:
+            return {"ok": False, "error": "A knowledge node needs an abstract."}
+        try:
+            clean_links = (
+                current.links
+                if links is None
+                else _normalise_links(links, set(state) - {node_id})
+            )
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}
+
+        if citations is None:
+            if any(citation_needs_verification(c) for c in current.citations):
+                clean_citations, warnings = verify_citations_against_library(
+                    self.project, current.citations
+                )
+            else:
+                clean_citations, warnings = current.citations, []
+        else:
+            clean_citations, warnings = verify_citations_against_library(
+                self.project, citations
+            )
+
+        if len(new_abstract.split()) > 50:
+            warnings.append(
+                f"The abstract is {len(new_abstract.split())} words; keep it to about "
+                "50 so knowledge nodes stay easy to survey."
+            )
+
+        _, cite_to_key = _source_maps(self.project)
+        if sources is None:
+            source_keys = list(current.source_keys)
+            for cit in clean_citations:
+                skey = cit.source_key or cite_to_key.get(cit.cite_key, cit.cite_key)
+                if skey and skey not in source_keys:
+                    source_keys.append(skey)
+        else:
+            source_keys = _normalise_source_keys(sources, clean_citations, cite_to_key)
+
+        self._append(
+            {
+                "event": "revise",
+                "id": node_id,
+                "kind": new_kind.value,
+                "title": new_title,
+                "abstract": new_abstract,
+                "body": current.body if body is None else str(body).strip(),
+                "source_keys": source_keys,
+                "citations": [c.model_dump(mode="json") for c in clean_citations],
+                "links": clean_links,
+            }
+        )
+        return {"ok": True, "id": node_id, "warnings": warnings}
+
+    def consolidate_nodes(
+        self,
+        old_ids: list[str],
+        *,
+        title: str,
+        abstract: str,
+        body: str = "",
+        kind: str | NodeKind = NodeKind.CONCEPT_NOTE,
+        sources: list[str] | None = None,
+        citations: list[dict[str, Any] | SourceCitation] | None = None,
+        links: dict[str, list[str]] | None = None,
+    ) -> dict[str, Any]:
+        cleaned_old = [str(i).strip().upper() for i in old_ids if str(i).strip()]
+        if len(cleaned_old) < 1:
+            return {
+                "ok": False,
+                "error": "Consolidation needs at least one old node id.",
+            }
+        state = self.nodes_state()
+        for oid in cleaned_old:
+            node = state.get(oid)
+            if node is None:
+                return {"ok": False, "error": f"No knowledge node {oid!r}."}
+            if node.lifecycle != NodeLifecycle.ACTIVE:
+                return {
+                    "ok": False,
+                    "error": f"{oid} is {node.lifecycle.value}, not active.",
+                }
+        merged_links = dict(links or {})
+        existing_nodes_links = _strings(merged_links.get("nodes"))
+        for oid in cleaned_old:
+            if oid not in existing_nodes_links:
+                existing_nodes_links.append(oid)
+        merged_links["nodes"] = existing_nodes_links
+        return self.create_node(
+            title=title,
+            abstract=abstract,
+            body=body,
+            kind=kind,
+            sources=sources,
+            citations=citations,
+            links=merged_links,
+            supersedes=cleaned_old,
+        )
+
+    def archive_node(self, node_id: str, note: str = "") -> dict[str, Any]:
+        node_id = str(node_id or "").strip().upper()
+        current = self.node(node_id)
+        if current is None:
+            return {"ok": False, "error": f"No knowledge node {node_id!r}."}
+        if current.lifecycle == NodeLifecycle.ARCHIVED:
+            return {"ok": True, "id": node_id, "lifecycle": "archived", "already": True}
+        self._append(
+            {
+                "event": "archive",
+                "id": node_id,
+                "note": str(note or "").strip(),
+            }
+        )
+        return {"ok": True, "id": node_id, "lifecycle": "archived"}
+
+    def node_history(self, node_id: str) -> list[dict[str, Any]]:
+        node_id = str(node_id or "").strip().upper()
+        out: list[dict[str, Any]] = []
+        previous: dict[str, Any] | None = None
+        for event in self._events():
+            ev = event.get("event")
+            if str(event.get("id", "")).strip().upper() != node_id:
+                continue
+            changed: list[str] = []
+            if ev == "create":
+                changed = ["created"]
+            elif ev == "revise" and previous is not None:
+                for field in (
+                    "kind",
+                    "title",
+                    "abstract",
+                    "body",
+                    "source_keys",
+                    "citations",
+                    "links",
+                ):
+                    if event.get(field) != previous.get(field):
+                        changed.append(field)
+            out.append(
+                {
+                    "event": ev or "",
+                    "ts": str(event.get("ts", "")),
+                    "title": str(event.get("title", "")),
+                    "abstract": str(event.get("abstract", "")),
+                    "note": str(event.get("note", "")),
+                    "by": str(event.get("by", "")),
+                    "changed": changed,
+                }
+            )
+            if ev in {"create", "revise"}:
+                previous = event
+        return out
+
+
+# Derived Knowledge Index & Hybrid Search -------------------------------------
+def _node_embed_text(node: KnowledgeNode) -> str:
+    return f"{node.title}\n\n{node.abstract}"
+
+
+def _node_content_hash(node: KnowledgeNode) -> str:
+    payload = {
+        "kind": node.kind.value,
+        "title": node.title,
+        "abstract": node.abstract,
+        "body": node.body,
+        "lifecycle": node.lifecycle.value,
+        "source_keys": node.source_keys,
+        "sources": node.sources,
+        "citations": [c.model_dump(mode="json") for c in node.citations],
+        "links": node.links,
+        "revised": node.revised,
+    }
+    raw = json.dumps(payload, sort_keys=True, ensure_ascii=False)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+
+
+def _node_embed_hash(node: KnowledgeNode) -> str:
+    return hashlib.sha256(_node_embed_text(node).encode("utf-8")).hexdigest()[:16]
+
+
+def _delete_node_row(store: Store, rowid: int) -> None:
+    store.conn.execute("DELETE FROM knowledge_nodes WHERE rowid=?", (rowid,))
+    store.conn.execute("DELETE FROM knowledge_nodes_fts WHERE rowid=?", (rowid,))
+    if store.has_vec:
+        store.conn.execute("DELETE FROM knowledge_nodes_vec WHERE rowid=?", (rowid,))
+
+
+def _upsert_node_row(
+    store: Store, node: KnowledgeNode, vector: np.ndarray | None = None
+) -> None:
+    blob = (
+        np.asarray(vector, dtype=np.float32).tobytes() if vector is not None else None
+    )
+    existing = store.conn.execute(
+        "SELECT rowid, embedding, embed_hash FROM knowledge_nodes WHERE node_id=?",
+        (node.id,),
+    ).fetchone()
+    sources_json = json.dumps(node.sources, ensure_ascii=False)
+    links_json = json.dumps(node.links, ensure_ascii=False)
+    chash = _node_content_hash(node)
+    ehash = _node_embed_hash(node)
+    if existing is None:
+        cur = store.conn.execute(
+            "INSERT INTO knowledge_nodes(node_id, kind, title, abstract, body, "
+            "lifecycle, sources_json, links_json, revised, content_hash, embed_hash, "
+            "embedding) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+            (
+                node.id,
+                node.kind.value,
+                node.title,
+                node.abstract,
+                node.body,
+                node.lifecycle.value,
+                sources_json,
+                links_json,
+                node.revised,
+                chash,
+                ehash,
+                blob,
+            ),
+        )
+        rowid = int(cur.lastrowid)
+    else:
+        rowid = int(existing["rowid"])
+        stale = blob is None and existing["embed_hash"] != ehash
+        stored_blob = (
+            blob
+            if blob is not None
+            else (None if stale else existing["embedding"])
+        )
+        store.conn.execute(
+            "UPDATE knowledge_nodes SET node_id=?, kind=?, title=?, abstract=?, "
+            "body=?, lifecycle=?, sources_json=?, links_json=?, revised=?, "
+            "content_hash=?, embed_hash=?, embedding=? WHERE rowid=?",
+            (
+                node.id,
+                node.kind.value,
+                node.title,
+                node.abstract,
+                node.body,
+                node.lifecycle.value,
+                sources_json,
+                links_json,
+                node.revised,
+                chash,
+                ehash,
+                stored_blob,
+                rowid,
+            ),
+        )
+        if stale and store.has_vec:
+            store.conn.execute(
+                "DELETE FROM knowledge_nodes_vec WHERE rowid=?", (rowid,)
+            )
+    store.conn.execute("DELETE FROM knowledge_nodes_fts WHERE rowid=?", (rowid,))
+    store.conn.execute(
+        "INSERT INTO knowledge_nodes_fts(rowid, node_id, title, abstract, body) "
+        "VALUES(?,?,?,?,?)",
+        (rowid, node.id, node.title, node.abstract, node.body),
+    )
+    if store.has_vec and blob is not None:
+        store.conn.execute("DELETE FROM knowledge_nodes_vec WHERE rowid=?", (rowid,))
+        store.conn.execute(
+            "INSERT INTO knowledge_nodes_vec(rowid, embedding) VALUES(?, ?)",
+            (rowid, blob),
+        )
+
+
+def _embedding_mismatch(store: Store, project: Project) -> str:
+    row = store.conn.execute("SELECT count(*) n FROM knowledge_nodes").fetchone()
+    if not row or not row["n"]:
+        return ""
+    parsed = parse_ref(project.models.embedding, field="[models] embedding")
+    stored_ref = store.get_meta("kn_embed_ref")
+    stored_dims = store.get_meta("kn_embed_dims")
+    stored_template = store.get_meta("kn_embed_doc_template")
+    if stored_ref is None:
+        return ""
+    if (
+        stored_ref == str(parsed)
+        and int(stored_dims or 0) == project.models.embedding_dims
+        and (stored_template or "{text}") == project.models.document_template
+    ):
+        return ""
+    return (
+        f"Knowledge index was built with {stored_ref} ({stored_dims} dims, "
+        f"document template {stored_template!r}) but the settings now say "
+        f"{parsed} ({project.models.embedding_dims} dims, "
+        f"{project.models.document_template!r}). Run `rai refresh` to rebuild it."
+    )
+
+
+def _set_kn_meta(store: Store, project: Project) -> None:
+    parsed = parse_ref(project.models.embedding, field="[models] embedding")
+    store.set_meta("kn_embed_ref", str(parsed))
+    store.set_meta("kn_embed_dims", str(project.models.embedding_dims))
+    store.set_meta("kn_embed_doc_template", project.models.document_template)
+    store.conn.commit()
+
+
+def sync_knowledge_index(
+    project: Project, store: Store | None = None, rebuild: bool = False
+) -> dict[str, Any]:
+    """Bring the derived SQLite knowledge index in line with ``knowledge.jsonl``."""
+    owns = store is None
+    active_store = store or Store(project)
+    try:
+        if not rebuild and _embedding_mismatch(active_store, project):
+            rebuild = True
+        if rebuild:
+            active_store.conn.execute("DELETE FROM knowledge_nodes")
+            active_store.conn.execute("DELETE FROM knowledge_nodes_fts")
+            if active_store.has_vec:
+                active_store.conn.execute("DROP TABLE IF EXISTS knowledge_nodes_vec")
+                active_store.conn.execute(
+                    "CREATE VIRTUAL TABLE knowledge_nodes_vec "
+                    f"USING vec0(embedding float[{project.models.embedding_dims}])"
+                )
+        nodes = KnowledgeStore(project).nodes_state(active_store)
+        existing = {
+            row["node_id"]: row
+            for row in active_store.conn.execute("SELECT * FROM knowledge_nodes")
+        }
+        for node_id, row in existing.items():
+            if node_id not in nodes:
+                _delete_node_row(active_store, int(row["rowid"]))
+        need_vectors = [
+            node
+            for node in nodes.values()
+            if (
+                (row := existing.get(node.id)) is None
+                or row["embed_hash"] != _node_embed_hash(node)
+                or row["embedding"] is None
+            )
+        ]
+        vectors: dict[str, np.ndarray] = {}
+        warning = ""
+        if need_vectors:
+            try:
+                matrix = embed_texts(
+                    project, [_node_embed_text(n) for n in need_vectors]
+                )
+                vectors = {node.id: matrix[i] for i, node in enumerate(need_vectors)}
+            except Exception as exc:  # noqa: BLE001 - keyword search must survive
+                warning = (
+                    "Knowledge-node vectors could not be built "
+                    f"({exc}); keyword search still works and `rai refresh` "
+                    "will try again."
+                )
+        for node in nodes.values():
+            row = existing.get(node.id)
+            vector = vectors.get(node.id)
+            if (
+                row is None
+                or row["content_hash"] != _node_content_hash(node)
+                or row["embed_hash"] != _node_embed_hash(node)
+                or (vector is not None and row["embedding"] is None)
+            ):
+                _upsert_node_row(active_store, node, vector)
+        if vectors:
+            _set_kn_meta(active_store, project)
+        active_store.conn.commit()
+        return {
+            "ok": True,
+            "indexed": len(nodes),
+            "embedded": len(vectors),
+            "warning": warning,
+        }
+    finally:
+        if owns:
+            active_store.close()
+
+
+def knowledge_index_problem(
+    project: Project, store: Store | None = None
+) -> str:
+    owns = store is None
+    active_store = store or Store(project)
+    try:
+        nodes = KnowledgeStore(project).nodes_state(active_store)
+        rows = {
+            row["node_id"]: str(row["content_hash"])
+            for row in active_store.conn.execute(
+                "SELECT node_id, content_hash FROM knowledge_nodes"
+            )
+        }
+        if not nodes and not rows:
+            return ""
+        if len(nodes) != len(rows) or set(nodes) != set(rows):
+            return (
+                f"Knowledge search index has {len(rows)} of {len(nodes)} nodes; "
+                "run `rai refresh`."
+            )
+        stale = [
+            nid for nid, node in nodes.items() if rows[nid] != _node_content_hash(node)
+        ]
+        if stale:
+            return (
+                "Knowledge search index is stale for "
+                + ", ".join(sorted(stale))
+                + "; run `rai refresh`."
+            )
+        missing = active_store.conn.execute(
+            "SELECT count(*) AS n FROM knowledge_nodes WHERE embedding IS NULL"
+        ).fetchone()
+        if missing and int(missing["n"]):
+            return (
+                "Knowledge search index is missing vectors for "
+                f"{int(missing['n'])} node(s); run `rai refresh`."
+            )
+        return _embedding_mismatch(active_store, project)
+    finally:
+        if owns:
+            active_store.close()
+
+
+def _vector_hits(
+    store: Store,
+    qvec: np.ndarray,
+    pool: int = CANDIDATES,
+    active_only: bool = True,
+) -> list[int]:
+    blob = np.asarray(qvec, dtype=np.float32).tobytes()
+    if store.has_vec:
+        lc_clause = " AND k.lifecycle = 'active'" if active_only else ""
+        rows = store.conn.execute(
+            "SELECT v.rowid AS id, v.distance AS distance FROM knowledge_nodes_vec v "
+            "JOIN knowledge_nodes k ON k.rowid = v.rowid "
+            "WHERE v.embedding MATCH ? AND k = ?"
+            + lc_clause
+            + " ORDER BY v.distance",
+            (blob, pool * 4),
+        ).fetchall()
+        return [int(r["id"]) for r in rows if r["distance"] <= _MAX_DISTANCE][:pool]
+    lc_clause = " AND lifecycle = 'active'" if active_only else ""
+    rows = store.conn.execute(
+        "SELECT rowid AS id, embedding FROM knowledge_nodes "
+        "WHERE embedding IS NOT NULL" + lc_clause
+    ).fetchall()
+    if not rows:
+        return []
+    matrix = np.stack([np.frombuffer(r["embedding"], dtype=np.float32) for r in rows])
+    sims = matrix @ qvec
+    order = np.argsort(-sims)
+    return [int(rows[i]["id"]) for i in order if sims[i] >= MIN_SIMILARITY][:pool]
+
+
+def _keyword_hits(
+    store: Store, query: str, pool: int = CANDIDATES, active_only: bool = True
+) -> list[int]:
+    match = fts_query(query)
+    if not match:
+        return []
+    lc_clause = " AND k.lifecycle = 'active'" if active_only else ""
+    rows = store.conn.execute(
+        "SELECT f.rowid AS id FROM knowledge_nodes_fts f "
+        "JOIN knowledge_nodes k ON k.rowid = f.rowid "
+        "WHERE knowledge_nodes_fts MATCH ?"
+        + lc_clause
+        + " ORDER BY bm25(knowledge_nodes_fts) LIMIT ?",
+        (match, pool),
+    ).fetchall()
+    return [int(r["id"]) for r in rows]
+
+
+def _result(node: KnowledgeNode, score: float) -> dict[str, Any]:
+    return {
+        "id": node.id,
+        "kind": node.kind.value,
+        "title": node.title,
+        "abstract": node.abstract,
+        "lifecycle": node.lifecycle.value,
+        "status": node.lifecycle.value,
+        "sources": node.sources,
+        "revised": node.revised,
+        "score": round(float(score), 4),
+        "provenance": node.provenance.model_dump(mode="json"),
+    }
+
+
+def _fallback_search(
+    nodes: list[KnowledgeNode], query: str, limit: int
+) -> list[dict[str, Any]]:
+    terms = [t for t in re.findall(r"\w+", query.lower()) if len(t) > 1]
+    scored = []
+    for node in nodes:
+        words = re.findall(
+            r"\w+", f"{node.title} {node.abstract} {node.body}".lower()
+        )
+        score = sum(words.count(term) for term in terms)
+        if score:
+            scored.append((score, node))
+    scored.sort(key=lambda pair: pair[0], reverse=True)
+    return [_result(node, score / 10.0) for score, node in scored[:limit]]
+
+
+def search_knowledge(
+    project: Project,
+    query: str,
+    limit: int = 8,
+    *,
+    kind: str = "",
+    include_inactive: bool = False,
+) -> list[dict[str, Any]]:
+    """Hybrid search over knowledge nodes (active by default)."""
+    limit = max(1, min(int(limit or 8), 20))
+    store = Store(project)
+    try:
+        try:
+            sync_knowledge_index(project, store)
+        except Exception:  # noqa: BLE001 - search must still work
+            pass
+        k_filter = kind.strip().lower()
+        nodes = {
+            node.id: node
+            for node in KnowledgeStore(project).nodes_state(store).values()
+            if (include_inactive or node.lifecycle == NodeLifecycle.ACTIVE)
+            and (not k_filter or node.kind.value == k_filter)
+        }
+        if not nodes:
+            return []
+        scores: dict[int, float] = {}
+        try:
+            qvec = embed_query(project, query)
+        except Exception:  # noqa: BLE001
+            qvec = None
+        active_only = not include_inactive
+        by_rowid = {
+            int(row["rowid"]): row["node_id"]
+            for row in store.conn.execute("SELECT rowid, node_id FROM knowledge_nodes")
+        }
+        for hits in (
+            _vector_hits(store, qvec, active_only=active_only)
+            if qvec is not None
+            else [],
+            _keyword_hits(store, query, active_only=active_only),
+        ):
+            for rank, rowid in enumerate(hits):
+                scores[rowid] = scores.get(rowid, 0.0) + 1.0 / (RRF_K + rank + 1)
+        ranked = sorted(scores, key=lambda rid: scores.get(rid, 0.0), reverse=True)
+        results = []
+        for rowid in ranked:
+            node_id = by_rowid.get(rowid)
+            if node_id not in nodes:
+                continue
+            results.append(_result(nodes[node_id], scores[rowid]))
+            if len(results) >= limit:
+                break
+        if results:
+            return results
+        if by_rowid and qvec is not None:
+            return []
+        return _fallback_search(list(nodes.values()), query, limit)
+    finally:
+        store.close()

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from rai import ledger
+from rai.memory import CommitmentsStore, KnowledgeStore
 from rai.notes import read_notes
 from rai.pairings import build_pairings, pairings
 from rai.store import Store
@@ -28,14 +28,23 @@ def _claim(
     cited="@alpha, p. 1; @gamma, p. 2",
     active=1,
 ):
-    store = Store(project)
-    store.conn.execute(
-        "INSERT INTO claims(id, chapter, para, claim, type, cited, active) "
-        "VALUES(?,?,?,?, 'argument', ?, ?)",
-        (claim_id, chapter, para, claim, cited, active),
+    CommitmentsStore(project)._append(
+        {
+            "entity": "anchor",
+            "event": "upsert_claim",
+            "id": claim_id,
+            "draft_path": f"drafts/{chapter}.md",
+            "chapter": chapter,
+            "para": para,
+            "claim": claim,
+            "claim_type": "argument",
+            "cited": cited,
+            "status": "unchecked",
+            "evidence": [],
+            "chapter_hash": "h1",
+            "active": bool(active),
+        }
     )
-    store.conn.commit()
-    store.close()
 
 
 def _report(project, text, name="connections.md"):
@@ -47,23 +56,24 @@ def _report(project, text, name="connections.md"):
 
 def test_pairings_count_notes_claims_and_reports(project):
     _sources(project)
-    ledger.create_note(
-        project,
-        "First pairing",
-        "A gist.",
+    ks = KnowledgeStore(project)
+    ks.create_node(
+        title="First pairing",
+        abstract="A gist.",
         body="SECRET NOTE BODY",
         sources=["alpha", "beta", "missing"],
     )
-    ledger.create_note(
-        project,
-        "Second pairing",
-        "A gist.",
+    ks.create_node(
+        title="Second pairing",
+        abstract="A gist.",
         sources=["alpha", "beta", "gamma"],
     )
-    removed = ledger.create_note(
-        project, "Deleted pairing", "A gist.", sources=["alpha", "beta"]
+    removed = ks.create_node(
+        title="Deleted pairing",
+        abstract="A gist.",
+        sources=["alpha", "beta"],
     )
-    ledger.delete_note(project, removed["id"])
+    ks.archive_node(removed["id"])
     # Two claims in one paragraph must count once, and an inactive claim none.
     _claim(project, claim_id="c1", claim="First claim")
     _claim(project, claim_id="c2", claim="Second claim")
@@ -117,12 +127,11 @@ def test_bibliography_lists_do_not_create_pairings(project):
 def test_bare_citations_and_evidence_only_keys_are_recognised(project):
     _sources(project)
     _report(project, "See @alpha. Also @beta.\n")
-    ledger.create_note(
-        project,
-        "Evidence only",
-        "A gist.",
+    KnowledgeStore(project).create_node(
+        title="Evidence only",
+        abstract="A gist.",
         sources=["alpha"],
-        evidence=[{"cite_key": "beta", "location": "p. 4"}],
+        citations=[{"cite_key": "beta", "location": "p. 4"}],
     )
     items = pairings(project)
     assert {(pair.a, pair.b) for pair in items} == {("alpha", "beta")}
@@ -140,10 +149,9 @@ def test_generated_reading_list_is_ignored(project):
 
 def test_limit_semantics_and_truncation(project):
     _sources(project, keys=("alpha", "beta", "gamma", "delta"))
-    ledger.create_note(
-        project,
-        "Everything",
-        "A gist.",
+    KnowledgeStore(project).create_node(
+        title="Everything",
+        abstract="A gist.",
         sources=["alpha", "beta", "gamma", "delta"],
     )
     assert len(pairings(project, limit=1)) == 1

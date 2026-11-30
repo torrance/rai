@@ -1,0 +1,353 @@
+"""Two-Plane Working Memory: CommitmentsStore (Plane 1) & KnowledgeStore (Plane 2)."""
+
+from __future__ import annotations
+
+import shutil
+import subprocess
+
+import pytest
+from typer.testing import CliRunner
+
+from rai.brief import BUDGET_TOKENS, build_brief
+from rai.cli import app
+from rai.config import estimate_tokens
+from rai.memory import CommitmentsStore, KnowledgeStore, NodeKind, NodeLifecycle
+from rai.notes import read_notes
+from rai.provenance import EpistemicStatus, Origin
+from rai.store import Store
+
+runner = CliRunner()
+
+
+def draft(project, name="ch1.md", text="# One\n\nClaim.\n"):
+    (project.drafts_dir / name).write_text(text)
+    return f"drafts/{name}"
+
+
+# Plane 1: Objections (DraftAnchors) ------------------------------------------
+def test_objections_get_stable_ids_and_a_normalised_path(project):
+    cs = CommitmentsStore(project)
+    rel = draft(project)
+    raised = cs.raise_objections(
+        "ch1.md",
+        [{"paras": "1", "summary": "Too sweeping"}, {"summary": "No evidence"}],
+    )
+    assert [o["id"] for o in raised] == ["O1", "O2"]
+    assert raised[0]["file"] == rel
+    more = cs.raise_objections(rel, [{"paras": "2", "summary": "Third"}])
+    assert more[0]["id"] == "O3"
+    assert cs.raise_objections(rel, [{"summary": "  "}]) == []
+
+
+def test_objection_decisions_and_reopening(project):
+    cs = CommitmentsStore(project)
+    draft(project)
+    cs.raise_objections("ch1.md", [{"paras": "1", "summary": "x"}] * 3)
+    assert cs.resolve_objection("o1", "dismissed", "fine")["ok"]
+    assert cs.resolve_objection("O2", "will_address")["ok"]
+    by_status = {o["id"]: o["status"] for o in cs.list_objections()}
+    assert by_status == {"O1": "dismissed", "O2": "will_address", "O3": "open"}
+    unresolved = {o["id"] for o in cs.list_objections(status="unresolved")}
+    assert unresolved == {"O2", "O3"}
+    assert cs.resolve_objection("O1", "open")["ok"]
+    assert cs.list_objections(status="dismissed") == []
+    assert "No objection" in cs.resolve_objection("O99", "answered")["error"]
+    assert "status must be" in cs.resolve_objection("O1", "maybe")["error"]
+
+
+def test_an_answered_objection_notices_when_the_draft_changes(project):
+    cs = CommitmentsStore(project)
+    rel = draft(project)
+    cs.raise_objections(rel, [{"paras": "1", "summary": "x"}])
+    cs.resolve_objection("O1", "answered", "rewrote para 1")
+    assert cs.list_objections()[0]["draft_changed_since"] is False
+    (project.root / rel).write_text("# One\n\nA rewritten claim.\n")
+    assert cs.list_objections()[0]["draft_changed_since"] is True
+    cs.resolve_objection("O1", "answered", "checked again")
+    assert cs.list_objections()[0]["draft_changed_since"] is False
+
+
+def test_objections_filter_by_file(project):
+    cs = CommitmentsStore(project)
+    cs.raise_objections(draft(project, "a.md"), [{"summary": "a"}])
+    cs.raise_objections(draft(project, "b.md"), [{"summary": "b"}])
+    assert [o["id"] for o in cs.list_objections("b.md")] == ["O2"]
+    assert len(cs.list_objections()) == 2
+
+
+# Plane 1: Decisions, reading, claims, candidates -----------------------------
+def test_decisions_can_be_recorded_and_revoked(project):
+    cs = CommitmentsStore(project)
+    assert cs.record_decision("Keep the Weber comparison", "ch3")["id"] == "D1"
+    assert cs.record_decision("Drop the survey")["id"] == "D2"
+    assert cs.revoke_decision("d1")["ok"]
+    listed = cs.list_decisions()
+    assert [d["id"] for d in listed] == ["D2"]
+    assert listed[0]["provenance"]["origin"] == Origin.WRITER_RECORD.value
+    assert "No active decision" in cs.revoke_decision("D1")["error"]
+    assert "needs some text" in cs.record_decision(" ")["error"]
+    assert cs.record_decision("Another")["id"] == "D3"
+
+
+def test_reading_status_latest_wins_and_is_validated(project):
+    cs = CommitmentsStore(project)
+    cs.set_reading_status("arendt1958", "skimmed")
+    cs.set_reading_status("arendt1958", "studied", "twice")
+    rec = cs.reading_statuses()["arendt1958"]
+    assert rec["status"] == "studied"
+    assert rec["provenance"]["origin"] == Origin.WRITER_RECORD.value
+    assert "status must be" in cs.set_reading_status("x", "mostly")["error"]
+
+
+def test_reading_status_tracks_immutable_source_key_across_cite_key_rename(project):
+    store = Store(project)
+    store.conn.execute(
+        "INSERT INTO sources(key, title, cite_key) VALUES('zotero:ABC1', 'Work', 'old')"
+    )
+    store.conn.commit()
+    store.close()
+
+    cs = CommitmentsStore(project)
+    res = cs.set_reading_status("old", "read", "chapter 2")
+    assert res["source_key"] == "zotero:ABC1"
+
+    store = Store(project)
+    store.conn.execute("UPDATE sources SET cite_key='new' WHERE key='zotero:ABC1'")
+    store.conn.commit()
+    store.close()
+
+    statuses = cs.reading_statuses()
+    assert "old" not in statuses
+    assert statuses["new"]["source_key"] == "zotero:ABC1"
+    assert statuses["new"]["status"] == "read"
+    assert statuses["new"]["note"] == "chapter 2"
+
+
+def test_candidates_dedupe_and_remember_dismissals(project):
+    cs = CommitmentsStore(project)
+    entry = {"title": "T", "url_or_doi": "https://doi.org/10.1/ABC", "verdict": "v"}
+    assert cs.propose_candidate(entry)["id"] == "C1"
+    assert cs.decide_candidate("c1", "dismissed", "too old")["ok"]
+    again = cs.propose_candidate({**entry, "url_or_doi": "doi:10.1/abc"})
+    assert again["duplicate"] and "dismissed earlier" in again["message"]
+    found = cs.find_candidate("10.1/abc")
+    assert found["status"] == "dismissed" and found["note"] == "too old"
+    assert cs.decide_candidate("C1", "proposed")["ok"]
+    assert cs.find_candidate("10.1/abc")["status"] == "proposed"
+    assert "No candidate" in cs.decide_candidate("C9", "dismissed")["error"]
+
+
+def test_a_damaged_commitments_line_does_not_lose_the_rest(project):
+    cs = CommitmentsStore(project)
+    cs.record_decision("First")
+    project.commitments_path.write_text(
+        project.commitments_path.read_text() + "{not json\n"
+    )
+    cs.record_decision("Second")
+    assert [d["text"] for d in cs.list_decisions()] == ["First", "Second"]
+
+
+# Views & Git -----------------------------------------------------------------
+def test_read_notes_views(project):
+    cs = CommitmentsStore(project)
+    rel = draft(project)
+    cs.raise_objections(rel, [{"paras": "1", "summary": "Too sweeping"}])
+    cs.record_decision("Keep the Weber comparison")
+    cs.set_reading_status("arendt1958", "read")
+    cs.propose_candidate({"title": "T", "url_or_doi": "10.1/x", "verdict": "v"})
+    assert "O1 [open] drafts/ch1.md paras 1" in read_notes(project, "objections")
+    assert "D1" in read_notes(project, "decisions")
+    assert "arendt1958: read" in read_notes(project, "reading")
+    assert "C1 [proposed] T" in read_notes(project, "candidates")
+    assert "Not built yet" in read_notes(project, "corpus-map")
+    assert "No sources indexed" in read_notes(project, "sources")
+    assert "needs file=" in read_notes(project, "chapter_note")
+    assert "Unknown notes" in read_notes(project, "journal")
+    assert "No claims yet" in read_notes(project, "claims")
+
+
+def test_rai_show_prints_decisions(project):
+    CommitmentsStore(project).record_decision("Keep the Weber comparison")
+    result = runner.invoke(app, ["--project", str(project.root), "show", "decisions"])
+    assert result.exit_code == 0 and "D1" in result.output
+    status = runner.invoke(app, ["--project", str(project.root), "status"]).output
+    assert "decisions: 1" in status
+
+
+@pytest.mark.skipif(not shutil.which("git"), reason="git missing")
+def test_git_tracks_the_ledger_and_nothing_else_in_rai(tmp_path):
+    root = tmp_path / "p"
+    assert runner.invoke(app, ["new", "p", "--path", str(root)]).exit_code == 0
+    (root / ".rai" / "ledger").mkdir(parents=True, exist_ok=True)
+    (root / ".rai" / "ledger" / "commitments.jsonl").write_text("{}\n")
+    (root / ".rai" / "ledger" / "knowledge.jsonl").write_text("{}\n")
+    (root / ".rai" / "library.db").write_text("x")
+    (root / ".rai" / "brief.md").write_text("x")
+
+    def ignored(path):
+        return (
+            subprocess.run(
+                ["git", "-C", str(root), "check-ignore", "-q", path]
+            ).returncode
+            == 0
+        )
+
+    assert ignored(".rai/library.db") and ignored(".rai/brief.md")
+    assert not ignored(".rai/ledger/commitments.jsonl")
+    assert not ignored(".rai/ledger/knowledge.jsonl")
+
+
+# Plane 2: KnowledgeStore episodes & consolidation ----------------------------
+def episode(project, **overrides):
+    values = {
+        "discussed": "Went through O12 and O13 on the platform-labour essay.",
+        "understandings": ["The 1958 survey can't carry the claim about platforms."],
+        "left_off": "Rewriting para 14; next, check the Rosenblat citation.",
+        "agent": "sparring",
+        "reports": ["reports/feedback/02-argument.md"],
+    }
+    return KnowledgeStore(project).record_episode(**{**values, **overrides})
+
+
+def test_episode_nodes_are_listed_newest_first(project):
+    assert episode(project)["id"] == "K1"
+    assert episode(project, left_off="Chasing the second seed.")["id"] == "K2"
+    items = KnowledgeStore(project).episodes()
+    assert [i["id"] for i in items] == ["K2", "K1"]
+    assert items[1]["understandings"] == [
+        "The 1958 survey can't carry the claim about platforms."
+    ]
+    assert items[1]["agent"] == "sparring"
+    assert items[1]["reports"] == ["reports/feedback/02-argument.md"]
+
+
+def test_a_corrected_episode_supersedes_the_earlier_one(project):
+    ks = KnowledgeStore(project)
+    episode(project)
+    fixed = episode(project, left_off="Actually stopped at para 22.", replaces="k1")
+    assert fixed["ok"]
+    items = ks.episodes()
+    assert [i["id"] for i in items] == ["K2"]
+    assert "para 22" in items[0]["left_off"]
+    k1 = ks.node("K1")
+    assert k1 is not None
+    assert k1.lifecycle == NodeLifecycle.SUPERSEDED
+    assert k1.superseded_by == "K2"
+    assert k1.provenance.epistemic_status == EpistemicStatus.SUPERSEDED
+    assert "No episode" in episode(project, replaces="K9")["error"]
+
+
+def test_an_empty_episode_is_refused(project):
+    ks = KnowledgeStore(project)
+    result = ks.record_episode(" ", ["x"], "  ")
+    assert "needs what was discussed or where you left off" in result["error"]
+    assert ks.episodes() == []
+
+
+def test_consolidate_nodes_marks_sources_superseded(project):
+    ks = KnowledgeStore(project)
+    r1 = ks.create_node(
+        title="Markets A",
+        abstract="First facet of markets debate.",
+        kind=NodeKind.CONCEPT_NOTE,
+    )
+    r2 = ks.create_node(
+        title="Markets B",
+        abstract="Second facet of markets debate.",
+        kind=NodeKind.TENSION,
+    )
+    merged = ks.consolidate_nodes(
+        [r1["id"], r2["id"]],
+        title="Markets tension unified",
+        abstract="Synthesised tension between coordination and power.",
+        kind=NodeKind.TENSION,
+    )
+    assert merged["ok"] and merged["id"] == "K3"
+    n1 = ks.node("K1")
+    n2 = ks.node("K2")
+    n3 = ks.node("K3")
+    assert n1.lifecycle == NodeLifecycle.SUPERSEDED and n1.superseded_by == "K3"
+    assert n2.lifecycle == NodeLifecycle.SUPERSEDED and n2.superseded_by == "K3"
+    assert n3.lifecycle == NodeLifecycle.ACTIVE and n3.supersedes == ["K1", "K2"]
+
+
+def test_sessions_view_and_limit(project):
+    for n in range(7):
+        episode(project, left_off=f"Stopped at point {n}.")
+    text = read_notes(project, "sessions")
+    assert text.count("Left off:") == 5 and "K7" in text and "K2 " not in text
+    assert "(2 earlier;" in text
+    assert read_notes(project, "sessions", limit=7).count("Left off:") == 7
+    assert "New understandings:" in text and "Reports: reports/feedback" in text
+    first = read_notes(project, "sessions").splitlines()[0]
+    assert first.startswith("K7 (") and first.endswith(", sparring)")
+
+
+def test_sessions_view_says_so_when_there_are_none(project):
+    assert "No conversations have been summarised" in read_notes(project, "sessions")
+
+
+# Briefing --------------------------------------------------------------------
+def test_the_briefing_says_where_we_left_off(project):
+    assert "Where we left off" not in build_brief(project)
+    episode(project)
+    episode(
+        project,
+        left_off="Chasing the second seed.",
+        agent="assistant",
+        understandings=["Rosenblat is the key seed.", "Two seeds overlap."],
+    )
+    text = build_brief(project)
+    assert "## Where we left off" in text
+    assert "with the assistant (K2): Chasing the second seed." in text
+    assert "- Rosenblat is the key seed." in text
+    assert "1 earlier summaries" in text
+    assert text.index("## Where we left off") < text.index("## Where to look")
+    assert "Rewriting para 14" not in text
+
+
+def test_the_briefing_includes_all_active_decisions(project):
+    cs = CommitmentsStore(project)
+    cs.record_decision("Keep the Weber comparison", "ch. 3")
+    cs.record_decision("Drop the survey")
+    temporary = cs.record_decision("Temporary choice")
+    cs.revoke_decision(temporary["id"])
+    text = build_brief(project)
+    assert "## Decisions" in text
+    assert "- D1: Keep the Weber comparison [ch. 3]" in text
+    assert "- D2: Drop the survey" in text
+    assert "Temporary choice" not in text
+    assert text.index("## Decisions") < text.index("## Where to look")
+
+
+def test_many_long_decisions_stay_within_the_briefing_budget(project):
+    cs = CommitmentsStore(project)
+    for n in range(30):
+        cs.record_decision(f"Decision {n} " + "word " * 300)
+    text = build_brief(project)
+    assert estimate_tokens(text) < BUDGET_TOKENS
+    assert "D1:" in text and "D30:" in text
+
+
+def test_a_very_long_episode_is_clipped_in_the_briefing(project):
+    episode(project, left_off="word " * 2000, understandings=["long " * 500] * 9)
+    text = build_brief(project)
+    assert estimate_tokens(text) < BUDGET_TOKENS
+    assert "…" in text and text.count("- long") == 5
+
+
+def test_a_very_long_thesis_is_clipped_in_the_briefing(project):
+    draft(project)
+    project.project_md.write_text("# T\n\n## Thesis\n" + "word " * 2000 + "\n")
+    text = build_brief(project)
+    assert estimate_tokens(text) < BUDGET_TOKENS
+    assert "…" in text
+    assert "drafts/ch1.md" in text
+
+
+def test_rai_show_sessions(project):
+    episode(project)
+    out = runner.invoke(
+        app, ["--project", str(project.root), "show", "sessions"]
+    ).output
+    assert "K1" in out and "Left off: Rewriting para 14" in out

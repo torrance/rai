@@ -3,6 +3,9 @@
 Drafts are Markdown (Pandoc citations, ``[@key, p. 79]``) or Typst
 (``@key[p. 79]``). Both are parsed with ``pandoc -t json`` into the same tree,
 which gives exact citations and paragraph numbers.
+
+Canonical structured state lives in ``.rai/manuscript/<chapter>.json`` and
+``.rai/manuscript/map.json``; Markdown files are one-way rendered views.
 """
 
 from __future__ import annotations
@@ -16,16 +19,19 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from rapidfuzz import fuzz
-
-from .cards import read_frontmatter, text_hash, write_with_frontmatter
-from .claims import render_claims
+from .cards import (
+    json_hash,
+    read_json,
+    text_hash,
+    write_json,
+    write_with_frontmatter,
+)
 from .config import PROMPT_VERSION, Project, model_identity, same_model
 from .llm import chat_json, load_prompt
+from .memory import CommitmentsStore
 from .store import Store, now, read_input_hashes
 
 DRAFT_SUFFIXES = {".md": "markdown", ".markdown": "markdown", ".typ": "typst"}
-MATCH_THRESHOLD = 80
 
 CHAPTER_SCHEMA: dict[str, Any] = {
     "type": "object",
@@ -194,7 +200,6 @@ def parse_draft(path: Path) -> list[dict[str, Any]]:
             _paragraphs(json.loads(proc.stdout)["blocks"], items)
             raw = path.read_text(encoding="utf-8")
             has_cites = any(i["citations"] for i in items)
-            # Older pandoc reads Typst but not its citations; fall back then.
             if fmt == "markdown" or has_cites or not TYPST_CITE.search(raw):
                 return _number(items)
     return _number(_fallback_parse(path.read_text(encoding="utf-8"), fmt))
@@ -254,83 +259,40 @@ def note_path(project: Project, path: Path) -> Path:
     return project.manuscript_dir / f"{chapter_id(path, project)}.md"
 
 
-# Claims ----------------------------------------------------------------------
-def _sync_claims(
-    store: Store,
-    chapter: str,
-    file_hash: str,
-    extracted: list[dict],
-    paragraphs: dict[int, dict],
-) -> list[str]:
-    existing = list(
-        store.conn.execute(
-            "SELECT * FROM claims WHERE chapter=? AND active=1", (chapter,)
-        )
-    )
-    used: set[str] = set()
-    ids: list[str] = []
-    numbers = [
-        int(m.group(1))
-        for r in store.conn.execute("SELECT id FROM claims WHERE chapter=?", (chapter,))
-        if (m := re.search(r"-c(\d+)$", r["id"]))
-    ]
-    next_n = max(numbers, default=0) + 1
-    for claim in extracted:
-        para = paragraphs.get(claim["para"], {})
-        cited = "; ".join(para.get("citations", [])) or None
-        opening = " ".join(para.get("text", "").split()[:8])
-        best, best_score = None, 0.0
-        for row in existing:
-            if row["id"] in used:
-                continue
-            score = fuzz.token_set_ratio(claim["claim"], row["claim"])
-            if score > best_score:
-                best, best_score = row, score
-        if best is not None and best_score >= MATCH_THRESHOLD:
-            used.add(best["id"])
-            changed = best_score < 95 or (best["cited"] or None) != cited
-            store.conn.execute(
-                "UPDATE claims SET para=?, opening=?, claim=?, type=?, cited=?, "
-                "chapter_hash=?, status=? WHERE id=?",
-                (
-                    claim["para"],
-                    opening,
-                    claim["claim"],
-                    claim["type"],
-                    cited,
-                    file_hash,
-                    "unchecked" if changed else best["status"],
-                    best["id"],
-                ),
-            )
-            ids.append(best["id"])
-        else:
-            cid = f"{chapter}-c{next_n:02d}"
-            next_n += 1
-            store.conn.execute(
-                "INSERT INTO claims(id, chapter, para, opening, claim, type, cited, "
-                "status, evidence, chapter_hash, active) "
-                "VALUES(?,?,?,?,?,?,?,'unchecked','[]',?,1)",
-                (
-                    cid,
-                    chapter,
-                    claim["para"],
-                    opening,
-                    claim["claim"],
-                    claim["type"],
-                    cited,
-                    file_hash,
-                ),
-            )
-            ids.append(cid)
-    for row in existing:
-        if row["id"] not in used:
-            store.conn.execute("UPDATE claims SET active=0 WHERE id=?", (row["id"],))
-    store.conn.commit()
-    return ids
+def chapter_json_path(project: Project, path: Path) -> Path:
+    return project.manuscript_dir / f"{chapter_id(path, project)}.json"
 
 
 # Chapter notes ---------------------------------------------------------------
+def render_chapter_note(record: dict[str, Any]) -> str:
+    argument = "\n".join(
+        f"{i}. {a['step']} (paras {a['paras']})"
+        for i, a in enumerate(record.get("argument", []), start=1)
+    )
+    claims = "\n".join(
+        f"- {c['id']}: {c['claim']} ({c['type']}, para {c['para']})"
+        for c in record.get("claims", [])
+    )
+    sources = "\n".join(
+        f"- {k} ({n} times)"
+        for k, n in sorted((record.get("sources_cited") or {}).items())
+    )
+    terms = "\n".join(
+        f"- {t['term']}: para {t['para']}" for t in record.get("terms", [])
+    )
+    threads = "\n".join(f"- {t}" for t in record.get("threads", []))
+    return "\n\n".join(
+        [
+            f"# {record['file']}",
+            "## Argument\n" + (argument or "(no argument steps found)"),
+            "## Claims\n" + (claims or "- none"),
+            "## Sources cited\n" + (sources or "- none"),
+            "## Terms introduced\n" + (terms or "- none"),
+            "## Threads\n" + (threads or "- none"),
+        ]
+    )
+
+
 def map_chapter(
     project: Project, store: Store, path: Path, say: Callable[[str], None] = print
 ) -> Path:
@@ -352,13 +314,18 @@ def map_chapter(
         stage="summarising",
     )
     chapter = chapter_id(path, project)
-    claim_ids = _sync_claims(store, chapter, file_hash, result["claims"], numbered)
+    claim_ids = CommitmentsStore(project).sync_draft_claims(
+        chapter, project.rel(path), file_hash, result["claims"], numbered
+    )
     cites: dict[str, int] = defaultdict(int)
     for p in numbered.values():
         for c in p["citations"]:
             cites[c.split(",")[0].lstrip("@")] += 1
     todos = [n for n, p in numbered.items() if "TODO" in p["text"]]
-    out = note_path(project, path)
+    threads = [*result["threads"]]
+    if todos:
+        threads.append(f"TODO markers you left: {len(todos)} (paras {todos})")
+
     meta = {
         "file": project.rel(path),
         "file_hash": file_hash,
@@ -366,32 +333,28 @@ def map_chapter(
         "mapped": now()[:10],
         "model": model_identity(project.models.summarising),
     }
-    argument = "\n".join(
-        f"{i}. {a['step']} (paras {a['paras']})"
-        for i, a in enumerate(result["argument"], start=1)
-    )
-    claims = "\n".join(
-        f"- {cid}: {c['claim']} ({c['type']}, para {c['para']})"
-        for cid, c in zip(claim_ids, result["claims"], strict=True)
-    )
-    sources = "\n".join(f"- {k} ({n} times)" for k, n in sorted(cites.items()))
-    terms = "\n".join(f"- {t['term']}: para {t['para']}" for t in result["terms"])
-    threads = [*result["threads"]]
-    if todos:
-        threads.append(f"TODO markers you left: {len(todos)} (paras {todos})")
-    body = "\n\n".join(
-        [
-            f"# {project.rel(path)}",
-            "## Argument\n" + (argument or "(no argument steps found)"),
-            "## Claims\n" + (claims or "- none"),
-            "## Sources cited\n" + (sources or "- none"),
-            "## Terms introduced\n" + (terms or "- none"),
-            "## Threads\n" + ("\n".join(f"- {t}" for t in threads) or "- none"),
-        ]
-    )
-    write_with_frontmatter(out, meta, body)
+    record = {
+        **meta,
+        "argument": result["argument"],
+        "claims": [
+            {
+                "id": cid,
+                "claim": c["claim"],
+                "type": c["type"],
+                "para": c["para"],
+            }
+            for cid, c in zip(claim_ids, result["claims"], strict=True)
+        ],
+        "sources_cited": dict(sorted(cites.items())),
+        "terms": result["terms"],
+        "threads": threads,
+    }
+    jpath = chapter_json_path(project, path)
+    out = note_path(project, path)
+    write_json(jpath, record)
+    write_with_frontmatter(out, meta, render_chapter_note(record))
     store.record_note(
-        project.rel(out),
+        project.rel(jpath),
         "chapter",
         {"file": file_hash},
         model_identity(project.models.summarising),
@@ -403,23 +366,23 @@ def map_chapter(
 def stale_chapter_details(
     project: Project, store: Store
 ) -> list[tuple[Path, list[str]]]:
-    """Draft files whose chapter note is stale, with the reasons."""
+    """Draft files whose canonical chapter note is stale, with the reasons."""
     out = []
     for path in draft_files(project):
-        note = note_path(project, path)
-        if not note.exists():
+        jpath = chapter_json_path(project, path)
+        if not jpath.exists():
             out.append((path, ["no chapter note yet"]))
             continue
-        if store.note(project.rel(note)) is None:
+        if store.note(project.rel(jpath)) is None:
             out.append((path, ["no chapter-note build record"]))
             continue
-        meta, _ = read_frontmatter(note)
+        meta = read_json(jpath)
         reasons = []
         if meta.get("file_hash") != text_hash(path.read_text(encoding="utf-8")):
             reasons.append("draft file changed")
         if not same_model(meta.get("model"), project.models.summarising):
             reasons.append("chapter-note model changed")
-        if not store.note_prompt_current(project.rel(note)):
+        if not store.note_prompt_current(project.rel(jpath)):
             reasons.append("prompt version changed")
         if reasons:
             out.append((path, reasons))
@@ -446,9 +409,9 @@ def write_citation_index(project: Project) -> None:
 def _note_hashes(project: Project) -> dict[str, str]:
     out = {}
     for path in draft_files(project):
-        note = note_path(project, path)
-        if note.exists():
-            out[project.rel(note)] = text_hash(note.read_text(encoding="utf-8"))
+        jpath = chapter_json_path(project, path)
+        if jpath.exists():
+            out[project.rel(jpath)] = json_hash(read_json(jpath))
     out["project.md"] = text_hash(project.project_text.strip())
     return out
 
@@ -459,7 +422,7 @@ def _unique(values: list[str]) -> list[str]:
 
 def manuscript_map_stale_reasons(project: Project, store: Store) -> list[str]:
     """Why the manuscript map no longer matches its notes, project.md or model."""
-    out = project.manuscript_dir / "map.md"
+    out = project.manuscript_dir / "map.json"
     note = store.note(project.rel(out))
     current = _note_hashes(project)
     if note is None:
@@ -507,22 +470,17 @@ def build_manuscript(
     for path in files:
         if force or path in stale:
             done.append(map_chapter(project, store, path, say=say))
-    # Deactivate claims for draft files that no longer exist.
     live = {chapter_id(p, project) for p in draft_files(project)}
-    for row in store.conn.execute("SELECT DISTINCT chapter FROM claims WHERE active=1"):
-        if row["chapter"] not in live:
-            store.conn.execute(
-                "UPDATE claims SET active=0 WHERE chapter=?", (row["chapter"],)
-            )
-    store.conn.commit()
+    commitments = CommitmentsStore(project)
+    commitments.deactivate_missing_chapters(live)
     write_citation_index(project)
     if (
         done
         or map_stale
-        or (files and not (project.manuscript_dir / "map.md").exists())
+        or (files and not (project.manuscript_dir / "map.json").exists())
     ):
         build_project_map(project, store, say=say)
-    render_claims(project, store)
+    commitments.render_claims()
     store.close()
     return done
 
@@ -530,27 +488,30 @@ def build_manuscript(
 def build_project_map(
     project: Project, store: Store, say: Callable[[str], None] = print
 ) -> Path | None:
-    notes = [note_path(project, p) for p in draft_files(project)]
-    notes = [n for n in notes if n.exists()]
-    out = project.manuscript_dir / "map.md"
-    if not notes:
-        out.unlink(missing_ok=True)
-        store.conn.execute("DELETE FROM notes WHERE path=?", (project.rel(out),))
+    jnotes = [chapter_json_path(project, p) for p in draft_files(project)]
+    jnotes = [n for n in jnotes if n.exists()]
+    md_out = project.manuscript_dir / "map.md"
+    json_out = project.manuscript_dir / "map.json"
+    if not jnotes:
+        md_out.unlink(missing_ok=True)
+        json_out.unlink(missing_ok=True)
+        store.conn.execute("DELETE FROM notes WHERE path=?", (project.rel(json_out),))
         store.conn.commit()
         return None
     say("  writing the project-level manuscript map")
-    texts = [n.read_text(encoding="utf-8") for n in notes]
+    records = [read_json(n) for n in jnotes]
     project_text = project.project_text.strip()
     result = chat_json(
         project,
         load_prompt("manuscript_map"),
         "Project (project.md):\n"
         + (project_text or "(project.md is empty)")
-        + "\n\nChapter notes:\n\n"
-        + "\n\n=====\n\n".join(texts),
+        + "\n\nChapter notes (JSON):\n"
+        + json.dumps(records, indent=2, ensure_ascii=False),
         MAP_SCHEMA,
         stage="summarising",
     )
+    write_json(json_out, result)
     files = "\n\n".join(f"### {f['file']}\n{f['summary']}" for f in result["files"])
     glossary = "\n".join(
         f"- **{g['term']}**: {g['meaning']} ({g['where']})" for g in result["glossary"]
@@ -570,16 +531,16 @@ def build_project_map(
             "## Overlaps\n" + (overlaps or "- none"),
         ]
     )
-    out.write_text(body + "\n", encoding="utf-8")
+    md_out.write_text(body + "\n", encoding="utf-8")
     input_hashes = {
-        project.rel(n): text_hash(t) for n, t in zip(notes, texts, strict=True)
+        project.rel(n): json_hash(r) for n, r in zip(jnotes, records, strict=True)
     }
     input_hashes["project.md"] = text_hash(project_text)
     store.record_note(
-        project.rel(out),
+        project.rel(json_out),
         "book_map",
         input_hashes,
         model_identity(project.models.summarising),
         PROMPT_VERSION,
     )
-    return out
+    return md_out

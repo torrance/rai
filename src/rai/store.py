@@ -17,7 +17,7 @@ import numpy as np
 
 from .config import PROMPT_VERSION, Project, parse_ref
 
-SCHEMA_VERSION = "1"
+SCHEMA_VERSION = "2"
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS sources (
@@ -76,28 +76,18 @@ CREATE TABLE IF NOT EXISTS notes (
   model TEXT, prompt_version TEXT, generated_at TEXT
 );
 
-CREATE TABLE IF NOT EXISTS claims (
-  id TEXT PRIMARY KEY,
-  chapter TEXT, para INTEGER, opening TEXT,
-  claim TEXT, type TEXT,
-  cited TEXT,
-  status TEXT DEFAULT 'unchecked',
-  evidence TEXT,
-  checked_at TEXT, chapter_hash TEXT,
-  active INTEGER DEFAULT 1
-);
-
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
 
--- Working notes are stored in .rai/ledger/notes.jsonl. These tables are only a
--- derived, rebuildable search index over that ledger.
-CREATE TABLE IF NOT EXISTS working_notes (
+-- Knowledge nodes are stored in .rai/ledger/knowledge.jsonl. These tables are
+-- only a derived, rebuildable search index over that ledger.
+CREATE TABLE IF NOT EXISTS knowledge_nodes (
   rowid INTEGER PRIMARY KEY,
-  note_id TEXT UNIQUE NOT NULL,
+  node_id TEXT UNIQUE NOT NULL,
+  kind TEXT NOT NULL,
   title TEXT NOT NULL,
   abstract TEXT NOT NULL,
   body TEXT NOT NULL,
-  status TEXT NOT NULL,
+  lifecycle TEXT NOT NULL,
   sources_json TEXT NOT NULL,
   links_json TEXT NOT NULL,
   revised TEXT NOT NULL,
@@ -106,8 +96,8 @@ CREATE TABLE IF NOT EXISTS working_notes (
   embedding BLOB
 );
 
-CREATE VIRTUAL TABLE IF NOT EXISTS working_notes_fts USING fts5(
-  note_id UNINDEXED, title, abstract, body, tokenize='porter unicode61'
+CREATE VIRTUAL TABLE IF NOT EXISTS knowledge_nodes_fts USING fts5(
+  node_id UNINDEXED, title, abstract, body, tokenize='porter unicode61'
 );
 """
 
@@ -157,7 +147,7 @@ class Store:
                 f"USING vec0(embedding float[{self.dims}])"
             )
             self.conn.execute(
-                "CREATE VIRTUAL TABLE IF NOT EXISTS working_notes_vec "
+                "CREATE VIRTUAL TABLE IF NOT EXISTS knowledge_nodes_vec "
                 f"USING vec0(embedding float[{self.dims}])"
             )
         self.set_meta("schema_version", SCHEMA_VERSION)
@@ -284,13 +274,22 @@ class Store:
         ]
         self._delete_chunk_index(chunk_ids)
         if remove_notes and source is not None and source["cite_key"]:
-            from .cards import card_path, project_note_path
+            from .cards import (
+                card_json_path,
+                card_path,
+                project_note_json_path,
+                project_note_path,
+            )
 
-            card = card_path(self.project, source["cite_key"])
+            card_md = card_path(self.project, source["cite_key"])
+            card_js = card_json_path(self.project, source["cite_key"])
             for path in (
-                card,
-                card.with_suffix(".prev.md"),
+                card_md,
+                card_md.with_suffix(".prev.md"),
                 project_note_path(self.project, source["cite_key"]),
+                card_js,
+                card_js.with_suffix(".prev.json"),
+                project_note_json_path(self.project, source["cite_key"]),
             ):
                 path.unlink(missing_ok=True)
                 self.conn.execute(

@@ -13,8 +13,8 @@ from collections import OrderedDict
 from dataclasses import dataclass, field
 from itertools import combinations
 
-from . import ledger
 from .config import Project
+from .memory import CommitmentsStore, KnowledgeStore
 from .store import Store
 
 # Mirror the draft parser: a key ends in a word character, and an @ inside an
@@ -108,24 +108,28 @@ def build_pairings(project: Project) -> list[Pairing]:
             return []
         pairs: OrderedDict[tuple[str, str], Pairing] = OrderedDict()
 
-        for note in ledger.list_notes(project, status="active"):
-            keys = set(note["sources"])
-            keys.update(entry.get("cite_key", "") for entry in note["evidence"])
+        ks = KnowledgeStore(project)
+        for node in ks.list_nodes(lifecycle="active", store=store):
+            keys = set(node.sources)
+            keys.update(cit.cite_key for cit in node.citations if cit.cite_key)
             cited = sorted(key for key in keys if key in known)
-            context = f"note {note['id']}: {note['title']}"
+            context = f"note {node.id}: {node.title}"
             for a, b in combinations(cited, 2):
                 _add(pairs, a, b, context, known)
 
-        for row in store.conn.execute(
-            "SELECT chapter, para, MIN(claim) AS claim, cited FROM claims "
-            "WHERE active=1 AND cited IS NOT NULL AND cited != '' "
-            "GROUP BY chapter, para, cited ORDER BY chapter, para"
-        ):
-            keys = _keys(row["cited"], known)
+        seen_claim_groups: dict[tuple[str, int, str], str] = {}
+        for row in CommitmentsStore(project).claims_for():
+            cited_val = row.get("cited") or ""
+            if not cited_val:
+                continue
+            group_key = (str(row["chapter"]), int(row["para"]), cited_val)
+            seen_claim_groups.setdefault(group_key, str(row.get("claim") or ""))
+        for (chapter, para, cited_val), claim_text in seen_claim_groups.items():
+            keys = _keys(cited_val, known)
             if len(keys) < 2:
                 continue
-            claim = " ".join((row["claim"] or "").split())[:120]
-            context = f"{row['chapter']} para {row['para']}: {claim}"
+            claim = " ".join(claim_text.split())[:120]
+            context = f"{chapter} para {para}: {claim}"
             for a, b in combinations(keys, 2):
                 _add(pairs, a, b, context, known)
 

@@ -1,4 +1,4 @@
-"""The corpus map: the shape of the project's library, built only from cards."""
+"""The corpus map: the shape of the project's library, built from card JSON."""
 
 from __future__ import annotations
 
@@ -10,7 +10,15 @@ from typing import Any
 
 import numpy as np
 
-from .cards import card_path, open_questions, project_note_path, text_hash
+from .cards import (
+    card_json_path,
+    json_hash,
+    open_questions,
+    project_note_json_path,
+    read_json,
+    text_hash,
+    write_json,
+)
 from .config import PROMPT_VERSION, Project, model_identity, same_model
 from .llm import chat_json, load_prompt
 from .search import search
@@ -101,16 +109,19 @@ SYNTHESIS_SCHEMA: dict[str, Any] = {
 def _cards(project: Project, store: Store) -> list[dict[str, Any]]:
     out = []
     for source in store.sources():
-        path = card_path(project, source["cite_key"])
-        if not path.exists():
+        c_path = card_json_path(project, source["cite_key"])
+        card_data = read_json(c_path)
+        if not card_data:
             continue
-        note = project_note_path(project, source["cite_key"])
+        n_path = project_note_json_path(project, source["cite_key"])
+        note_data = read_json(n_path)
         out.append(
             {
                 "cite_key": source["cite_key"],
+                "source_key": source["key"],
                 "source_id": source["id"],
-                "card": path.read_text(encoding="utf-8"),
-                "note": note.read_text(encoding="utf-8") if note.exists() else "",
+                "card_data": card_data,
+                "note_data": note_data,
             }
         )
     return out
@@ -121,8 +132,8 @@ def _hashes(
 ) -> dict[str, str]:
     out: dict[str, str] = {}
     for c in cards:
-        out[f"{c['cite_key']}:card"] = text_hash(c["card"])
-        out[f"{c['cite_key']}:note"] = text_hash(c["note"])
+        out[f"{c['cite_key']}:card"] = json_hash(c["card_data"])
+        out[f"{c['cite_key']}:note"] = json_hash(c["note_data"])
     out["_questions"] = text_hash("\n".join(questions))
     out["_project"] = text_hash(project_text)
     return out
@@ -138,7 +149,7 @@ def map_hashes(project: Project, store: Store) -> dict[str, str]:
 
 def corpus_map_stale_reasons(project: Project, store: Store) -> list[str]:
     """Why the corpus map no longer matches its cards, questions or project."""
-    path = project.corpus_dir / "map.md"
+    path = project.corpus_dir / "map.json"
     note = store.note(project.rel(path))
     current = map_hashes(project, store)
     if not current:
@@ -266,6 +277,28 @@ def _coverage_hits(store: Store, questions: list[str]) -> str:
     return "\n".join(lines)
 
 
+def _format_card_payload(c: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "cite_key": c["cite_key"],
+        "source_key": c["source_key"],
+        "card": c["card_data"].get("card", c["card_data"]),
+        "relevance": {
+            "overall": c["note_data"].get("overall", ""),
+            "questions": c["note_data"].get("relevance", []),
+        },
+    }
+
+
+def _claims_and_interlocutors(c: dict[str, Any]) -> dict[str, Any]:
+    inner = c["card_data"].get("card", c["card_data"])
+    return {
+        "cite_key": c["cite_key"],
+        "thesis": inner.get("thesis", ""),
+        "claims": inner.get("claims", []),
+        "interlocutors": inner.get("interlocutors", []),
+    }
+
+
 def build_map(
     project: Project, say: Callable[[str], None] = print, rebuild: bool = False
 ) -> str:
@@ -295,13 +328,13 @@ def build_map(
     map_dir = project.corpus_dir
     map_dir.mkdir(parents=True, exist_ok=True)
     json_path = map_dir / "map.json"
-    previous = json.loads(json_path.read_text()) if json_path.exists() else {}
-    map_note = store.note(project.rel(map_dir / "map.md"))
+    previous = read_json(json_path)
+    map_note = store.note(project.rel(json_path))
     model_changed = bool(
         map_note is not None
         and not same_model(map_note["model"], project.models.summarising)
     )
-    prompt_changed = not store.note_prompt_current(project.rel(map_dir / "map.md"))
+    prompt_changed = not store.note_prompt_current(project.rel(json_path))
     theme_cache: dict[str, Any] = (
         {}
         if rebuild or model_changed or prompt_changed
@@ -310,12 +343,13 @@ def build_map(
 
     if len(cards) <= project.limits.corpus_single_pass_cards:
         say(f"Building the corpus map from {len(cards)} cards in one pass")
+        cards_json = json.dumps(
+            [_format_card_payload(c) for c in cards], indent=2, ensure_ascii=False
+        )
         result = chat_json(
             project,
             load_prompt("corpus_map"),
-            project_header
-            + "\n\nCards:\n\n"
-            + "\n\n=====\n\n".join(c["card"] + "\n" + c["note"] for c in cards),
+            project_header + f"\n\nCards (JSON):\n{cards_json}",
             MAP_SCHEMA,
             stage="summarising",
         )
@@ -326,7 +360,7 @@ def build_map(
         new_cache = {}
         for n, group in enumerate(groups, start=1):
             keys = sorted(c["cite_key"] for c in group["cards"])
-            digest = text_hash("".join(c["card"] for c in group["cards"]))
+            digest = json_hash([c["card_data"] for c in group["cards"]])
             if digest in theme_cache:
                 themes.append(theme_cache[digest])
                 new_cache[digest] = theme_cache[digest]
@@ -335,61 +369,49 @@ def build_map(
             theme = chat_json(
                 project,
                 load_prompt("corpus_theme"),
-                "\n\n=====\n\n".join(c["card"] for c in group["cards"]),
+                json.dumps(
+                    [_format_card_payload(c) for c in group["cards"]],
+                    ensure_ascii=False,
+                ),
                 THEME_SCHEMA,
                 stage="summarising",
             )
             themes.append(theme)
             new_cache[digest] = theme
         say("  synthesising overview, debates, coverage and gaps")
+        summary_cards = [_claims_and_interlocutors(c) for c in cards]
         result = chat_json(
             project,
             load_prompt("corpus_map"),
             project_header
             + "\n\nThemes (already written):\n"
             + json.dumps(themes, ensure_ascii=False)
-            + "\n\nClaims by source:\n"
-            + "\n\n".join(
-                c["cite_key"]
-                + ":\n"
-                + "\n".join(
-                    section
-                    for section in (
-                        _claims_section(c["card"]),
-                        _interlocutors_section(c["card"]),
-                    )
-                    if section
-                )
-                for c in cards
-            ),
+            + "\n\nClaims and interlocutors by source (JSON):\n"
+            + json.dumps(summary_cards, ensure_ascii=False),
             SYNTHESIS_SCHEMA,
             stage="summarising",
         )
         result["themes"] = themes
 
-    markdown = render_map(result, len(cards), _inventory(store))
+    inventory = _inventory(store)
+    markdown = render_map(result, len(cards), inventory)
     (map_dir / "map.md").write_text(markdown, encoding="utf-8")
-    json_path.write_text(
-        json.dumps(
-            {
-                "themes": [
-                    {
-                        "name": t["name"],
-                        "members": [m["cite_key"] for m in t["members"]],
-                    }
-                    for t in result.get("themes", [])
-                ],
-                "coverage": result.get("coverage", []),
-                "gaps": result.get("gaps", []),
-                "theme_cache": new_cache,
-            },
-            indent=2,
-            ensure_ascii=False,
-        ),
-        encoding="utf-8",
+    write_json(
+        json_path,
+        {
+            "inventory": inventory,
+            "n_cards": len(cards),
+            "overview": result.get("overview", ""),
+            "themes": result.get("themes", []),
+            "debates": result.get("debates", []),
+            "coverage": result.get("coverage", []),
+            "lineage": result.get("lineage", []),
+            "gaps": result.get("gaps", []),
+            "theme_cache": new_cache,
+        },
     )
     store.record_note(
-        project.rel(map_dir / "map.md"),
+        project.rel(json_path),
         "corpus_map",
         input_hashes,
         model_identity(project.models.summarising),
@@ -397,22 +419,6 @@ def build_map(
     )
     store.close()
     return markdown
-
-
-def _claims_section(card: str) -> str:
-    start = card.find("## Main claims and evidence")
-    if start < 0:
-        return ""
-    end = card.find("\n## ", start + 5)
-    return card[start : end if end > 0 else None].strip()
-
-
-def _interlocutors_section(card: str) -> str:
-    start = card.find("## Interlocutors")
-    if start < 0:
-        return ""
-    end = card.find("\n## ", start + 5)
-    return card[start : end if end > 0 else None].strip()
 
 
 def render_map(m: dict[str, Any], n_cards: int, inventory: str = "") -> str:

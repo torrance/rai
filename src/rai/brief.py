@@ -1,7 +1,8 @@
 """The shared session briefing, .rai/brief.md, loaded by every agent.
 
-Assembled deterministically from the maps (no model call), so it is cheap to
-regenerate after any change.
+Assembled deterministically from canonical state (no model call), so it is
+cheap to regenerate after any change. (Commit 5 upgrades this into the full
+XML ContextCompiler.)
 """
 
 from __future__ import annotations
@@ -9,11 +10,12 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from . import ledger
-from .cards import read_frontmatter
+from .cards import read_json
 from .config import Project, estimate_tokens
-from .manuscript import draft_files, note_path
+from .manuscript import chapter_json_path, draft_files
+from .memory import CommitmentsStore, KnowledgeStore, NodeLifecycle
 from .status import Status, compute
+from .tending import pending_tend_plan
 
 BUDGET_TOKENS = 3000
 
@@ -68,7 +70,7 @@ def _clip(text: str, limit: int) -> str:
 
 
 def _left_off(project: Project) -> str:
-    items = ledger.sessions(project)
+    items = KnowledgeStore(project).episodes()
     if not items:
         return ""
     last = items[0]
@@ -101,22 +103,32 @@ def _decision_section(decisions: list[dict], limit: int) -> str:
 def build_brief(project: Project) -> str:
     project_md = _read(project.project_md)
     thesis = _section(project_md, "Thesis") or _first_paragraph(project_md)
-    corpus = _read(project.corpus_dir / "map.md")
-    themes = re.findall(r"^### (.+)$", _section(corpus, "Themes"), re.MULTILINE)
+    corpus_json = read_json(project.corpus_dir / "map.json")
+    themes = [
+        t.get("name", "")
+        for t in (corpus_json.get("themes") or [])
+        if isinstance(t, dict) and t.get("name")
+    ]
     status = compute(project)
+    commitments = CommitmentsStore(project)
 
     draft_lines = []
     for path in draft_files(project):
-        meta, body = read_frontmatter(note_path(project, path))
-        first_step = re.search(r"^1\. (.+)$", body, re.MULTILINE)
-        line = first_step.group(1) if first_step else "(not mapped yet)"
+        data = read_json(chapter_json_path(project, path))
+        arg = data.get("argument") or []
+        if arg and isinstance(arg[0], dict):
+            step = arg[0].get("step", "")
+            paras = arg[0].get("paras", "")
+            first = f"{step} (paras {paras})".strip()
+        else:
+            first = "(not mapped yet)"
         draft_lines.append(
-            f"- {project.rel(path)} [{meta.get('words', '?')} words]: {line}"
+            f"- {project.rel(path)} [{data.get('words', '?')} words]: {first}"
         )
 
     claims = status.claims
     stale = _stale_summary(status)
-    reading = ledger.reading_statuses(project)
+    reading = commitments.reading_statuses()
     read_count = sum(
         1 for item in reading.values() if item["status"] in {"read", "studied"}
     )
@@ -130,11 +142,8 @@ def build_brief(project: Project) -> str:
         reading_line = (
             "- Reading (writer only): none recorded; every source counts as not read."
         )
-    inventory = _first_paragraph(_section(corpus, "What is in the library"))
-    assessment = _first_paragraph(_section(corpus, "Coverage assessment"))
-    if not assessment:
-        # Maps built before the provenance split used an "Overview" heading.
-        assessment = _first_paragraph(_section(corpus, "Overview"))
+    inventory = str(corpus_json.get("inventory") or "").strip()
+    assessment = str(corpus_json.get("overview") or "").strip()
     library = "## Library\n" + (
         inventory
         or f"{status.sources} source{'s' if status.sources != 1 else ''} indexed."
@@ -181,18 +190,27 @@ def build_brief(project: Project) -> str:
         )
         + stale,
     ]
-    notes = ledger.notes_state(project)
-    active_notes = sum(1 for n in notes.values() if n["status"] == "active")
-    deleted_notes = sum(1 for n in notes.values() if n["status"] == "deleted")
-    if active_notes or deleted_notes:
+    nodes = KnowledgeStore(project).nodes_state()
+    active_notes = sum(
+        1 for n in nodes.values() if n.lifecycle == NodeLifecycle.ACTIVE
+    )
+    inactive_notes = sum(
+        1 for n in nodes.values() if n.lifecycle != NodeLifecycle.ACTIVE
+    )
+    if active_notes or inactive_notes:
         line = f"- {active_notes} active"
-        if deleted_notes:
-            line += f", {deleted_notes} deleted"
+        if inactive_notes:
+            line += f", {inactive_notes} archived/superseded"
         line += '. read_notes("notes") to survey; search_notes to find one.'
     else:
         line = "- No working notes yet."
+    plan = pending_tend_plan(project)
+    if plan:
+        pending_cnt = sum(1 for op in plan.operations if op.status == "pending")
+        if pending_cnt:
+            line += f"\n- Pending tend proposals: {pending_cnt} (review via rai tend)."
     parts.append("## Working notes\n" + line)
-    decisions = ledger.list_decisions(project)
+    decisions = commitments.list_decisions()
     decision_index: int | None = None
     if decisions:
         decision_index = len(parts)
@@ -201,7 +219,8 @@ def build_brief(project: Project) -> str:
     parts.append(
         "## Where to look\n"
         "- read_notes: corpus_map, manuscript_map, chapter_note (file=), claims, "
-        "objections, decisions, reading, sources, candidates, pairings, notes\n"
+        "objections, decisions, reading, sources, candidates, pairings, notes, "
+        "pending_tend\n"
         "- read_note (id) and search_notes: working notes are prior thinking, "
         "not source evidence\n"
         '- read_notes("pairings"): sources already cited together in notes, '
@@ -212,7 +231,7 @@ def build_brief(project: Project) -> str:
     )
     latest = _left_off(project)
     if latest:
-        parts.insert(where_index, latest)  # before "Where to look"
+        parts.insert(where_index, latest)
     text = "\n\n".join(parts) + "\n"
     while estimate_tokens(text) > BUDGET_TOKENS and draft_lines:
         draft_lines = draft_lines[:-1]
