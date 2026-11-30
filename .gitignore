@@ -5,6 +5,5 @@ __pycache__/
 .env
 .pytest_cache/
 .ruff_cache/
-projects/*
-!projects/.gitkeep
+projects/
 config.local.toml

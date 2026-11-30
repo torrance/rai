@@ -118,12 +118,12 @@ def new(
         list[str] | None, typer.Option(help="Zotero tag to draw on (repeatable)")
     ] = None,
     path: Annotated[
-        Path | None, typer.Option(help="Create the project here instead of projects/")
+        Path | None, typer.Option(help="Create the project here instead of ./<name>")
     ] = None,
     git: Annotated[bool, typer.Option(help="Initialise a git repository")] = True,
 ) -> None:
     """Create a new project from the template."""
-    target = (path or PROJECTS_DIR / name).resolve()
+    target = (path or Path.cwd() / name).resolve()
     if target.exists() and any(target.iterdir()):
         typer.secho(f"{target} already exists and isn't empty.", fg="red")
         raise typer.Exit(1)

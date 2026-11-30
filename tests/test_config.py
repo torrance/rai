@@ -377,7 +377,10 @@ def test_hand_edited_generated_files_are_not_overwritten(project):
 
 
 def test_sync_all_covers_every_project_in_projects(tmp_path, monkeypatch):
-    monkeypatch.setattr("rai.cli.PROJECTS_DIR", tmp_path / "projects")
+    projects_dir = tmp_path / "projects"
+    projects_dir.mkdir()
+    monkeypatch.setattr("rai.cli.PROJECTS_DIR", projects_dir)
+    monkeypatch.chdir(projects_dir)
     for name in ("alpha", "beta"):
         assert runner.invoke(app, ["new", name, "--no-git"]).exit_code == 0
     shared = tmp_path / "config.toml"
