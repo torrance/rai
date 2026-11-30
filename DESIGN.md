@@ -39,7 +39,7 @@ rai is a local research harness for long-form non-fiction. It:
 └──────────────────────────────────────────────────────────────────────┘
 ```
 
-Because projects live outside the harness folder (`Path.cwd() / name` or `--path`), the harness repository tracks no writer projects or ad-hoc review artifacts.
+Because projects live outside the harness folder (`Path.cwd() / name` or `--path`), the harness repository tracks no writer projects or ad-hoc review artifacts. Writers can also place `config.local.toml` and `.env` in their local writing directory (parent workspace) or inside an individual project folder, taking precedence over files inside `rai/` so the shared harness clone stays completely clean.
 
 ---
 

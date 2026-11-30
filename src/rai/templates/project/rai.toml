@@ -1,27 +1,55 @@
 # Project settings for rai. Everything this project produces stays in this folder.
+#
+# Configuration layers (later overrides earlier):
+#   built-in defaults
+#   < rai/config.toml
+#   < rai/config.local.toml
+#   < ../config.local.toml            (your local writing directory, shared across projects)
+#   < rai.toml                        (this file: project-specific settings)
+#   < ./config.local.toml             (optional gitignored per-project machine overrides)
+#   < RAI_OLLAMA_HOST                 (environment variable, Ollama host only)
+#
+# Run `rai config` to see every resolved value and which file set it.
+# After changing [ollama], [models], [opencode], or [scout], run `rai sync`.
 
 [project]
+# Short machine identifier / slug (defaults to this folder's name if omitted).
+# Used in CLI messages (`rai sync`, `rai config`) and the XML
+# `<session_briefing project="...">` attribute.
 name = "{{PROJECT_NAME}}"
+# Human-readable project title (falls back to `name` if empty).
+# Used in the `<session_briefing title="...">` header and as the initial
+# top-level `# Title` in `project.md`.
 title = "{{PROJECT_TITLE}}"
 
 [zotero]
 # Which Zotero items belong to this project: a collection, tags, or both.
-# With both, an item must be in the collection AND carry the tags.
-collection = "{{COLLECTION}}"
-tags = {{TAGS}}
-tag_match = "any"            # any | all
-data_dir = "~/Zotero"        # Zotero's data directory (holds storage/)
-api = "http://127.0.0.1:23119/api"
+# - Leave both empty ("", []) to skip Zotero ingest (e.g. if using `sources-local/` only).
+# - With both set, an item must be inside `collection` AND match `tags`.
+collection = "{{COLLECTION}}"       # exact Zotero collection name (case-sensitive)
+tags = {{TAGS}}                      # list of Zotero tag names, e.g. ["key-texts"]
+tag_match = "any"                    # "any" (has >=1 tag) | "all" (has every listed tag)
+data_dir = "~/Zotero"                # Zotero's data folder (holds storage/ PDFs/EPUBs)
+api = "http://127.0.0.1:23119/api"   # Zotero desktop read-only local API URL
 
-# Models, the Ollama address and OpenCode's naming come from the harness's
-# config.toml. To change one stage for this project only, repeat its section
-# here, e.g.
+# Shared defaults for [ollama], [models], [opencode], and [scout] come from
+# rai/config.toml or a `config.local.toml` in your writing directory.
+# To override one stage or setting for this project only, uncomment or repeat
+# its section here, e.g.:
 #   [models]
 #   summarising = "opencode-go/<model-id>"
 # then run `rai sync`.
 
 [limits]
-candidate_max_tokens = 60000  # candidate texts up to this size are read whole
+# External candidates (read via `read_candidate` / `deep_read`) up to this many
+# tokens are returned in full; longer texts return a structural profile (TOC,
+# abstract, opening/closing) unless queried section-by-section or via `deep_read`.
+# Other [limits] defaults (chunk sizes, search results, corpus thresholds) can
+# also be overridden here.
+candidate_max_tokens = 60000
 
 [drafts]
+# Folder containing your draft prose (.md / .typ), relative to this project root.
+# Note: agent permissions in .opencode/agents/*.md explicitly deny `edit drafts/**`,
+# so keep "drafts" unless you update those permission rules and run `rai sync`.
 dir = "drafts"
