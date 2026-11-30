@@ -81,17 +81,29 @@ WRITE_WORDS = (
 )
 
 
+def _permissions(path) -> list[dict[str, str]]:
+    head = re.match(r"^---\n(.*?)\n---\n", path.read_text(), re.DOTALL)
+    assert head, f"{path.name} has no frontmatter"
+    return yaml.safe_load(head.group(1))["permissions"]
+
+
 def _allowed(project, server: str, names: set[str]) -> dict[str, set[str]]:
     """Per agent: which of a server's tools its permission rules allow."""
+    config = jsonc.load(project.root / "opencode.jsonc")
+    global_rules = config["permissions"]
+    assert {
+        "action": f"{server}_*",
+        "resource": "*",
+        "effect": "deny",
+    } in global_rules, f"opencode.jsonc no longer denies {server}_*"
     out = {}
     for path in (project.root / ".opencode" / "agents").glob("*.md"):
-        head = re.match(r"^---\n(.*?)\n---\n", path.read_text(), re.DOTALL)
-        rules = yaml.safe_load(head.group(1))["permissions"]
+        rules = _permissions(path)
         allowed = set()
         for tool in names:
             full = f"{server}_{tool}"
-            effect = "deny"  # opencode.jsonc denies every MCP tool globally
-            for rule in rules:  # last matching rule wins
+            effect = "unmatched"
+            for rule in (*global_rules, *rules):  # last matching rule wins
                 if fnmatch.fnmatchcase(full, rule["action"]):
                     effect = rule["effect"]
             if effect == "allow":
@@ -112,46 +124,94 @@ def test_zotero_server_and_agents_get_read_tools_only(scratch_project):
     for agent, tools in allowed.items():
         writes = sorted(t for t in tools if any(w in t for w in WRITE_WORDS))
         assert not writes, f"{agent} may call Zotero write tools: {writes}"
-    assert allowed["assistant"], "the assistant's Zotero rules match no tools"
+    assert allowed["peer"], "the peer's Zotero rules match no tools"
+    assert not allowed["critic"], "the critic should have no Zotero tools"
 
 
 def test_only_the_unified_paper_search_is_granted(scratch_project):
     names, _ = _tools(scratch_project, "papers")
     allowed = _allowed(scratch_project, "papers", names)
-    assert allowed["assistant"] == {"search_papers"}
-    assert allowed["sparring"] == {"search_papers"}
-    assert not allowed["reader"]
+    assert set(allowed) == {"peer", "critic"}
+    assert allowed["peer"] == {"search_papers"}
+    assert allowed["critic"] == {"search_papers"}
 
 
 def test_every_rai_allow_rule_matches_a_real_tool(scratch_project):
     tools = code_defined_tools(scratch_project)
+    for path in (scratch_project.root / ".opencode" / "agents").glob("*.md"):
+        named = {
+            rule["action"][4:]
+            for rule in _permissions(path)
+            if rule["effect"] == "allow" and rule["action"].startswith("rai_")
+        }
+        assert named <= tools, (
+            f"{path.stem} allows unknown rai tools: {sorted(named - tools)}"
+        )
+
     allowed = _allowed(scratch_project, "rai", tools)
-    assert allowed["assistant"] >= {"search_passages", "read_location", "verify_quote"}
-    assert allowed["assistant"] >= {
-        "read_candidate",
-        "save_candidate",
-        "save_candidates",
-        "decide_candidate",
-    }
-    assert allowed["assistant"] >= {"record_session"}
-    assert allowed["sparring"] >= {"record_session"}
-    assert "record_session" not in allowed["reader"]
-    assert allowed["sparring"] >= {"raise_objections", "resolve_objection"}
-    assert allowed["sparring"] >= {
-        "read_candidate",
-        "save_candidate",
-        "save_candidates",
-        "decide_candidate",
+    assert set(allowed) == {"peer", "critic"}
+    assert allowed["peer"] >= {
+        "search_passages",
+        "read_location",
         "verify_quote",
-    }
-    assert "update_claim" not in allowed["sparring"]
-    assert "raise_objections" not in allowed["assistant"]
-    assert allowed["reader"] >= {
-        "verify_quote",
+        "deep_read",
+        "read_card",
+        "read_notes",
+        "read_note",
+        "search_notes",
+        "refresh_card",
+        "refresh_chapter",
         "read_candidate",
         "read_candidate_section",
+        "save_candidate",
+        "save_candidates",
+        "decide_candidate",
+        "record_decision",
+        "revoke_decision",
+        "resolve_objection",
+        "set_reading_status",
+        "trace_citations",
+        "wrap_session",
+        "tend_memory",
+        "update_claim",
+        "save_note",
+        "save_notes",
+        "revise_note",
+        "set_note_status",
     }
-    assert not allowed["reader"] & {"record_decision", "resolve_objection"}
+    assert allowed["critic"] >= {
+        "search_passages",
+        "read_location",
+        "verify_quote",
+        "deep_read",
+        "read_card",
+        "read_notes",
+        "read_note",
+        "search_notes",
+        "refresh_chapter",
+        "read_candidate",
+        "read_candidate_section",
+        "save_candidate",
+        "save_candidates",
+        "decide_candidate",
+        "record_decision",
+        "revoke_decision",
+        "resolve_objection",
+        "raise_objections",
+        "set_reading_status",
+        "trace_citations",
+        "wrap_session",
+    }
+    assert "update_claim" not in allowed["critic"]
+    assert "raise_objections" not in allowed["peer"]
+    assert not allowed["critic"] & {
+        "save_note",
+        "save_notes",
+        "revise_note",
+        "set_note_status",
+        "refresh_card",
+        "tend_memory",
+    }
     assert set().union(*allowed.values()) == tools, "a tool no agent can use"
 
 

@@ -129,7 +129,7 @@ def last_request_for(project, agent: str) -> dict:
     return FakeOllama.requests[-1]
 
 
-@pytest.mark.parametrize("agent", ["assistant", "sparring"])
+@pytest.mark.parametrize("agent", ["peer", "critic"])
 def test_the_model_gets_the_briefing_and_exactly_the_agents_tools(fake_project, agent):
     request = last_request_for(fake_project, agent)
     assert MARKER in json.dumps(request["messages"]), (
@@ -155,7 +155,7 @@ def test_the_model_gets_the_briefing_and_exactly_the_agents_tools(fake_project, 
     assert papers == {"papers_search_papers"}
 
 
-@pytest.mark.parametrize("agent, effort", [("assistant", None), ("sparring", None)])
+@pytest.mark.parametrize("agent, effort", [("peer", None), ("critic", None)])
 def test_the_quick_variant_is_applied_only_where_intended(fake_project, agent, effort):
     request = last_request_for(fake_project, agent)
     assert request.get("reasoning_effort") == effort

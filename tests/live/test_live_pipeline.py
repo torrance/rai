@@ -12,6 +12,8 @@ from rai.search import read_location, search
 from rai.store import Store
 from rai.verify import verify_quote
 
+from .conftest import need_model_key
+
 pytestmark = [pytest.mark.live, pytest.mark.slow]
 
 SOURCE = """# Ratings and Discipline on Delivery Platforms
@@ -51,6 +53,7 @@ QUOTE = "replaces the supervisor without removing supervision"
 
 @pytest.fixture(scope="module")
 def indexed(scratch_project):
+    need_model_key(scratch_project, "embedding")
     p = scratch_project
     p.project_md.write_text(
         "# Scratch\n\n## Thesis\nRatings are management by other means.\n\n"
@@ -78,6 +81,7 @@ def test_search_read_verify_with_real_embeddings(indexed):
 
 
 def test_card_is_built_and_checked(indexed):
+    need_model_key(indexed, "reading", "summarising")
     store = Store(indexed)
     path = cards.build_card(indexed, store, store.source("test2024ratings"), say=print)
     meta, body = cards.read_frontmatter(path)
@@ -93,16 +97,25 @@ def test_card_is_built_and_checked(indexed):
 
 
 def test_corpus_map(indexed):
+    need_model_key(indexed, "reading", "summarising")
     store = Store(indexed)
     if not cards.card_path(indexed, "test2024ratings").exists():
         cards.build_card(indexed, store, store.source("test2024ratings"), say=print)
     store.close()
     text = corpus_map.build_map(indexed, say=print)
-    for heading in ("## Overview", "## Themes", "## Coverage", "## Gaps"):
+    for heading in (
+        "## What is in the library",
+        "## Themes",
+        "## Coverage assessment",
+        "## Debates",
+        "## Lineage",
+        "## Gaps",
+    ):
         assert heading in text
 
 
 def test_manuscript_claims_and_brief(indexed):
+    need_model_key(indexed, "summarising")
     draft = indexed.drafts_dir / "01-intro.md"
     draft.write_text(
         "# Introduction\n\nCustomer ratings let platforms manage couriers without "

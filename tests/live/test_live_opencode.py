@@ -127,7 +127,8 @@ def test_agents_load_and_the_drafts_guard_holds_in_opencodes_own_rules(
     ours = ("peer", "critic")
     for name in ours:
         assert name in agents, f"{name} didn't load: {sorted(agents)}"
-    assert "reader" not in agents
+    stale = {"assistant", "sparring", "reader"} & set(agents)
+    assert not stale, f"stale agent files are still loading: {sorted(stale)}"
     assert "build" not in agents and "plan" not in agents, "built-in agents are on"
 
     from rai.config import parse_ref
@@ -291,6 +292,9 @@ def test_project_files_match_rai_settings(live_project):
         pytest.skip("pass --live-project to check a real project")
     drift = sync_project(live_project, check=True).drift
     assert not drift, f"out of date: {', '.join(drift)}; run `rai sync`"
+    agents = live_project.root / ".opencode" / "agents"
+    stale = {"assistant", "sparring", "reader"} & {p.stem for p in agents.glob("*.md")}
+    assert not stale, f"retired agent files remain: {sorted(stale)}"
 
 
 @pytest.mark.agents

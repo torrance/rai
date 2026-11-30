@@ -17,6 +17,7 @@ from rai.config import (
     load_env,
     load_project,
     ollama_host,
+    opencode_go_key,
     parse_ref,
 )
 from rai.render import sync_project
@@ -41,9 +42,10 @@ def scratch_project(tmp_path_factory, live_project) -> Project:
     result = CliRunner().invoke(app, args)
     assert result.exit_code == 0, result.output
     if live_project is not None:
-        (root / "rai.toml").write_text(
-            (live_project.root / "rai.toml").read_text(encoding="utf-8")
-        )
+        for name in ("rai.toml", "config.local.toml"):
+            source = live_project.root / name
+            if source.exists():
+                (root / name).write_text(source.read_text(encoding="utf-8"))
     project = load_project(root)
     sync_project(project)
     return project
@@ -80,6 +82,21 @@ def need_env(name: str) -> str:
     if not value:
         pytest.skip(f"{name} isn't set in the harness .env")
     return value
+
+
+def need_model_key(project: Project, *stages: str) -> None:
+    """Skip if any stage needs an OpenCode Go credential that isn't set."""
+    remote = [
+        stage
+        for stage in stages
+        if parse_ref(getattr(project.models, stage)).provider == "opencode-go"
+    ]
+    if remote and not opencode_go_key():
+        pytest.skip(
+            f"OpenCode Go is needed for {', '.join(remote)}; set "
+            "OPENCODE_API_KEY or OPENCODE_GO_API_KEY, or run "
+            "`rai --project <dir> selftest` so its .env is loaded"
+        )
 
 
 def advise(message: str) -> None:

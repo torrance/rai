@@ -11,7 +11,7 @@ from rai.config import CHAT_STAGES, parse_ref
 from rai.embed import embed_query, embed_texts
 from rai.llm import chat_json
 
-from .conftest import advise
+from .conftest import advise, need_model_key
 
 pytestmark = pytest.mark.live
 
@@ -107,6 +107,7 @@ def test_server_default_context_matches_project_and_fits_on_gpu(ollama, project)
 
 
 def test_structured_output_follows_the_schema(project):
+    need_model_key(project, "summarising")
     schema = {
         "type": "object",
         "properties": {
