@@ -518,15 +518,22 @@ def test_note_tools_round_trip_through_the_server(project, fake_ollama):
         sources=["writer2024"],
         kind=NodeKind.TENSION.value,
     )
-    assert "K1" in str(saved)
+    saved_env = payload(saved)
+    assert saved_env["provenance"]["origin"] == "agent_memory"
+    assert saved_env["data"]["id"] == "K1"
     assert "K1" in str(call(server, "read_notes", what="notes"))
-    assert "K1" in str(call(server, "search_notes", query="markets"))
-    revised = call(server, "revise_note", note_id="K1", abstract="A revised gist.")
-    assert "K1" in str(revised)
+    search_env = payload(call(server, "search_notes", query="markets"))
+    assert search_env["provenance"]["origin"] == "agent_memory"
+    assert search_env["data"][0]["id"] == "K1"
+    revised = payload(
+        call(server, "revise_note", note_id="K1", abstract="A revised gist.")
+    )
+    assert revised["data"]["id"] == "K1"
     assert "A revised gist." in str(call(server, "read_note", note_id="K1"))
-    assert "archived" in str(
+    archived = payload(
         call(server, "set_note_status", note_id="K1", status="archived")
     )
+    assert archived["data"]["lifecycle"] == "archived"
     assert "is archived" in str(call(server, "read_note", note_id="K1"))
     assert "Title:" in str(
         call(server, "read_note", note_id="K1", include_deleted=True)
@@ -546,8 +553,10 @@ def test_save_notes_batch_reports_each_entry(project, fake_ollama):
             {"title": "Missing abstract"},
         ],
     )
-    assert payload(result)["saved"] == 2
-    assert payload(result)["errors"] == 1
+    envelope = payload(result)
+    assert envelope["provenance"]["origin"] == "agent_memory"
+    assert envelope["data"]["saved"] == 2
+    assert envelope["data"]["errors"] == 1
     assert [n.id for n in KnowledgeStore(project).list_nodes()] == ["K2", "K1"]
 
 
@@ -584,7 +593,7 @@ def test_save_notes_rejects_null_and_non_string_required_fields(project, fake_ol
             {"title": "Real", "abstract": "A real gist."},
         ],
     )
-    data = payload(result)
+    data = payload(result)["data"]
     assert data["saved"] == 1 and data["errors"] == 2
     assert [n.title for n in KnowledgeStore(project).list_nodes()] == ["Real"]
 

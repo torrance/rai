@@ -1,22 +1,24 @@
 ---
-description: "Review the working notes for duplication and fragmentation, and consolidate them with approval"
-agent: assistant
+description: "Inspect and review sleep-time memory tending proposals, or run fresh consolidation analysis with explicit writer approval"
+agent: peer
 ---
-Review the active working notes.
+Review the active working memory (`K*` nodes) and any staged sleep-time tending plan.
 
-1. Read the active notes (read_notes("notes")) and search for clusters with
-   search_notes. Look for:
-   - notes that say substantially the same thing;
-   - one idea fragmented across several notes;
-   - notes whose abstract no longer matches the body;
-   - notes whose sources or evidence have moved.
-2. Propose a plan: keep, delete, create, link. For each consolidation, name the
-   notes to delete and the replacement note you would create, with its title,
-   abstract and the ids it would link.
-3. Show me the plan first. Do not delete or create anything until I approve.
-4. After I approve, set the old notes to deleted with set_note_status, then create
-   the replacement with save_note. In the new note's body, say "Consolidates N3,
-   N7" and link the old ids. Deleted notes remain searchable with
-   include_deleted=True.
+1. First call `tend_memory(action="inspect")` (or `read_notes("pending_tend")`) to see
+   whether `.rai/pending_tend.json` already holds staged proposals from `/wrap` or
+   `rai refresh`.
+   - If no pending plan exists (or if I asked for a fresh sweep), call
+     `tend_memory(action="analyze")` to inspect overlapping active nodes and stage a
+     fresh `TendPlan`.
+   - You may also call `read_notes("notes")` / `search_notes` if additional context
+     helps clarify a proposed cluster.
+2. Present each pending operation clearly in chat with its `op_id`, `action`
+   (`create_node | revise_node | consolidate_nodes | propose_decision`), `rationale`,
+   target/source IDs, and proposed title/abstract/text.
+3. Wait for my explicit approval before mutating memory.
+4. Once I approve, skip, or modify specific `op_id` items, execute
+   `tend_memory(action="approve", op_ids=[...], edits=...)`,
+   `tend_memory(action="skip", op_ids=[...])`, or `tend_memory(action="dismiss")`.
+   Confirm cleanly what was applied or skipped (`K*` / `D*` IDs returned).
 
 $ARGUMENTS

@@ -17,6 +17,7 @@ from .brief import build_brief
 from .cards import build_card
 from .cards import read_card as _read_card
 from .config import Project, load_project
+from .deep_read import deep_read as _deep_read
 from .manuscript import DRAFT_SUFFIXES, build_manuscript
 from .memory import (
     CommitmentsStore,
@@ -25,45 +26,66 @@ from .memory import (
     search_knowledge,
     sync_knowledge_index,
 )
+from .provenance import (
+    ToolResult,
+    agent_memory_provenance,
+    candidate_provenance,
+    pipeline_summary_provenance,
+    primary_excerpt_provenance,
+    writer_record_provenance,
+)
 from .search import read_location as _read_location
 from .search import search
 from .store import Store
-from .tending import TendEngine
+from .tending import (
+    TendEngine,
+    apply_tend_plan,
+    dismiss_tend_plan,
+    format_tend_plan,
+    pending_tend_plan,
+)
 from .verify import verify_quote as _verify_quote
 
 INSTRUCTIONS = """\
-rai gives you this project's library, its internal notes and a ledger of what
-the writer has decided. How the tools fit together:
-- Maps point, sources prove. Cards (read_card) and the notes from read_notes
-  tell you where to look. Anything you state as fact about a source must come
-  from read_location, and every quotation must pass verify_quote first.
-- Search passages with search_passages: it is this project's semantic + keyword
-  search over the ingested library, and the only passage search here. Zotero's
-  tools find items by metadata or read one known item; there is no Zotero
-  semantic search in this setup. kind="card" finds what sources are
-  about; the default searches their text. Pass sources=["key", ...] to stay in
-  named works and per_source_limit=2 to stop one long book filling a
-  library-wide search. Then read_location around the best hits before
-  summarising. read_location(cite_key, "toc") gives a source's full heading
-  outline, and read_notes("sources") lists the library inventory.
-- Cite as [@cite_key, location], copied exactly from tool output.
-- The writer talks to you in chat and never edits files. When they decide,
-  dismiss or say they've read something, record it with the matching tool
-  (resolve_objection, record_decision, set_reading_status, decide_candidate) and
-  confirm in one line what you recorded.
-- /wrap asks you to summarise the conversation: record it with record_session
-  (what was discussed, new understandings, where you left off), which also
-  stages sleep-time tending proposals when warranted.
+rai gives you this project's library, two-plane working memory, and typed
+ToolResult envelopes carrying origin, epistemic_status, and voice metadata:
+- Maps point, sources prove. Cards (read_card) and briefs carry pipeline_summary
+  (orientation_only); read_location, verify_quote, and verified passages from
+  deep_read carry primary_source_excerpt.
+- search_passages is the project's semantic + keyword passage search over the
+  ingested library. Zotero tools find metadata or known items without semantic
+  passage search.
+- For broad questions over long library works or long external candidates (C*,
+  DOI, URL), call deep_read: it runs bounded reading on [models].reading with
+  automatic quotation verification and returns strict ToolResult envelopes.
+- Agents are peer (default, research + working memory) and critic (adversarial
+  draft interrogation, raises objections without editing working memory).
+- Cite verbatim passages as [@cite_key, location], copied from verified output.
+- The writer never edits .rai/ directly. Record writer dispositions immediately
+  (resolve_objection, record_decision, revoke_decision, set_reading_status,
+  decide_candidate) and confirm in one line. Reading status belongs to the writer
+  only; neither peer nor critic has a reading status.
+- /wrap summarises the conversation with wrap_session (which stages sleep-time
+  tending proposals when warranted). /tend inspects and reviews staged
+  proposals via tend_memory only with explicit writer approval.
 - Knowledge nodes (save_note, save_notes, revise_note, set_note_status) store
-  durable synthesis. Search first with search_notes and revise rather than
-  duplicate. Nodes are prior thinking, not evidence: facts still come from
-  read_location and quotations from verify_quote.
-- refresh_card / refresh_chapter rebuild a stale note; they take minutes.
-- read_candidate, read_candidate_section, save_candidate and save_candidates are
-  for texts that are not in the library yet.
+  agent_memory synthesis. Search with search_notes first and revise over
+  duplicating.
 """
 
 log = logging.getLogger("rai.server")
+
+
+def _wrap_result(
+    provenance: Any,
+    data: Any,
+    warnings: list[str] | None = None,
+) -> dict[str, Any]:
+    return ToolResult(
+        provenance=provenance,
+        data=data,
+        warnings=list(warnings or []),
+    ).model_dump(mode="json")
 
 
 def make_server(project: Project) -> FastMCP:
@@ -95,7 +117,7 @@ def make_server(project: Project) -> FastMCP:
         limit: int = 8,
         sources: list[str] | None = None,
         per_source_limit: int = 0,
-    ) -> list[dict]:
+    ) -> dict[str, Any]:
         """Semantic + keyword search over the project's ingested library.
 
         This is the passage search for the writer's sources: everything rai has
@@ -107,19 +129,22 @@ def make_server(project: Project) -> FastMCP:
         cards, which is the quick way to find which sources are about a topic.
         limit caps results (at most 20). sources restricts the search to those
         cite keys or numeric source ids (omit for the whole library); an unknown
-        key returns [{"error": ...}]. per_source_limit caps hits per source
+        key returns an error inside data. per_source_limit caps hits per source
         (0 = no cap); use 2 for a library-wide sweep so one long book does not
         fill the results.
 
-        Returns a ranked list of dicts with citation, cite_key, source_id,
-        title, authors, year, location, first_block, heading_path and snippet.
-        Snippets are cut to about 150 words, so call read_location around a hit
-        before summarising or quoting. An empty list means nothing in the
-        indexed library matches (or the project has not been ingested yet).
+        Snippets are cut to about 150 words; call read_location or deep_read
+        around hits before summarising or quoting. Wrapped in a ToolResult
+        envelope with provenance metadata.
         """
+        prov = (
+            pipeline_summary_provenance(stage="card")
+            if kind == "card"
+            else primary_excerpt_provenance(verified=False)
+        )
         s = store()
         try:
-            return search(
+            hits = search(
                 s,
                 query,
                 kind=kind,
@@ -127,42 +152,88 @@ def make_server(project: Project) -> FastMCP:
                 sources=sources,
                 per_source_limit=per_source_limit,
             )
+            return _wrap_result(prov, hits)
         except (ValueError, RuntimeError) as exc:
-            return [{"error": str(exc)}]
+            return _wrap_result(prov, [{"error": str(exc)}], warnings=[str(exc)])
         finally:
             s.close()
 
     @mcp.tool()
     def read_location(
         source: str, location: str, radius: int = 2, max_tokens: int = 8000
-    ) -> dict:
+    ) -> dict[str, Any]:
         """Read the exact text around a location in a source.
 
         source: cite key (or numeric source_id). location: as given in search
         results, e.g. "p. 79", "pp. 79-81", "ch. 4 para 12", "paras 3-7",
         "seq:120", or a heading's words. Use location="toc" for the source's
         full heading outline with locations. radius widens by pages (PDF) or
-        paragraphs.
+        paragraphs. Wrapped in a ToolResult envelope.
         """
         s = store()
         try:
-            return _read_location(s, source, location, radius, max_tokens)
+            src = s.source(source)
+            source_key = str(src["key"] or "") if src else None
+            res = _read_location(s, source, location, radius, max_tokens)
+            err = res.get("error") if isinstance(res, dict) else None
+            return _wrap_result(
+                primary_excerpt_provenance(
+                    source_key=source_key, verified=err is None
+                ),
+                res,
+                warnings=[str(err)] if err else None,
+            )
         finally:
             s.close()
 
     @mcp.tool()
-    def verify_quote(source: str, quote: str, location: str = "") -> dict:
+    def verify_quote(source: str, quote: str, location: str = "") -> dict[str, Any]:
         """Check a quotation against the source text.
 
-        Returns status exact | near (with the real wording to use instead) |
-        elsewhere (with the right location) | not_found (the wording is not
-        verbatim: check read_location before concluding the passage is absent).
+        Returns a ToolResult envelope whose data contains status: exact | near
+        (with actual_wording to use instead) | elsewhere (with right location) |
+        not_found (check read_location before concluding absence).
         """
         s = store()
         try:
-            return _verify_quote(s, source, quote, location or None)
+            src = s.source(source)
+            source_key = str(src["key"] or "") if src else None
+            res = _verify_quote(s, source, quote, location or None)
+            verified = res.get("status") in {"exact", "near", "elsewhere"}
+            return _wrap_result(
+                primary_excerpt_provenance(
+                    source_key=source_key, verified=verified
+                ),
+                res,
+            )
         finally:
             s.close()
+
+    @mcp.tool()
+    def deep_read(
+        target: str,
+        location_or_section: str = "",
+        query: str = "",
+        question: str = "",
+    ) -> dict[str, Any]:
+        """Bounded deep reading over a library source OR an external candidate.
+
+        Uses [models].reading to read the relevant section or retrieved hits,
+        synthesise targeted findings for ``question``, and verify quotations
+        automatically.
+
+        target: library cite_key / numeric source_id, candidate ID (C1, C2...),
+        DOI, or URL. location_or_section: optional chapter, page range, or
+        candidate heading. query: optional keyword focus. question: specific
+        analytical question to answer from the text. Returns a ToolResult.
+        """
+        return _deep_read(
+            project,
+            target=target,
+            location_or_section=location_or_section,
+            query=query,
+            question=question,
+        ).model_dump(mode="json")
 
     @mcp.tool()
     def read_card(cite_key: str, part: str = "both") -> str:
@@ -200,14 +271,15 @@ def make_server(project: Project) -> FastMCP:
     @mcp.tool()
     def update_claim(
         claim_id: str, status: str, evidence: list[dict[str, Any]]
-    ) -> dict:
-        """Record a claim check in the commitments ledger.
+    ) -> dict[str, Any]:
+        """Record a claim check in the commitments ledger (returns ToolResult).
 
         status: supported | partly supported | contradicted | unsupported |
         unchecked. evidence: list of {"citation": "[@key, p. 4]", "note": "..."}
         drawn from passages you have read.
         """
-        return commitments().update_claim(claim_id, status, evidence)
+        res = commitments().update_claim(claim_id, status, evidence)
+        return _wrap_result(writer_record_provenance(), res)
 
     @mcp.tool()
     def read_notes(
@@ -228,8 +300,8 @@ def make_server(project: Project) -> FastMCP:
         first; limit= how many, default 5) | pairings (library sources already
         cited together in notes, claims or reports) | notes (knowledge nodes;
         status= active, superseded, archived or all; source= filters by cite key) |
-        note (with note_id=, e.g. K7; include_deleted=True for an archived/superseded
-        node) | pending_tend (staged memory-tending proposals).
+        note (with note_id=, e.g. K7; include_deleted=True for an archived or
+        superseded node) | pending_tend (staged memory-tending proposals).
         """
         return notes_view.read_notes(
             project,
@@ -253,24 +325,23 @@ def make_server(project: Project) -> FastMCP:
     @mcp.tool()
     def search_notes(
         query: str, limit: int = 8, include_deleted: bool = False
-    ) -> list[dict]:
-        """Semantic + keyword search over knowledge nodes.
+    ) -> dict[str, Any]:
+        """Semantic + keyword search over knowledge nodes (returns ToolResult).
 
         Use this before writing a node, to find one to revise instead of
-        duplicating it. Returns id, kind, title, abstract, lifecycle, sources,
-        revised, score and provenance; call read_note for the body. Active nodes
-        only unless include_deleted=True. Nodes are prior thinking, not source
-        evidence.
+        duplicating it. Nodes are prior agent synthesis, not source evidence.
         """
+        prov = agent_memory_provenance()
         try:
-            return search_knowledge(
+            hits = search_knowledge(
                 project,
                 query,
                 limit=min(limit, 20),
                 include_inactive=include_deleted,
             )
+            return _wrap_result(prov, hits)
         except (ValueError, RuntimeError) as exc:
-            return [{"error": str(exc)}]
+            return _wrap_result(prov, [{"error": str(exc)}], warnings=[str(exc)])
 
     @mcp.tool()
     def save_note(
@@ -281,7 +352,7 @@ def make_server(project: Project) -> FastMCP:
         evidence: list[dict] | None = None,
         links: dict | None = None,
         kind: str = "concept_note",
-    ) -> dict:
+    ) -> dict[str, Any]:
         """Record one knowledge node. Only when the writer asks you to.
 
         title: a short handle. abstract: a one- or two-sentence gist, maintained
@@ -290,7 +361,7 @@ def make_server(project: Project) -> FastMCP:
         {"cite_key", "location", "quote"?}; quotations are checked against the
         library before they are stored. links: {"nodes": [...], "decisions":
         [...], "anchors": [...], "questions": [...]}. kind: concept_note |
-        tension | source_bridge | thread. Returns the new id (K1...) and warnings.
+        tension | source_bridge | thread. Returns a ToolResult with the new id.
         """
         result = knowledge().create_node(
             title=title,
@@ -306,7 +377,11 @@ def make_server(project: Project) -> FastMCP:
             if warning:
                 result.setdefault("warnings", []).append(warning)
             build_brief(project)
-        return result
+        return _wrap_result(
+            agent_memory_provenance(),
+            result,
+            warnings=list(result.get("warnings") or []),
+        )
 
     def _note_text(value: Any) -> str:
         return value.strip() if isinstance(value, str) else ""
@@ -333,14 +408,18 @@ def make_server(project: Project) -> FastMCP:
         return message
 
     @mcp.tool()
-    def save_notes(notes: list[dict]) -> dict:
-        """Record several knowledge nodes in one call.
+    def save_notes(notes: list[dict]) -> dict[str, Any]:
+        """Record several knowledge nodes in one call (returns ToolResult).
 
-        Each entry has the same fields as save_note. Returns one result per entry
-        plus saved and errors counts.
+        Each entry has the same fields as save_note. Returns per-entry results
+        plus saved and errors counts inside data.
         """
         if not notes:
-            return {"ok": False, "error": "No notes supplied."}
+            return _wrap_result(
+                agent_memory_provenance(),
+                {"ok": False, "error": "No notes supplied."},
+                warnings=["No notes supplied."],
+            )
         results = []
         saved = errors = 0
         ks = knowledge()
@@ -379,13 +458,17 @@ def make_server(project: Project) -> FastMCP:
         warning = reindex_notes() if saved else ""
         if saved:
             build_brief(project)
-        return {
-            "ok": True,
-            "saved": saved,
-            "errors": errors,
-            "results": results,
-            "warning": warning,
-        }
+        return _wrap_result(
+            agent_memory_provenance(),
+            {
+                "ok": True,
+                "saved": saved,
+                "errors": errors,
+                "results": results,
+                "warning": warning,
+            },
+            warnings=[warning] if warning else None,
+        )
 
     @mcp.tool()
     def revise_note(
@@ -397,11 +480,12 @@ def make_server(project: Project) -> FastMCP:
         evidence: list[dict] | None = None,
         links: dict | None = None,
         kind: str | None = None,
-    ) -> dict:
+    ) -> dict[str, Any]:
         """Append a revised version of an active knowledge node, keeping history.
 
         Supply only the fields that change; the rest are kept. Archived or
-        superseded nodes cannot be revised: create a new node and link the old one.
+        superseded nodes cannot be revised: create a new node and link the old
+        one. Returns a ToolResult.
         """
         result = knowledge().revise_node(
             note_id,
@@ -418,73 +502,99 @@ def make_server(project: Project) -> FastMCP:
             if warning:
                 result.setdefault("warnings", []).append(warning)
             build_brief(project)
-        return result
+        return _wrap_result(
+            agent_memory_provenance(),
+            result,
+            warnings=list(result.get("warnings") or []),
+        )
 
     @mcp.tool()
-    def set_note_status(note_id: str, status: str, note: str = "") -> dict:
+    def set_note_status(note_id: str, status: str, note: str = "") -> dict[str, Any]:
         """Move a knowledge node to the archive. Accepts 'deleted' or 'archived'.
 
         Archived nodes stay in the ledger, are readable with include_deleted=True,
-        and cannot be reactivated or revised.
+        and cannot be reactivated or revised. Returns a ToolResult.
         """
         normalized = str(status).strip().lower()
         if normalized not in {"deleted", "archived"}:
-            return {
-                "ok": False,
-                "error": (
-                    "Only status='deleted' or 'archived' is accepted. "
-                    "Inactive nodes cannot be reactivated; create a new node instead."
-                ),
-            }
+            err = (
+                "Only status='deleted' or 'archived' is accepted. "
+                "Inactive nodes cannot be reactivated; create a new node instead."
+            )
+            return _wrap_result(
+                agent_memory_provenance(),
+                {"ok": False, "error": err},
+                warnings=[err],
+            )
         result = knowledge().archive_node(note_id, note)
         if result.get("ok"):
             warning = reindex_notes()
             if warning:
                 result.setdefault("warnings", []).append(warning)
             build_brief(project)
-        return result
+        return _wrap_result(
+            agent_memory_provenance(),
+            result,
+            warnings=list(result.get("warnings") or []),
+        )
 
     @mcp.tool()
-    def raise_objections(file: str, objections: list[dict[str, str]]) -> list[dict]:
+    def raise_objections(
+        file: str, objections: list[dict[str, str]]
+    ) -> dict[str, Any]:
         """Register objections to a draft file and get an id (O1, O2...) for each.
 
         objections: a list of {"paras": "14-16", "summary": "one sentence"}.
-        Present them to the writer with these ids.
+        Present them to the writer with these ids. Returns a ToolResult.
         """
-        return commitments().raise_objections(file, objections)
+        rows = commitments().raise_objections(file, objections)
+        return _wrap_result(
+            agent_memory_provenance(
+                warning=(
+                    "Critic synthesis; requires writer disposition via "
+                    "resolve_objection."
+                )
+            ),
+            rows,
+        )
 
     @mcp.tool()
-    def resolve_objection(objection_id: str, status: str, note: str = "") -> dict:
-        """Record what the writer decided about an objection.
+    def resolve_objection(
+        objection_id: str, status: str, note: str = ""
+    ) -> dict[str, Any]:
+        """Record what the writer decided about an objection (returns ToolResult).
 
         status: dismissed (never raise it again), will_address (still open, they
         plan to fix it), answered (they've dealt with it in the draft), or open
         (reopen it).
         """
-        return commitments().resolve_objection(objection_id, status, note)
+        res = commitments().resolve_objection(objection_id, status, note)
+        return _wrap_result(writer_record_provenance(), res)
 
     @mcp.tool()
-    def record_decision(text: str, refs: str = "") -> dict:
+    def record_decision(text: str, refs: str = "") -> dict[str, Any]:
         """Record something the writer explicitly decided, in their own terms."""
         result = commitments().record_decision(text, refs)
         if result.get("ok"):
             build_brief(project)
-        return result
+        return _wrap_result(writer_record_provenance(), result)
 
     @mcp.tool()
-    def revoke_decision(decision_id: str) -> dict:
+    def revoke_decision(decision_id: str) -> dict[str, Any]:
         """Withdraw a recorded decision (D1, D2...) at the writer's request."""
         result = commitments().revoke_decision(decision_id)
         if result.get("ok"):
             build_brief(project)
-        return result
+        return _wrap_result(writer_record_provenance(), result)
 
     @mcp.tool()
-    def set_reading_status(cite_key: str, status: str, note: str = "") -> dict:
-        """Record how much of a source the writer has read.
+    def set_reading_status(
+        cite_key: str, status: str, note: str = ""
+    ) -> dict[str, Any]:
+        """Record how much of a source the writer has read (returns ToolResult).
 
-        Reading status belongs to the writer only. Never record your own reading
-        here; the assistant has no reading status.
+        Reading status belongs to the writer only. Never record your own
+        reading here; neither peer nor critic has a reading status.
 
         status: not read | skimmed | read | studied.
         """
@@ -492,17 +602,23 @@ def make_server(project: Project) -> FastMCP:
         try:
             source = s.source(cite_key)
             if source is None:
-                return {"error": f"No source {cite_key!r} in the library."}
+                err = f"No source {cite_key!r} in the library."
+                return _wrap_result(
+                    writer_record_provenance(),
+                    {"error": err},
+                    warnings=[err],
+                )
             source_key = str(source["key"] or "")
             resolved_cite_key = str(source["cite_key"] or cite_key)
         finally:
             s.close()
-        return commitments().set_reading_status(
+        res = commitments().set_reading_status(
             resolved_cite_key, status, note, source_key=source_key
         )
+        return _wrap_result(writer_record_provenance(source_key=source_key), res)
 
     @mcp.tool()
-    def record_session(
+    def wrap_session(
         discussed: str,
         understandings: list[str],
         left_off: str,
@@ -510,14 +626,14 @@ def make_server(project: Project) -> FastMCP:
         reports: list[str] | None = None,
         replaces: str = "",
         notes: list[str] | None = None,
-    ) -> dict:
+    ) -> dict[str, Any]:
         """Record a summary of this conversation (what /wrap asks for).
 
         Stores an episodic KnowledgeNode, runs sleep-time tending analysis when
         warranted to stage candidate memory consolidations, and rebuilds the
-        session briefing.
+        session briefing. Returns a ToolResult envelope.
         """
-        return TendEngine(project).wrap_session(
+        res = TendEngine(project).wrap_session(
             discussed=discussed,
             understandings=understandings,
             left_off=left_off,
@@ -526,9 +642,117 @@ def make_server(project: Project) -> FastMCP:
             replaces=replaces,
             note_ids=notes,
         )
+        return _wrap_result(
+            agent_memory_provenance(),
+            res,
+            warnings=list(res.get("warnings") or []),
+        )
 
     @mcp.tool()
-    def decide_candidate(candidate_id: str, decision: str, note: str = "") -> dict:
+    def tend_memory(
+        action: str = "inspect",
+        op_ids: list[str] | None = None,
+        edits: dict[str, Any] | None = None,
+        episode_id: str = "",
+    ) -> dict[str, Any]:
+        """Inspect, analyze, approve, skip, or dismiss sleep-time tending plans.
+
+        action:
+        - "inspect": show currently staged operations in .rai/pending_tend.json.
+        - "analyze": run tending analysis (around episode_id or overlapping active
+          K* nodes) and stage a fresh TendPlan.
+        - "approve": apply approved op_ids (or all pending ops if omitted), with
+          optional per-op edits dict. Require explicit writer confirmation first.
+        - "skip": mark op_ids (or all pending ops if omitted) as skipped.
+        - "dismiss": clear all pending tending proposals without applying them.
+        Returns a ToolResult envelope.
+        """
+        act = action.strip().lower()
+        prov = agent_memory_provenance()
+        if act == "inspect":
+            plan = pending_tend_plan(project)
+            payload = (
+                {
+                    **plan.model_dump(mode="json"),
+                    "summary": format_tend_plan(plan),
+                }
+                if plan is not None
+                else {"operations": [], "summary": format_tend_plan(None)}
+            )
+            return _wrap_result(prov, payload)
+
+        if act == "analyze":
+            plan = TendEngine(project).plan_manual(episode_id=episode_id)
+            if plan is None:
+                return _wrap_result(
+                    prov,
+                    {
+                        "ok": True,
+                        "operations": [],
+                        "summary": "No tending proposals generated.",
+                    },
+                )
+            return _wrap_result(
+                prov,
+                {
+                    **plan.model_dump(mode="json"),
+                    "summary": format_tend_plan(plan),
+                },
+            )
+
+        if act == "dismiss":
+            return _wrap_result(prov, dismiss_tend_plan(project))
+
+        if act in {"approve", "skip"}:
+            plan = pending_tend_plan(project)
+            if plan is None:
+                return _wrap_result(
+                    prov,
+                    {"ok": True, "applied": 0, "skipped": 0, "errors": []},
+                )
+            decisions: dict[str, dict[str, Any]] | None = None
+            target_ids = list(op_ids or [])
+            if not target_ids and act == "skip":
+                target_ids = [
+                    op.op_id for op in plan.operations if op.status == "pending"
+                ]
+            if target_ids:
+                decisions = {}
+                for oid in target_ids:
+                    if act == "skip":
+                        decisions[oid] = {"action": "skip"}
+                    else:
+                        op_edits: dict[str, Any] = {}
+                        if isinstance(edits, dict):
+                            if oid in edits and isinstance(edits[oid], dict):
+                                op_edits = dict(edits[oid])
+                            elif len(target_ids) == 1:
+                                op_edits = dict(edits)
+                        decisions[oid] = {
+                            "action": "edit" if op_edits else "approve",
+                            "edits": op_edits,
+                        }
+            res = apply_tend_plan(
+                project,
+                decisions=decisions,
+                approve_all=(act == "approve" and not target_ids),
+            )
+            return _wrap_result(
+                prov,
+                res,
+                warnings=list(res.get("errors") or []),
+            )
+
+        err = (
+            f"Unknown tend_memory action {action!r}. "
+            "Use inspect, analyze, approve, skip, or dismiss."
+        )
+        return _wrap_result(prov, {"ok": False, "error": err}, warnings=[err])
+
+    @mcp.tool()
+    def decide_candidate(
+        candidate_id: str, decision: str, note: str = ""
+    ) -> dict[str, Any]:
         """Record the writer's decision on a proposed work (C1, C2...).
 
         decision: shortlisted | dismissed | proposed (to undo).
@@ -536,22 +760,29 @@ def make_server(project: Project) -> FastMCP:
         result = commitments().decide_candidate(candidate_id, decision, note)
         if result.get("ok"):
             cand.render_reading_list(project)
-        return result
+        return _wrap_result(writer_record_provenance(), result)
 
     @mcp.tool()
-    def read_candidate(doi_or_url: str, max_tokens: int = 0) -> dict:
+    def read_candidate(doi_or_url: str, max_tokens: int = 0) -> dict[str, Any]:
         """Metadata plus the full open text of a candidate source, if it fits.
 
         Longer texts return a profile (abstract, table of contents with
-        section sizes, opening and closing sections). Flags candidates already
-        in the library.
+        section sizes, opening and closing sections). For targeted synthesis of
+        a long candidate, prefer deep_read. Wrapped in a ToolResult envelope.
         """
-        return cand.read_candidate(project, doi_or_url, max_tokens or None)
+        res = cand.read_candidate(project, doi_or_url, max_tokens or None)
+        return _wrap_result(candidate_provenance(), res)
 
     @mcp.tool()
-    def read_candidate_section(candidate_id: str, heading: str) -> dict:
+    def read_candidate_section(candidate_id: str, heading: str) -> dict[str, Any]:
         """Read one section of a long candidate by (part of) its heading."""
-        return cand.read_candidate_section(project, candidate_id, heading)
+        res = cand.read_candidate_section(project, candidate_id, heading)
+        err = res.get("error") if isinstance(res, dict) else None
+        return _wrap_result(
+            candidate_provenance(),
+            res,
+            warnings=[str(err)] if err else None,
+        )
 
     @mcp.tool()
     def save_candidate(
@@ -565,11 +796,12 @@ def make_server(project: Project) -> FastMCP:
         read_depth: str,
         access: str,
         verdict: str,
-    ) -> dict:
-        """Propose an assessed candidate; it gets an id (C1, C2...) on the reading list.
+    ) -> dict[str, Any]:
+        """Propose an assessed candidate; it gets an id (C1, C2...) on the list.
 
         verdict: "read in full", "read sections: ...", or "skip", each with a
         one-line reason. Base it on what you actually read; say so in read_depth.
+        Returns a ToolResult envelope.
         """
         entry = {
             "title": title,
@@ -583,17 +815,19 @@ def make_server(project: Project) -> FastMCP:
             "access": access,
             "verdict": verdict,
         }
-        return cand.save_candidate(project, entry)
+        res = cand.save_candidate(project, entry)
+        return _wrap_result(candidate_provenance(), res)
 
     @mcp.tool()
-    def save_candidates(candidates: list[dict]) -> dict:
-        """Propose several assessed candidates in one call.
+    def save_candidates(candidates: list[dict]) -> dict[str, Any]:
+        """Propose several assessed candidates in one call (returns ToolResult).
 
         Each entry needs the same ten fields as save_candidate. Returns one
         result per entry in input order, plus saved, duplicate and error counts.
         Record one work per entry; never bundle several works into one id.
         """
-        return cand.save_candidates(project, candidates)
+        res = cand.save_candidates(project, candidates)
+        return _wrap_result(candidate_provenance(), res)
 
     return mcp
 

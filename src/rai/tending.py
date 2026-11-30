@@ -399,6 +399,47 @@ class TendEngine:
             )
         return plan
 
+    def plan_manual(self, episode_id: str = "") -> TendPlan | None:
+        ks = KnowledgeStore(self.project)
+        non_episodes = [
+            n
+            for n in ks.list_nodes(lifecycle=NodeLifecycle.ACTIVE.value)
+            if n.kind != NodeKind.EPISODE
+        ]
+        target_ep = episode_id.strip()
+        if not target_ep:
+            episodes = ks.episodes()
+            if episodes:
+                target_ep = str(episodes[0]["id"])
+        if target_ep:
+            plan = self.plan_after_wrap(target_ep)
+            if plan is not None:
+                return plan
+        if len(non_episodes) < 2 and not target_ep:
+            return None
+        commitments = CommitmentsStore(self.project)
+        payload = {
+            "trigger": "manual",
+            "active_nodes": [
+                {
+                    "id": n.id,
+                    "kind": n.kind.value,
+                    "title": n.title,
+                    "abstract": n.abstract,
+                    "sources": n.sources,
+                    "links": n.links,
+                }
+                for n in non_episodes[:20]
+            ],
+            "active_decisions": commitments.list_decisions(),
+        }
+        return _build_plan(
+            self.project,
+            trigger="manual",
+            user_payload=json.dumps(payload, indent=2, ensure_ascii=False),
+            episode_id=target_ep or None,
+        )
+
     def wrap_session(
         self,
         *,

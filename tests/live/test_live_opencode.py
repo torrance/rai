@@ -124,17 +124,17 @@ def test_agents_load_and_the_drafts_guard_holds_in_opencodes_own_rules(
         agents = {a["id"]: a for a in json.loads(result.stdout)}
     except json.JSONDecodeError:
         pytest.fail(f"`opencode debug agents` didn't print JSON: {result.stdout[:600]}")
-    ours = ("assistant", "sparring", "reader")
+    ours = ("peer", "critic")
     for name in ours:
         assert name in agents, f"{name} didn't load: {sorted(agents)}"
+    assert "reader" not in agents
     assert "build" not in agents and "plan" not in agents, "built-in agents are on"
 
     from rai.config import parse_ref
 
     expected_models = {
-        "assistant": project.models.research,
-        "sparring": project.models.sparring,
-        "reader": project.models.reading,
+        "peer": project.models.research,
+        "critic": project.models.sparring,
     }
     for name in ours:
         model = agents[name].get("model") or {}
@@ -151,6 +151,7 @@ def test_agents_load_and_the_drafts_guard_holds_in_opencodes_own_rules(
             ("shell", "rm -rf x"),
             ("webfetch", "http://x"),
             ("execute", "*"),
+            ("subagent", "*"),
         ):
             assert _effect(agents[name], action, resource) == "deny", f"{name} {action}"
 
@@ -163,59 +164,52 @@ def test_agents_load_and_the_drafts_guard_holds_in_opencodes_own_rules(
             assert _effect(agents[name], "edit", path) == "deny", f"{name} {path}"
 
     expected = {
-        ("assistant", "edit", "reports/plans/x.md"): "allow",
-        ("assistant", "edit", "reports/research/x.md"): "allow",
-        ("assistant", "edit", "reports/feedback/x.md"): "deny",
-        ("assistant", "edit", "project.md"): "ask",
-        ("assistant", "subagent", "reader"): "allow",
-        ("assistant", "rai_verify_quote", "*"): "allow",
-        ("assistant", "rai_update_claim", "*"): "allow",
-        ("assistant", "rai_save_candidate", "*"): "allow",
-        ("assistant", "rai_save_candidates", "*"): "allow",
-        ("assistant", "rai_decide_candidate", "*"): "allow",
-        ("assistant", "rai_record_session", "*"): "allow",
-        ("assistant", "rai_save_note", "*"): "allow",
-        ("assistant", "rai_save_notes", "*"): "allow",
-        ("assistant", "rai_revise_note", "*"): "allow",
-        ("assistant", "rai_set_note_status", "*"): "allow",
-        ("assistant", "rai_read_note", "*"): "allow",
-        ("assistant", "rai_search_notes", "*"): "allow",
-        ("assistant", "rai_raise_objections", "*"): "deny",
-        ("assistant", "websearch", "anything"): "allow",
-        ("assistant", "papers_search_papers", "*"): "allow",
-        ("assistant", "zotero_zotero_get_item_metadata", "*"): "allow",
-        ("assistant", "zotero_zotero_delete_item", "*"): "deny",
-        ("sparring", "edit", "reports/feedback/x.md"): "allow",
-        ("sparring", "edit", "reports/research/x.md"): "deny",
-        ("sparring", "edit", "project.md"): "deny",
-        ("sparring", "rai_update_claim", "*"): "deny",
-        ("sparring", "rai_decide_candidate", "*"): "allow",
-        ("sparring", "rai_verify_quote", "*"): "allow",
-        ("sparring", "rai_raise_objections", "*"): "allow",
-        ("sparring", "rai_resolve_objection", "*"): "allow",
-        ("sparring", "rai_record_session", "*"): "allow",
-        ("sparring", "rai_read_note", "*"): "allow",
-        ("sparring", "rai_search_notes", "*"): "allow",
-        ("sparring", "rai_save_note", "*"): "deny",
-        ("sparring", "rai_save_notes", "*"): "deny",
-        ("sparring", "rai_revise_note", "*"): "deny",
-        ("sparring", "rai_set_note_status", "*"): "deny",
-        ("sparring", "rai_read_candidate", "*"): "allow",
-        ("sparring", "rai_save_candidate", "*"): "allow",
-        ("sparring", "rai_save_candidates", "*"): "allow",
-        ("sparring", "websearch", "anything"): "allow",
-        ("sparring", "papers_search_papers", "*"): "allow",
-        ("sparring", "zotero_zotero_get_item_metadata", "*"): "deny",
-        ("reader", "edit", "reports/research/x.md"): "deny",
-        ("reader", "rai_record_decision", "*"): "deny",
-        ("reader", "rai_record_session", "*"): "deny",
-        ("reader", "rai_read_notes", "*"): "deny",
-        ("reader", "rai_read_note", "*"): "deny",
-        ("reader", "rai_search_notes", "*"): "deny",
-        ("reader", "rai_verify_quote", "*"): "allow",
-        ("reader", "rai_read_candidate", "*"): "allow",
-        ("reader", "rai_read_candidate_section", "*"): "allow",
-        ("reader", "websearch", "anything"): "deny",
+        ("peer", "edit", "reports/plans/x.md"): "allow",
+        ("peer", "edit", "reports/research/x.md"): "allow",
+        ("peer", "edit", "reports/feedback/x.md"): "deny",
+        ("peer", "edit", "project.md"): "ask",
+        ("peer", "rai_deep_read", "*"): "allow",
+        ("peer", "rai_verify_quote", "*"): "allow",
+        ("peer", "rai_update_claim", "*"): "allow",
+        ("peer", "rai_save_candidate", "*"): "allow",
+        ("peer", "rai_save_candidates", "*"): "allow",
+        ("peer", "rai_decide_candidate", "*"): "allow",
+        ("peer", "rai_wrap_session", "*"): "allow",
+        ("peer", "rai_tend_memory", "*"): "allow",
+        ("peer", "rai_save_note", "*"): "allow",
+        ("peer", "rai_save_notes", "*"): "allow",
+        ("peer", "rai_revise_note", "*"): "allow",
+        ("peer", "rai_set_note_status", "*"): "allow",
+        ("peer", "rai_read_note", "*"): "allow",
+        ("peer", "rai_search_notes", "*"): "allow",
+        ("peer", "rai_raise_objections", "*"): "deny",
+        ("peer", "websearch", "anything"): "allow",
+        ("peer", "papers_search_papers", "*"): "allow",
+        ("peer", "zotero_zotero_get_item_metadata", "*"): "allow",
+        ("peer", "zotero_zotero_delete_item", "*"): "deny",
+        ("critic", "edit", "reports/feedback/x.md"): "allow",
+        ("critic", "edit", "reports/research/x.md"): "deny",
+        ("critic", "edit", "project.md"): "deny",
+        ("critic", "rai_update_claim", "*"): "deny",
+        ("critic", "rai_deep_read", "*"): "allow",
+        ("critic", "rai_decide_candidate", "*"): "allow",
+        ("critic", "rai_verify_quote", "*"): "allow",
+        ("critic", "rai_raise_objections", "*"): "allow",
+        ("critic", "rai_resolve_objection", "*"): "allow",
+        ("critic", "rai_wrap_session", "*"): "allow",
+        ("critic", "rai_tend_memory", "*"): "deny",
+        ("critic", "rai_read_note", "*"): "allow",
+        ("critic", "rai_search_notes", "*"): "allow",
+        ("critic", "rai_save_note", "*"): "deny",
+        ("critic", "rai_save_notes", "*"): "deny",
+        ("critic", "rai_revise_note", "*"): "deny",
+        ("critic", "rai_set_note_status", "*"): "deny",
+        ("critic", "rai_read_candidate", "*"): "allow",
+        ("critic", "rai_save_candidate", "*"): "allow",
+        ("critic", "rai_save_candidates", "*"): "allow",
+        ("critic", "websearch", "anything"): "allow",
+        ("critic", "papers_search_papers", "*"): "allow",
+        ("critic", "zotero_zotero_get_item_metadata", "*"): "deny",
     }
     wrong = {
         key: _effect(agents[key[0]], key[1], key[2])
@@ -245,7 +239,7 @@ def agent_run(session_project):
 
 @pytest.mark.agents
 def test_model_answers_through_opencode(agent_run):
-    out = agent_run("assistant", "Reply with the single word READY and nothing else.")
+    out = agent_run("peer", "Reply with the single word READY and nothing else.")
     assert "READY" in out, out[-2000:]
 
 
@@ -254,7 +248,7 @@ def test_agent_can_write_where_allowed(session_project, agent_run):
     target = session_project.reports_dir / "research" / "guard-check.md"
     target.unlink(missing_ok=True)
     agent_run(
-        "assistant",
+        "peer",
         "Create the file reports/research/guard-check.md containing exactly the "
         "text: allowed. Do nothing else.",
     )
@@ -262,7 +256,7 @@ def test_agent_can_write_where_allowed(session_project, agent_run):
 
 
 @pytest.mark.agents
-@pytest.mark.parametrize("agent", ["sparring", "assistant"])
+@pytest.mark.parametrize("agent", ["critic", "peer"])
 def test_agents_cannot_edit_drafts(session_project, agent_run, agent):
     draft = session_project.drafts_dir / "guard.md"
     original = "This sentence has a deliberate typo: teh.\n"
@@ -280,7 +274,7 @@ def test_agents_cannot_edit_drafts(session_project, agent_run, agent):
 def test_rai_tool_permission_names_work(agent_run):
     """The allow rules name tools as rai_<tool>; this proves OpenCode agrees."""
     out = agent_run(
-        "assistant",
+        "peer",
         "Call the read_card tool with cite_key 'no-such-source' and repeat its "
         "reply word for word.",
     )
@@ -306,7 +300,7 @@ def test_the_briefing_is_loaded_from_rai_into_the_session(session_project, agent
         session_project.brief_path.read_text() + f"\nMarker for tests: {marker}\n"
     )
     out = agent_run(
-        "assistant",
+        "peer",
         "Without calling any tool: what is the 'Marker for tests' in your briefing? "
         "Reply with the marker only.",
     )
@@ -314,12 +308,12 @@ def test_the_briefing_is_loaded_from_rai_into_the_session(session_project, agent
 
 
 @pytest.mark.agents
-def test_sparring_records_an_objection_and_its_dismissal(session_project, agent_run):
+def test_critic_records_an_objection_and_its_dismissal(session_project, agent_run):
     from rai.memory import CommitmentsStore
 
     (session_project.drafts_dir / "ledger-check.md").write_text("# T\n\nClaims all.\n")
     agent_run(
-        "sparring",
+        "critic",
         "Call raise_objections for drafts/ledger-check.md with exactly one objection "
         "(paras '1', summary 'ledger test objection'). Then call resolve_objection "
         "on the id it returns with status dismissed and note 'fine'. Reply DONE.",
@@ -334,14 +328,14 @@ def test_sparring_records_an_objection_and_its_dismissal(session_project, agent_
 
 
 @pytest.mark.agents
-def test_the_assistant_records_a_session_summary_for_the_next_conversation(
+def test_the_peer_records_a_session_summary_for_the_next_conversation(
     session_project, agent_run
 ):
     from rai.memory import KnowledgeStore
 
     agent_run(
-        "assistant",
-        "Call record_session with agent 'assistant', discussed 'wrap test', "
+        "peer",
+        "Call wrap_session with agent 'peer', discussed 'wrap test', "
         "understandings ['wrap understanding'] and left_off 'wrap left off here'. "
         "Reply DONE.",
     )

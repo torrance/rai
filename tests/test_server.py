@@ -1,6 +1,9 @@
+import json
+
 import anyio
 
 from rai.server import make_server
+from rai.tending import TendOperation, TendPlan, save_pending_tend_plan
 
 
 def test_server_exposes_the_tools(project):
@@ -11,6 +14,7 @@ def test_server_exposes_the_tools(project):
         "search_passages",
         "read_location",
         "verify_quote",
+        "deep_read",
         "read_card",
         "read_notes",
         "read_note",
@@ -28,7 +32,8 @@ def test_server_exposes_the_tools(project):
         "revoke_decision",
         "set_reading_status",
         "decide_candidate",
-        "record_session",
+        "wrap_session",
+        "tend_memory",
         "read_candidate",
         "read_candidate_section",
         "save_candidate",
@@ -52,42 +57,67 @@ def call(server, name, **arguments):
     return anyio.run(lambda: server.call_tool(name, arguments))
 
 
+def payload(result):
+    return json.loads(result.content[0].text)
+
+
 def test_decision_tools_round_trip_through_the_server(project):
-    """Calls the tools as an agent would, which checks their signatures too."""
+    """Calls tools as an agent would and checks ToolResult provenance envelopes."""
     from rai.memory import CommitmentsStore
 
     cs = CommitmentsStore(project)
     server = make_server(project)
     (project.drafts_dir / "a.md").write_text("# A\n\nText.\n")
-    call(
-        server,
-        "raise_objections",
-        file="a.md",
-        objections=[{"paras": "1", "summary": "Too sweeping"}],
+    raised = payload(
+        call(
+            server,
+            "raise_objections",
+            file="a.md",
+            objections=[{"paras": "1", "summary": "Too sweeping"}],
+        )
     )
+    assert raised["provenance"]["origin"] == "agent_memory"
     assert cs.list_objections()[0]["file"] == "drafts/a.md"
-    call(
-        server, "resolve_objection", objection_id="o1", status="dismissed", note="fine"
+    resolved = payload(
+        call(
+            server,
+            "resolve_objection",
+            objection_id="o1",
+            status="dismissed",
+            note="fine",
+        )
     )
+    assert resolved["provenance"]["origin"] == "writer_record"
+    assert resolved["provenance"]["voice"] == "writer"
     assert cs.list_objections()[0]["status"] == "dismissed"
-    call(server, "record_decision", text="Keep the Weber comparison", refs="ch. 3")
+    dec = payload(
+        call(server, "record_decision", text="Keep the Weber comparison", refs="ch. 3")
+    )
+    assert dec["provenance"]["origin"] == "writer_record"
     call(server, "revoke_decision", decision_id="D1")
     assert cs.list_decisions() == []
-    call(
-        server,
-        "save_candidate",
-        title="A paper",
-        url_or_doi="10.1/abc",
-        serves="Q1",
-        claim="c",
-        evidence="e",
-        standing="s",
-        fit="f",
-        read_depth="full",
-        access="open",
-        verdict="read in full",
+    saved = payload(
+        call(
+            server,
+            "save_candidate",
+            title="A paper",
+            url_or_doi="10.1/abc",
+            serves="Q1",
+            claim="c",
+            evidence="e",
+            standing="s",
+            fit="f",
+            read_depth="full",
+            access="open",
+            verdict="read in full",
+        )
     )
-    call(server, "decide_candidate", candidate_id="C1", decision="shortlisted")
+    assert saved["provenance"]["origin"] == "external_candidate"
+    assert saved["provenance"]["epistemic_status"] == "unverified"
+    decided = payload(
+        call(server, "decide_candidate", candidate_id="C1", decision="shortlisted")
+    )
+    assert decided["provenance"]["origin"] == "writer_record"
     text = project.reading_list.read_text()
     assert "## Shortlisted (1)" in text and "### C1: A paper" in text
     notes = call(server, "read_notes", what="decisions")
@@ -105,8 +135,10 @@ def test_refresh_chapter_rejects_paths_outside_drafts(project):
 
 def test_search_passages_reports_unknown_sources(project):
     server = make_server(project)
-    result = call(server, "search_passages", query="x", sources=["missing"])
-    assert "No source matches" in str(result)
+    env = payload(call(server, "search_passages", query="x", sources=["missing"]))
+    assert env["provenance"]["origin"] == "primary_source_excerpt"
+    assert env["provenance"]["epistemic_status"] == "unverified"
+    assert "No source matches" in str(env["data"])
 
 
 def test_record_decision_refreshes_the_briefing(project):
@@ -129,13 +161,14 @@ def test_search_passages_reports_index_errors(project, monkeypatch):
 
     monkeypatch.setattr(server_module, "search", broken)
     server = make_server(project)
-    result = call(server, "search_passages", query="x")
-    assert "another embedding setup" in str(result)
+    env = payload(call(server, "search_passages", query="x"))
+    assert "another embedding setup" in str(env["data"])
 
 
 def test_set_reading_status_checks_the_source_exists(project):
     server = make_server(project)
-    call(server, "set_reading_status", cite_key="nobody", status="read")
+    env = payload(call(server, "set_reading_status", cite_key="nobody", status="read"))
+    assert env["provenance"]["origin"] == "writer_record"
     from rai.memory import CommitmentsStore
 
     assert CommitmentsStore(project).reading_statuses() == {}
@@ -203,26 +236,81 @@ def test_save_candidates_tool_accepts_a_batch(project):
         "access": "open",
         "verdict": "read in full",
     }
-    result = call(server, "save_candidates", candidates=[entry])
-    assert "C1" in str(result) and "Batch paper" in project.reading_list.read_text()
+    env = payload(call(server, "save_candidates", candidates=[entry]))
+    assert env["provenance"]["origin"] == "external_candidate"
+    assert env["data"]["results"][0]["id"] == "C1"
+    assert "Batch paper" in project.reading_list.read_text()
 
 
-def test_record_session_round_trips_and_refreshes_the_briefing(project):
+def test_wrap_session_round_trips_and_refreshes_the_briefing(project):
     from rai.memory import KnowledgeStore
 
     server = make_server(project)
-    call(
-        server,
-        "record_session",
-        discussed="Looked at the Rosenblat seeds.",
-        understandings=["The seeds overlap heavily."],
-        left_off="About to search around the second seed.",
-        agent="assistant",
-        reports=["reports/research/seeds.md"],
+    env = payload(
+        call(
+            server,
+            "wrap_session",
+            discussed="Looked at the Rosenblat seeds.",
+            understandings=["The seeds overlap heavily."],
+            left_off="About to search around the second seed.",
+            agent="peer",
+            reports=["reports/research/seeds.md"],
+        )
     )
+    assert env["provenance"]["origin"] == "agent_memory"
     item = KnowledgeStore(project).episodes()[0]
-    assert item["agent"] == "assistant" and item["reports"] == [
+    assert item["agent"] == "peer" and item["reports"] == [
         "reports/research/seeds.md"
     ]
-    brief = project.brief_path.read_text()  # rebuilt by the tool, ready for next time
+    brief = project.brief_path.read_text()
     assert "About to search around the second seed." in brief
+
+
+def test_tend_memory_tool_inspects_approves_and_dismisses(project, fake_ollama):
+    from rai.memory import KnowledgeStore
+
+    server = make_server(project)
+    save_pending_tend_plan(
+        project,
+        TendPlan(
+            plan_id="TP1",
+            trigger="wrap",
+            operations=[
+                TendOperation(
+                    op_id="T1",
+                    action="create_node",
+                    rationale="Synthesise key debate.",
+                    title="Constraint vs abolition",
+                    abstract="Core institutional distinction.",
+                ),
+                TendOperation(
+                    op_id="T2",
+                    action="create_node",
+                    rationale="Redundant note.",
+                    title="Skipped note",
+                    abstract="Not needed.",
+                ),
+            ],
+        ),
+    )
+    inspected = payload(call(server, "tend_memory", action="inspect"))
+    assert inspected["provenance"]["origin"] == "agent_memory"
+    assert len(inspected["data"]["operations"]) == 2
+
+    approved = payload(
+        call(
+            server,
+            "tend_memory",
+            action="approve",
+            op_ids=["T1"],
+            edits={"T1": {"abstract": "Refined distinction."}},
+        )
+    )
+    assert approved["data"]["applied"] == 1
+    assert approved["data"]["remaining"] == 1
+    nodes = KnowledgeStore(project).list_nodes()
+    assert len(nodes) == 1 and nodes[0].abstract == "Refined distinction."
+
+    dismissed = payload(call(server, "tend_memory", action="dismiss"))
+    assert dismissed["data"]["dismissed"] == 1
+    assert not project.pending_tend_path.exists()

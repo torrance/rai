@@ -68,7 +68,6 @@ def opencode_providers(settings: Project) -> dict[str, object]:
     """
     oc = settings.opencode
     models = (
-        settings.models.reading,
         settings.models.research,
         settings.models.sparring,
     )
@@ -104,7 +103,6 @@ def template_values(
 ) -> dict[str, str]:
     command = rai_command(settings)
     m = settings.models
-    reading = parse_ref(m.reading, field="[models] reading")
     research = parse_ref(m.research, field="[models] research")
     sparring = parse_ref(m.sparring, field="[models] sparring")
     return {
@@ -116,7 +114,6 @@ def template_values(
         "{{OC_MODEL_RESEARCH}}": _json_inner(str(research)),
         "{{OC_MODEL_RESEARCH_BASE}}": _json_inner(research.base),
         "{{OC_MODEL_SPARRING}}": _json_inner(str(sparring)),
-        "{{OC_MODEL_READER}}": _json_inner(str(reading)),
         "{{OC_PROVIDERS_JSON}}": json.dumps(opencode_providers(settings), indent=2),
         "{{PAPERS_COMMAND_JSON}}": json.dumps(papers_command(settings)),
         "{{RAI_COMMAND_JSON}}": json.dumps([*command, "--project", ".", "serve"]),

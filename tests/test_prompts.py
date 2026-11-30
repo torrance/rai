@@ -16,6 +16,7 @@ EXPECTED_PROMPTS = {
     "chapter_note",
     "corpus_theme",
     "corpus_map",
+    "deep_read",
     "manuscript_map",
     "tend_plan",
 }

@@ -861,10 +861,14 @@ class CommitmentsStore:
         return list(state.values())
 
     def find_candidate(self, ref: str) -> dict[str, Any] | None:
-        wanted = norm_ref(ref)
+        raw = ref.strip()
+        wanted = norm_ref(raw)
         if not wanted:
             return None
+        id_wanted = raw.upper() if re.fullmatch(r"C\d+", raw, re.IGNORECASE) else ""
         for item in self.candidates():
+            if id_wanted and item["id"] == id_wanted:
+                return item
             if norm_ref(item["ref"]) == wanted:
                 return item
         return None

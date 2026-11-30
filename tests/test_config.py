@@ -250,12 +250,12 @@ def test_defaults_render_the_stage_models(project):
     ]  # fmt: skip
     agents = project.root / ".opencode" / "agents"
     assert f'model: "{project.models.research}"' in (
-        agents / "assistant.md"
+        agents / "peer.md"
     ).read_text()
     assert f'model: "{project.models.sparring}"' in (
-        agents / "sparring.md"
+        agents / "critic.md"
     ).read_text()
-    assert f'model: "{project.models.reading}"' in (agents / "reader.md").read_text()
+    assert not (agents / "reader.md").exists()
     hook = (project.root / ".githooks" / "post-commit").read_text()
     assert f"RAI='uv run --project {cfg.HARNESS_ROOT} rai'" in hook
 
@@ -263,20 +263,19 @@ def test_defaults_render_the_stage_models(project):
 def test_opencode_go_stages_need_no_generated_provider_block(project):
     add_to_rai_toml(
         project,
-        '[models]\nreading = "ollama/local-reader"\n'
+        '[models]\nreading = "opencode-go/reader"\n'
         'summarising = "opencode-go/summary"\n'
-        'research = "opencode-go/research"\n'
+        'research = "ollama/local-research"\n'
         'sparring = "opencode-go/sparring"\n',
     )
     assert cli(project, "sync").exit_code == 0
     config = jsonc.load(project.root / "opencode.jsonc")
-    assert config["model"] == "opencode-go/research"
-    assert set(config["providers"]["ollama"]["models"]) == {"local-reader"}
+    assert config["model"] == "ollama/local-research"
+    assert set(config["providers"]["ollama"]["models"]) == {"local-research"}
     assert "opencode-go" not in config["providers"]
     agents = project.root / ".opencode" / "agents"
-    assert 'model: "opencode-go/research"' in (agents / "assistant.md").read_text()
-    assert 'model: "opencode-go/sparring"' in (agents / "sparring.md").read_text()
-    assert 'model: "ollama/local-reader"' in (agents / "reader.md").read_text()
+    assert 'model: "ollama/local-research"' in (agents / "peer.md").read_text()
+    assert 'model: "opencode-go/sparring"' in (agents / "critic.md").read_text()
 
 
 def test_bare_stage_refs_render_with_their_provider(project):
@@ -290,8 +289,8 @@ def test_bare_stage_refs_render_with_their_provider(project):
     assert config["model"] == "ollama/qwen3:8b"
     assert "qwen3:8b" in config["providers"]["ollama"]["models"]
     agents = project.root / ".opencode" / "agents"
-    assert 'model: "ollama/qwen3:8b"' in (agents / "assistant.md").read_text()
-    assert 'model: "ollama/qwen3:8b"' in (agents / "reader.md").read_text()
+    assert 'model: "ollama/qwen3:8b"' in (agents / "peer.md").read_text()
+    assert 'model: "ollama/qwen3:8b"' in (agents / "critic.md").read_text()
 
 
 def test_an_all_go_project_needs_no_provider_blocks(project):
@@ -341,7 +340,6 @@ def test_changing_settings_then_syncing_updates_every_generated_value(project):
         {"id": "fast", "body": {}}
     ]
     assert set(provider["models"]) == {
-        "reader-model",
         "research-model",
         "sparring-model",
     }
@@ -350,15 +348,14 @@ def test_changing_settings_then_syncing_updates_every_generated_value(project):
     ]  # fmt: skip
     agents = project.root / ".opencode" / "agents"
     assert 'model: "ollama/research-model"' in (
-        agents / "assistant.md"
+        agents / "peer.md"
     ).read_text()
     assert 'model: "ollama/sparring-model"' in (
-        agents / "sparring.md"
+        agents / "critic.md"
     ).read_text()
-    assert 'model: "ollama/reader-model"' in (agents / "reader.md").read_text()
     assert "RAI='rai'" in (project.root / ".githooks" / "post-commit").read_text()
     # only the model line of an agent changes; its instructions stay as they were
-    assert "You are the Research Assistant" in (agents / "assistant.md").read_text()
+    assert "You are the Peer" in (agents / "peer.md").read_text()
 
 
 def test_hand_edited_generated_files_are_not_overwritten(project):
@@ -425,9 +422,9 @@ def test_doctor_lists_what_the_server_has_when_a_name_is_missing(project, monkey
 
 def test_doctor_flags_project_files_that_lag_the_settings(project, monkeypatch):
     monkeypatch.setattr("httpx.get", lambda *a, **k: FakeTags())
-    add_to_rai_toml(project, '[models]\nreading = "ollama/qwen3.6:27b"\n')
+    add_to_rai_toml(project, '[models]\nresearch = "ollama/qwen3.6:27b"\n')
     out = cli(project, "doctor").output
-    assert "ok   reading model ollama/qwen3.6:27b" in out
+    assert "ok   research model ollama/qwen3.6:27b" in out
     assert "FIX  opencode.jsonc, agent models and git hook match the settings" in out
     assert "run `rai sync`" in out
 

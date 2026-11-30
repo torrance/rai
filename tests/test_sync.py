@@ -7,7 +7,7 @@ import pytest
 from rai.config import TEMPLATE_DIR, load_project
 from rai.render import _load_records, _save_records, _sha, sync_project
 
-ASSISTANT = ".opencode/agents/assistant.md"
+ASSISTANT = ".opencode/agents/peer.md"
 
 
 @pytest.fixture
@@ -40,7 +40,7 @@ def test_your_edit_is_kept_when_nothing_new_arrives(project):
     result = sync_project(project)
     assert ASSISTANT in result.kept and not result.conflicts
     assert "My own rule." in assistant(project).read_text()
-    assert not assistant(project).with_name("assistant.md.rai-new").exists()
+    assert not assistant(project).with_name("peer.md.rai-new").exists()
     assert sync_project(project, check=True).drift == []
 
 
@@ -51,7 +51,7 @@ def test_your_edit_and_a_newer_template_conflict(project, newer_template):
     assert ASSISTANT in result.conflicts
     mine = assistant(project).read_text()
     assert "My own rule." in mine and "Upstream rule." not in mine
-    beside = assistant(project).with_name("assistant.md.rai-new").read_text()
+    beside = assistant(project).with_name("peer.md.rai-new").read_text()
     assert "Upstream rule." in beside
     assert ASSISTANT in sync_project(project, check=True).drift  # until you merge
 
@@ -64,7 +64,7 @@ def test_a_model_change_updates_only_the_model_line_of_an_edited_agent(project):
     text = assistant(project).read_text()
     assert 'model: "ollama/mine"' in text and "My own rule." in text
     assert ASSISTANT in result.written and ASSISTANT not in result.conflicts
-    assert not assistant(project).with_name("assistant.md.rai-new").exists()
+    assert not assistant(project).with_name("peer.md.rai-new").exists()
 
 
 def test_a_deleted_agent_stays_deleted_until_forced(project):
@@ -81,10 +81,10 @@ def test_a_project_from_an_earlier_version_gets_new_files_beside_its_own(project
     result = sync_project(project)
     assert ASSISTANT in result.conflicts
     assert assistant(project).read_text() == "an old-style agent\n"
-    assert assistant(project).with_name("assistant.md.rai-new").exists()
+    assert assistant(project).with_name("peer.md.rai-new").exists()
     sync_project(project, force=True)  # the way to accept everything
-    assert "You are the Research Assistant" in assistant(project).read_text()
-    assert not assistant(project).with_name("assistant.md.rai-new").exists()
+    assert "You are the Peer" in assistant(project).read_text()
+    assert not assistant(project).with_name("peer.md.rai-new").exists()
     assert sync_project(project, check=True).drift == []
 
 

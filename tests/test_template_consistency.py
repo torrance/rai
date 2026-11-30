@@ -62,6 +62,11 @@ def test_every_agent_denies_drafts_last_and_never_allows_them():
 
 def test_commands_point_at_existing_agents():
     agents = {p.stem for p in AGENTS.glob("*.md")}
+    assert {p.stem for p in COMMANDS.glob("*.md")} == {
+        "check-claims",
+        "tend",
+        "wrap",
+    }
     for path in COMMANDS.glob("*.md"):
         agent = frontmatter(path).get("agent")
         assert agent is None or agent in agents
@@ -69,9 +74,10 @@ def test_commands_point_at_existing_agents():
 
 def test_provenance_and_reading_rules_are_in_the_templates():
     agents = (TEMPLATE_DIR / "AGENTS.md").read_text()
-    assert "Reading status only ever records the writer's reading" in agents
-    assistant = (AGENTS / "assistant.md").read_text()
-    assert "you have no reading status" in assistant
+    assert "Reading status belongs to the writer only" in agents
+    assert "Provenance and epistemic boundaries" in agents
+    peer = (AGENTS / "peer.md").read_text()
+    assert "never call `set_reading_status` for your own reading" in peer
 
 
 def test_working_note_permissions_split_by_agent():
@@ -86,25 +92,27 @@ def test_working_note_permissions_split_by_agent():
         "rai_save_notes",
         "rai_revise_note",
         "rai_set_note_status",
+        "rai_tend_memory",
     )
     reads = ("rai_read_notes", "rai_read_note", "rai_search_notes")
     for action in writes + reads:
-        assert allows("assistant", action), f"assistant cannot {action}"
+        assert allows("peer", action), f"peer cannot {action}"
     for action in reads:
-        assert allows("sparring", action), f"sparring cannot {action}"
+        assert allows("critic", action), f"critic cannot {action}"
     for action in writes:
-        assert not allows("sparring", action), f"sparring can {action}"
-    for action in writes + reads:
-        assert not allows("reader", action), f"reader can {action}"
+        assert not allows("critic", action), f"critic can {action}"
 
 
-def test_subagent_permission_targets_the_reader():
-    reader = frontmatter(AGENTS / "reader.md")
-    assert reader["mode"] == "subagent"
+def test_no_subagent_is_enabled(project):
+    assert not (AGENTS / "reader.md").exists()
+    config = jsonc.load(project.root / "opencode.jsonc")
+    assert {"action": "subagent", "resource": "*", "effect": "deny"} in config[
+        "permissions"
+    ]
     for path in AGENTS.glob("*.md"):
+        assert frontmatter(path)["mode"] == "primary"
         for rule in frontmatter(path)["permissions"]:
-            if rule["action"] == "subagent":
-                assert rule["resource"] == "reader"
+            assert rule["action"] != "subagent"
 
 
 def test_no_agent_allows_every_zotero_tool():
@@ -140,13 +148,12 @@ def test_model_cache_lives_in_the_harness(monkeypatch):
 
 
 WRITES = {
-    "assistant": {
+    "peer": {
         ("reports/plans/**", "allow"),
         ("reports/research/**", "allow"),
         ("project.md", "ask"),
     },
-    "sparring": {("reports/feedback/**", "allow")},
-    "reader": set(),
+    "critic": {("reports/feedback/**", "allow")},
 }
 
 
@@ -162,8 +169,6 @@ def test_each_agent_can_write_only_where_intended():
 
 
 def test_the_template_has_no_references_to_the_old_layout():
-    import re
-
     banned = (
         r"notes/",
         r"\bjournal\b",
@@ -185,7 +190,14 @@ def test_global_permissions_deny_code_mode_and_the_shell(project):
     denied = {
         r["action"] for r in rules if r["effect"] == "deny" and r["resource"] == "*"
     }
-    assert {"edit", "shell", "execute", "webfetch", "external_directory"} <= denied
+    assert {
+        "edit",
+        "shell",
+        "execute",
+        "webfetch",
+        "subagent",
+        "external_directory",
+    } <= denied
 
 
 def test_every_server_tool_is_given_to_at_least_one_agent(project):
@@ -202,43 +214,43 @@ def test_every_server_tool_is_given_to_at_least_one_agent(project):
     )
 
 
-def test_there_are_three_agents_and_no_planner_researcher_or_scout():
-    assert {p.stem for p in AGENTS.glob("*.md")} == {"assistant", "sparring", "reader"}
-    assert frontmatter(AGENTS / "reader.md")["mode"] == "subagent"
+def test_there_are_two_primary_agents_peer_and_critic():
+    assert {p.stem for p in AGENTS.glob("*.md")} == {"peer", "critic"}
     config = (TEMPLATE_DIR / "opencode.jsonc").read_text()
-    assert '"default_agent": "assistant"' in config
+    assert '"default_agent": "peer"' in config
 
 
-def test_outside_search_goes_to_the_assistant_and_sparring_only():
-    for name in ("assistant", "sparring"):
+def test_outside_search_and_deep_read_go_to_peer_and_critic():
+    for name in ("peer", "critic"):
         allowed = {
             r["action"]
             for r in frontmatter(AGENTS / f"{name}.md")["permissions"]
             if r["effect"] == "allow"
         }
-        assert {"websearch", "papers_search_papers"} <= allowed, name
-        assert {"rai_read_candidate", "rai_save_candidate"} <= allowed, name
-    reader = {r["action"] for r in frontmatter(AGENTS / "reader.md")["permissions"]}
-    assert not reader & {"websearch", "papers_search_papers", "rai_save_candidate"}
+        assert {
+            "websearch",
+            "papers_search_papers",
+            "rai_deep_read",
+            "rai_read_candidate",
+            "rai_save_candidate",
+        } <= allowed, name
 
 
-def test_the_assistant_is_told_to_search_outside_only_when_asked():
-    text = (AGENTS / "assistant.md").read_text()
+def test_peer_is_told_to_search_outside_only_when_asked():
+    text = (AGENTS / "peer.md").read_text()
     assert "## Stay in the library unless asked" in text
     assert "only when the writer asks you to" in text
     assert "Never go looking on your own initiative" in text
 
 
-def test_wrap_asks_for_the_three_parts_and_both_conversational_agents_can_record_them():
+def test_wrap_asks_for_the_three_parts_and_both_primary_agents_can_record_them():
     wrap = (COMMANDS / "wrap.md").read_text()
-    for part in ("record_session", "discussed", "understandings", "left_off"):
+    for part in ("wrap_session", "discussed", "understandings", "left_off"):
         assert part in wrap, part
-    for name in ("assistant", "sparring"):
+    for name in ("peer", "critic"):
         allowed = {
             r["action"]
             for r in frontmatter(AGENTS / f"{name}.md")["permissions"]
             if r["effect"] == "allow"
         }
-        assert "rai_record_session" in allowed, name
-    reader = {r["action"] for r in frontmatter(AGENTS / "reader.md")["permissions"]}
-    assert "rai_record_session" not in reader
+        assert "rai_wrap_session" in allowed, name
