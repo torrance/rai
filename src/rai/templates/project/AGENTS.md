@@ -42,8 +42,9 @@ Structured briefings (`.rai/brief.md` XML) and `ToolResult` envelopes mark:
   primary evidence and never a record of what the writer has read.
 - **`agent_memory` (`synthesis`):** `K*` working-memory nodes, episodes, and pending
   tend plans. Objections are `critic`'s synthesis until resolved by the writer.
-- **`external_candidate` (`unverified`):** candidate records and un-ingested web/paper
-  text (`read_candidate`, `deep_read` on candidates).
+- **`external_candidate` (`unverified`):** candidate records (`C*`), citation-graph
+  results (`trace_citations`), and un-ingested web/paper text (`read_candidate`,
+  `deep_read` on candidates).
 - **Reading status belongs to the writer only.** Neither Peer nor Critic has a reading
   status. Never call `set_reading_status` for your own reading, and never infer the
   writer has read a source unless `read_notes("reading")` records it.

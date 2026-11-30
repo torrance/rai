@@ -58,6 +58,8 @@ ToolResult envelopes carrying origin, epistemic_status, and voice metadata:
 - For broad questions over long library works or long external candidates (C*,
   DOI, URL), call deep_read: it runs bounded reading on [models].reading with
   automatic quotation verification and returns strict ToolResult envelopes.
+- Use trace_citations to follow forward (citing) and backward (reference)
+  citation links from a library cite_key, candidate C*, DOI, or OpenAlex ID.
 - Agents are peer (default, research + working memory) and critic (adversarial
   draft interrogation, raises objections without editing working memory).
 - Cite verbatim passages as [@cite_key, location], copied from verified output.
@@ -828,6 +830,25 @@ def make_server(project: Project) -> FastMCP:
         """
         res = cand.save_candidates(project, candidates)
         return _wrap_result(candidate_provenance(), res)
+
+    @mcp.tool()
+    def trace_citations(
+        target: str, direction: str = "both", limit: int = 10
+    ) -> dict[str, Any]:
+        """Trace forward (citing) and backward (reference) works via OpenAlex.
+
+        target: library cite_key / numeric source_id, candidate ID (C1, C2...),
+        DOI, or OpenAlex work ID (W...). direction: "backward" | "forward" |
+        "both" (default). limit: works per direction (1-25, default 10).
+
+        Returns a ToolResult(external_candidate) envelope annotating which
+        works are already in the library or previously proposed/dismissed.
+        Inspect promising works with deep_read / read_candidate before calling
+        save_candidate.
+        """
+        return cand.trace_citations(
+            project, target=target, direction=direction, limit=limit
+        ).model_dump(mode="json")
 
     return mcp
 

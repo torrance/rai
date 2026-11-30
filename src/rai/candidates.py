@@ -20,9 +20,11 @@ import httpx
 from .config import Project, estimate_tokens
 from .extract import extract, extract_html_string
 from .memory import CANDIDATE_FIELDS, CommitmentsStore
+from .provenance import ToolResult, candidate_provenance
 from .store import Store, now
 
 UA = "rai/0.1 (non-fiction research harness; mailto:{email})"
+OPENALEX_BASE = "https://api.openalex.org"
 
 
 def normalise_doi(value: str) -> str:
@@ -34,6 +36,16 @@ def normalise_doi(value: str) -> str:
 
 def is_doi(value: str) -> bool:
     return bool(re.match(r"^10\.\d{4,9}/\S+$", normalise_doi(value)))
+
+
+def _normalise_openalex_id(value: str) -> str:
+    value = value.strip()
+    value = re.sub(r"^https?://openalex\.org/", "", value, flags=re.IGNORECASE)
+    return value.upper()
+
+
+def _is_openalex_id(value: str) -> bool:
+    return bool(re.fullmatch(r"W\d+", _normalise_openalex_id(value)))
 
 
 def candidate_id(ref: str) -> str:
@@ -50,6 +62,13 @@ def _client() -> httpx.Client:
     )
 
 
+def _oa_params(**extra: Any) -> dict[str, Any]:
+    params: dict[str, Any] = {k: v for k, v in extra.items() if v is not None}
+    if key := os.environ.get("OPENALEX_API_KEY"):
+        params["api_key"] = key
+    return params
+
+
 def _abstract(inverted: dict[str, list[int]] | None) -> str:
     if not inverted:
         return ""
@@ -57,23 +76,40 @@ def _abstract(inverted: dict[str, list[int]] | None) -> str:
     return " ".join(w for _, w in sorted(positions))
 
 
-def openalex(client: httpx.Client, doi: str) -> dict[str, Any] | None:
-    params = {}
-    if key := os.environ.get("OPENALEX_API_KEY"):
-        params["api_key"] = key
-    resp = client.get(f"https://api.openalex.org/works/doi:{doi}", params=params)
-    if resp.status_code != 200:
-        return None
-    w = resp.json()
-    primary = (w.get("primary_location") or {}).get("source") or {}
+def _oa_urls(w: dict[str, Any]) -> list[str]:
     oa_urls = []
     for loc in [w.get("best_oa_location") or {}, *(w.get("locations") or [])]:
         for k in ("pdf_url", "landing_page_url"):
             if loc.get(k) and loc.get("is_oa"):
                 oa_urls.append(loc[k])
+    top_oa = (w.get("open_access") or {}).get("oa_url")
+    if top_oa:
+        oa_urls.append(top_oa)
+    return list(dict.fromkeys(oa_urls))
+
+
+def _summarise_openalex_work(w: dict[str, Any]) -> dict[str, Any]:
+    primary = (w.get("primary_location") or {}).get("source") or {}
+    doi = normalise_doi(str(w.get("doi") or "")) if w.get("doi") else ""
+    raw_id = str(w.get("id") or "")
+    oa_id = _normalise_openalex_id(raw_id) if raw_id else ""
+    oa_urls = _oa_urls(w)
+    landing = (w.get("primary_location") or {}).get("landing_page_url") or ""
+    url = (
+        f"https://doi.org/{doi}"
+        if doi
+        else (landing or (f"https://openalex.org/{oa_id}" if oa_id else ""))
+    )
     return {
-        "title": w.get("display_name", ""),
-        "authors": [a["author"]["display_name"] for a in w.get("authorships", [])[:8]],
+        "openalex_id": oa_id,
+        "doi": doi,
+        "url": url,
+        "title": w.get("display_name") or w.get("title") or "",
+        "authors": [
+            a["author"]["display_name"]
+            for a in w.get("authorships", [])[:8]
+            if (a.get("author") or {}).get("display_name")
+        ],
         "year": w.get("publication_year"),
         "type": w.get("type", ""),
         "venue": primary.get("display_name", ""),
@@ -81,9 +117,19 @@ def openalex(client: httpx.Client, doi: str) -> dict[str, Any] | None:
         "cited_by_count": w.get("cited_by_count"),
         "is_retracted": w.get("is_retracted", False),
         "is_oa": (w.get("open_access") or {}).get("is_oa", False),
+        "oa_urls": oa_urls,
         "abstract": _abstract(w.get("abstract_inverted_index")),
-        "oa_urls": list(dict.fromkeys(oa_urls)),
     }
+
+
+def openalex(client: httpx.Client, doi: str) -> dict[str, Any] | None:
+    resp = client.get(
+        f"{OPENALEX_BASE}/works/doi:{doi}",
+        params=_oa_params(),
+    )
+    if resp.status_code != 200:
+        return None
+    return _summarise_openalex_work(resp.json())
 
 
 def unpaywall(client: httpx.Client, doi: str) -> list[str]:
@@ -421,3 +467,293 @@ def save_candidates(
         "results": results,
         "list": path,
     }
+
+
+def _fetch_openalex_work(
+    client: httpx.Client,
+    *,
+    doi: str = "",
+    openalex_id: str = "",
+    search_query: str = "",
+) -> dict[str, Any] | None:
+    if openalex_id and _is_openalex_id(openalex_id):
+        norm_id = _normalise_openalex_id(openalex_id)
+        resp = client.get(f"{OPENALEX_BASE}/works/{norm_id}", params=_oa_params())
+        if resp.status_code == 200:
+            return resp.json()
+    if doi and is_doi(doi):
+        norm_doi = normalise_doi(doi)
+        resp = client.get(
+            f"{OPENALEX_BASE}/works/doi:{norm_doi}", params=_oa_params()
+        )
+        if resp.status_code == 200:
+            return resp.json()
+    if search_query.strip():
+        resp = client.get(
+            f"{OPENALEX_BASE}/works",
+            params=_oa_params(search=search_query.strip(), **{"per-page": 3}),
+        )
+        if resp.status_code == 200:
+            results = resp.json().get("results") or []
+            if results:
+                return results[0]
+    return None
+
+
+def _extract_embedded_ref(url: str) -> tuple[str, str]:
+    """Return (doi, openalex_id) embedded in a URL string if any."""
+    if not url:
+        return ("", "")
+    doi_match = re.search(r"(10\.\d{4,9}/\S+)", url)
+    oa_match = re.search(r"openalex\.org/(W\d+)", url, re.IGNORECASE)
+    return (
+        normalise_doi(doi_match.group(1)) if doi_match else "",
+        oa_match.group(1).upper() if oa_match else "",
+    )
+
+
+def _resolve_seed_work(
+    project: Project,
+    client: httpx.Client,
+    target: str,
+) -> tuple[dict[str, Any] | None, dict[str, str]]:
+    """Resolve library cite_key, C* candidate, DOI, or OpenAlex ID to a work."""
+    raw = target.strip()
+    context: dict[str, str] = {"target": raw, "resolved_from": "external"}
+    doi = ""
+    openalex_id = ""
+    search_query = ""
+
+    store = Store(project)
+    try:
+        src = store.source(raw)
+    finally:
+        store.close()
+    if src is not None:
+        context = {
+            "target": raw,
+            "resolved_from": "library",
+            "cite_key": str(src["cite_key"] or ""),
+            "source_key": str(src["key"] or ""),
+        }
+        doi = str(src["doi"] or "")
+        url_doi, oa_id = _extract_embedded_ref(str(src["url"] or ""))
+        doi = doi or url_doi
+        openalex_id = oa_id
+        search_query = str(src["title"] or "")
+    else:
+        cand_row = CommitmentsStore(project).find_candidate(raw)
+        if cand_row is not None:
+            ref = str(cand_row["ref"] or "")
+            context = {
+                "target": raw,
+                "resolved_from": "candidate",
+                "candidate_id": str(cand_row["id"]),
+            }
+            if is_doi(ref):
+                doi = normalise_doi(ref)
+            elif _is_openalex_id(ref):
+                openalex_id = _normalise_openalex_id(ref)
+            else:
+                doi, openalex_id = _extract_embedded_ref(ref)
+            search_query = str(cand_row["title"] or "")
+        elif is_doi(raw):
+            doi = normalise_doi(raw)
+        elif _is_openalex_id(raw):
+            openalex_id = _normalise_openalex_id(raw)
+        else:
+            doi, openalex_id = _extract_embedded_ref(raw)
+            if not doi and not openalex_id:
+                search_query = raw
+
+    work = _fetch_openalex_work(
+        client,
+        doi=doi,
+        openalex_id=openalex_id,
+        search_query=search_query,
+    )
+    return work, context
+
+
+def _annotate_citation_work(
+    raw_work: dict[str, Any],
+    store: Store,
+    commitments: CommitmentsStore,
+) -> dict[str, Any]:
+    summary = _summarise_openalex_work(raw_work)
+    doi = summary["doi"]
+    url = summary["url"]
+    in_lib = store.source_by_doi_or_url(doi, url)
+    if in_lib is None:
+        for alt_url in summary["oa_urls"]:
+            in_lib = store.source_by_doi_or_url("", alt_url)
+            if in_lib is not None:
+                break
+    cand = commitments.find_candidate(doi or url)
+    previous = (
+        {"id": cand["id"], "status": cand["status"], "note": cand["note"]}
+        if cand is not None
+        else None
+    )
+    return {
+        "openalex_id": summary["openalex_id"],
+        "doi": doi,
+        "url": url,
+        "title": summary["title"],
+        "authors": summary["authors"],
+        "year": summary["year"],
+        "venue": summary["venue"],
+        "cited_by_count": summary["cited_by_count"],
+        "is_oa": summary["is_oa"],
+        "oa_url": summary["oa_urls"][0] if summary["oa_urls"] else "",
+        "abstract": summary["abstract"],
+        "in_library": (
+            str(in_lib["cite_key"] or in_lib["id"]) if in_lib is not None else None
+        ),
+        "previous_decision": previous,
+    }
+
+
+def _norm_direction(direction: str) -> str:
+    raw = direction.strip().lower()
+    if raw in {"both", ""}:
+        return "both"
+    if raw in {"backward", "references", "cited"}:
+        return "backward"
+    if raw in {"forward", "cited_by", "citing"}:
+        return "forward"
+    return ""
+
+
+def trace_citations(
+    project: Project,
+    target: str,
+    direction: str = "both",
+    limit: int = 10,
+) -> ToolResult[dict[str, Any]]:
+    """Trace backward (references) and/or forward (citing) works via OpenAlex."""
+    norm_dir = _norm_direction(direction)
+    if not norm_dir:
+        err = (
+            f"Unknown direction {direction!r}. "
+            "Use 'backward', 'forward', or 'both'."
+        )
+        return ToolResult(
+            provenance=candidate_provenance(),
+            data={"ok": False, "error": err},
+            warnings=[err],
+        )
+
+    capped = max(1, min(int(limit or 10), 25))
+    warnings: list[str] = []
+    try:
+        with _client() as client:
+            seed_raw, context = _resolve_seed_work(project, client, target)
+            if seed_raw is None:
+                err = f"Could not resolve {target!r} in OpenAlex."
+                return ToolResult(
+                    provenance=candidate_provenance(),
+                    data={"ok": False, "seed": context, "error": err},
+                    warnings=[err],
+                )
+
+            seed_summary = _summarise_openalex_work(seed_raw)
+            seed_oa_id = seed_summary["openalex_id"]
+
+            ref_urls = [str(r) for r in (seed_raw.get("referenced_works") or []) if r]
+            references_total = len(ref_urls)
+            backward_raw: list[dict[str, Any]] = []
+            if norm_dir in {"backward", "both"} and ref_urls:
+                ref_ids = [
+                    _normalise_openalex_id(r)
+                    for r in ref_urls
+                    if _is_openalex_id(_normalise_openalex_id(r))
+                ][:capped]
+                if ref_ids:
+                    resp = client.get(
+                        f"{OPENALEX_BASE}/works",
+                        params=_oa_params(
+                            filter=f"openalex_id:{'|'.join(ref_ids)}",
+                            **{"per-page": len(ref_ids)},
+                        ),
+                    )
+                    if resp.status_code == 200:
+                        backward_raw = resp.json().get("results") or []
+                    else:
+                        warnings.append(
+                            "OpenAlex backward references lookup returned "
+                            f"HTTP {resp.status_code}."
+                        )
+
+            forward_raw: list[dict[str, Any]] = []
+            cited_by_total = seed_summary["cited_by_count"] or 0
+            if norm_dir in {"forward", "both"} and seed_oa_id:
+                resp = client.get(
+                    f"{OPENALEX_BASE}/works",
+                    params=_oa_params(
+                        filter=f"cites:{seed_oa_id}",
+                        sort="cited_by_count:desc",
+                        **{"per-page": capped},
+                    ),
+                )
+                if resp.status_code == 200:
+                    payload = resp.json()
+                    forward_raw = payload.get("results") or []
+                    meta_count = (payload.get("meta") or {}).get("count")
+                    if isinstance(meta_count, int):
+                        cited_by_total = meta_count
+                else:
+                    warnings.append(
+                        "OpenAlex forward citations lookup returned "
+                        f"HTTP {resp.status_code}."
+                    )
+    except httpx.HTTPError as exc:
+        err = f"OpenAlex citation trace failed: {exc}"
+        return ToolResult(
+            provenance=candidate_provenance(),
+            data={"ok": False, "target": target, "error": err},
+            warnings=[err],
+        )
+
+    store = Store(project)
+    commitments = CommitmentsStore(project)
+    try:
+        backward = sorted(
+            (
+                _annotate_citation_work(w, store, commitments)
+                for w in backward_raw
+            ),
+            key=lambda item: int(item.get("cited_by_count") or 0),
+            reverse=True,
+        )
+        forward = [
+            _annotate_citation_work(w, store, commitments)
+            for w in forward_raw
+        ]
+    finally:
+        store.close()
+
+    return ToolResult(
+        provenance=candidate_provenance(),
+        data={
+            "ok": True,
+            "direction": norm_dir,
+            "limit": capped,
+            "seed": {
+                **context,
+                "openalex_id": seed_oa_id,
+                "doi": seed_summary["doi"],
+                "title": seed_summary["title"],
+                "authors": seed_summary["authors"],
+                "year": seed_summary["year"],
+                "venue": seed_summary["venue"],
+                "cited_by_count": seed_summary["cited_by_count"],
+                "references_total": references_total,
+                "cited_by_total": cited_by_total,
+            },
+            "backward_references": backward,
+            "forward_citations": forward,
+        },
+        warnings=warnings,
+    )
+

@@ -38,6 +38,7 @@ def test_server_exposes_the_tools(project):
         "read_candidate_section",
         "save_candidate",
         "save_candidates",
+        "trace_citations",
     }
 
 

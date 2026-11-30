@@ -187,7 +187,7 @@ Three focused OpenCode commands ship in `.opencode/commands/`:
 | `corpus_map.py` | Single-pass or scikit-learn clustered corpus map builder (JSON + rendered view) |
 | `manuscript.py` | Pandoc / Typst draft parser, canonical JSON chapter/manuscript maps, claims sync |
 | `claims.py` | Canonical JSON claims storage + rendered `.rai/claims.md` view |
-| `candidates.py` | OpenAlex/Unpaywall/arXiv candidate fetching, section extraction, `reading-list.md` rendering |
+| `candidates.py` | OpenAlex/Unpaywall/arXiv candidate fetching, citation-graph snowballing (`trace_citations`), section extraction, `reading-list.md` rendering |
 | `notes.py` | Read-only formatted views for `read_notes` MCP tool and `rai show` CLI |
 | `pairings.py` | Deterministic co-citation graph across notes, claims, and reports |
 | `check.py` | CLI quote-verification auditor over cards, reports, and active `K*` nodes |

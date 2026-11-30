@@ -186,7 +186,7 @@ OpenCode opens directly into **`peer`** (`opencode.jsonc` sets `"default_agent":
 
 1. **Orient:** Ask what the library covers or gaps around your open questions. Peer reads `<session_briefing>` and searches `search_passages(kind="card")` or `kind="text"`.
 2. **Read deeply without flooding context:** For specific snippets, Peer calls `read_location`. For broad questions over an entire book chapter or a **long external candidate** (`C1`, DOI, URL), Peer calls `deep_read`—which runs bounded reading on `[models].reading` and automatically verifies quoted passages.
-3. **Scout on explicit request:** Peer stays strictly inside the library, drafts, and working memory unless you ask it to look outside (`websearch`, `papers_search_papers`, `read_candidate`, `save_candidate`).
+3. **Scout on explicit request:** Peer stays strictly inside the library, drafts, and working memory unless you ask it to look outside (`websearch`, `papers_search_papers`, `trace_citations` for OpenAlex forward/backward citation snowballing, `read_candidate`, `save_candidate`).
 4. **Verify claims (`/check-claims drafts/ch1.md`):** Walks `unchecked` claims in the draft, inspects library evidence via `search_passages` + `read_location`/`deep_read`, checks exact quotes with `verify_quote`, and updates status via `update_claim`.
 
 ### Adversarial interrogation with Critic
