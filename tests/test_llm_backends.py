@@ -121,6 +121,32 @@ def test_chat_json_accepts_a_fenced_reply(project, monkeypatch):
     }
 
 
+def test_chat_json_strips_think_tags_and_prose_around_json(project, monkeypatch):
+    project.models.reading = "ollama/model"
+    messy = (
+        "<think>Let me analyze this carefully.\n"
+        '{"not": "this"}\n'
+        "</think>\n"
+        "Here is the structured output:\n"
+        '```json\n{"a": 2, "items": ["x"]}\n```\n'
+        "Hope that helps."
+    )
+    monkeypatch.setattr(llm, "_post", lambda p, payload, stage: ollama_reply(messy))
+    assert llm.chat_json(project, "s", "u", {"type": "object"}, stage="reading") == {
+        "a": 2,
+        "items": ["x"],
+    }
+
+    prose_only = 'Analysis done. Result: {"ok": true, "n": 3} — finished.'
+    monkeypatch.setattr(
+        llm, "_post", lambda p, payload, stage: ollama_reply(prose_only)
+    )
+    assert llm.chat_json(project, "s", "u", {"type": "object"}, stage="reading") == {
+        "ok": True,
+        "n": 3,
+    }
+
+
 def test_embedding_dispatch_follows_the_stage_ref(project, monkeypatch):
     seen: list[str] = []
     monkeypatch.setattr(

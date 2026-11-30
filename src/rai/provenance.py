@@ -1,0 +1,221 @@
+"""Typed provenance boundary and serialization envelopes.
+
+Every piece of text, record, or tool payload crossing into a prompt or MCP tool
+response carries explicit provenance metadata answering three distinct
+questions:
+  1. Origin: where did this come from?
+  2. Epistemic status: is it authoritative writer state, a verified verbatim
+     quote, a lossy pipeline orientation summary, or unverified agent memory?
+  3. Voice: whose voice/judgement does this text represent?
+"""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from enum import StrEnum
+from html import escape
+from typing import Any
+
+from pydantic import BaseModel, ConfigDict, Field
+
+
+class Origin(StrEnum):
+    WRITER_PROSE = "writer_prose"
+    WRITER_RECORD = "writer_record"
+    PRIMARY_SOURCE_EXCERPT = "primary_source_excerpt"
+    PIPELINE_SUMMARY = "pipeline_summary"
+    AGENT_MEMORY = "agent_memory"
+    EXTERNAL_CANDIDATE = "external_candidate"
+    PROJECT_SPEC = "project_spec"
+
+
+class EpistemicStatus(StrEnum):
+    AUTHORITATIVE = "authoritative"
+    VERIFIED_QUOTE = "verified_quote"
+    UNVERIFIED = "unverified"
+    ORIENTATION_ONLY = "orientation_only"
+    SYNTHESIS = "synthesis"
+    SUPERSEDED = "superseded"
+
+
+class VoiceOwner(StrEnum):
+    WRITER = "writer"
+    SOURCE_AUTHOR = "source_author"
+    PIPELINE_MODEL = "pipeline_model"
+    RESEARCH_AGENT = "research_agent"
+    EXTERNAL = "external"
+
+
+class Provenance(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    origin: Origin
+    epistemic_status: EpistemicStatus
+    voice: VoiceOwner
+    source_key: str | None = None
+    model_stage: str | None = None
+    verified_at: str | None = None
+    warning: str | None = None
+
+    def xml_attrs(self) -> dict[str, str]:
+        attrs: dict[str, str] = {
+            "origin": self.origin.value,
+            "epistemic_status": self.epistemic_status.value,
+            "voice": self.voice.value,
+        }
+        if self.source_key:
+            attrs["source_key"] = self.source_key
+        if self.model_stage:
+            attrs["model_stage"] = self.model_stage
+        if self.verified_at:
+            attrs["verified_at"] = self.verified_at
+        if self.warning:
+            attrs["warning"] = self.warning
+        return attrs
+
+
+class SourceCitation(BaseModel):
+    """A structured primary-source citation tied to an immutable source_key."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    source_key: str
+    cite_key: str = ""
+    quote: str = ""
+    loc: str = ""
+    verified: bool = False
+    match_note: str = ""
+
+
+class ToolResult[T](BaseModel):
+    """Enforced serialization boundary for structured data returned to agents."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    provenance: Provenance
+    data: T
+    warnings: list[str] = Field(default_factory=list)
+
+    def to_json(self) -> str:
+        return self.model_dump_json(indent=2)
+
+    def to_xml_envelope(self, tag: str = "tool_result", **extra_attrs: str) -> str:
+        attrs = {**self.provenance.xml_attrs(), **extra_attrs}
+        body_parts: list[str] = []
+        if self.warnings:
+            warnings_xml = "\n".join(
+                f"  <warning>{escape(w)}</warning>" for w in self.warnings
+            )
+            body_parts.append(f"<warnings>\n{warnings_xml}\n</warnings>")
+        payload_json = self.data.model_dump_json(indent=2) if isinstance(
+            self.data, BaseModel
+        ) else __import__("json").dumps(self.data, indent=2, ensure_ascii=False)
+        body_parts.append(payload_json)
+        return render_xml_block(tag, "\n".join(body_parts), **attrs)
+
+
+def utc_now() -> str:
+    return datetime.now(UTC).replace(microsecond=0).isoformat()
+
+
+def render_xml_block(
+    tag: str,
+    content: str,
+    *,
+    provenance: Provenance | None = None,
+    **attrs: Any,
+) -> str:
+    """Wrap ``content`` in an XML element with escaped attributes."""
+    merged: dict[str, str] = {}
+    if provenance is not None:
+        merged.update(provenance.xml_attrs())
+    for k, v in attrs.items():
+        if v is not None and v != "":
+            merged[k] = str(v)
+    attr_str = "".join(
+        f' {k}="{escape(v, quote=True)}"' for k, v in merged.items()
+    )
+    inner = content.strip("\n")
+    if not inner:
+        return f"<{tag}{attr_str} />"
+    return f"<{tag}{attr_str}>\n{inner}\n</{tag}>"
+
+
+def writer_record_provenance(*, source_key: str | None = None) -> Provenance:
+    return Provenance(
+        origin=Origin.WRITER_RECORD,
+        epistemic_status=EpistemicStatus.AUTHORITATIVE,
+        voice=VoiceOwner.WRITER,
+        source_key=source_key,
+    )
+
+
+def writer_prose_provenance() -> Provenance:
+    return Provenance(
+        origin=Origin.WRITER_PROSE,
+        epistemic_status=EpistemicStatus.AUTHORITATIVE,
+        voice=VoiceOwner.WRITER,
+    )
+
+
+def primary_excerpt_provenance(
+    *,
+    source_key: str | None = None,
+    verified: bool = True,
+) -> Provenance:
+    return Provenance(
+        origin=Origin.PRIMARY_SOURCE_EXCERPT,
+        epistemic_status=(
+            EpistemicStatus.VERIFIED_QUOTE if verified else EpistemicStatus.UNVERIFIED
+        ),
+        voice=VoiceOwner.SOURCE_AUTHOR,
+        source_key=source_key,
+        verified_at=utc_now() if verified else None,
+    )
+
+
+def pipeline_summary_provenance(
+    *,
+    stage: str = "summarising",
+    source_key: str | None = None,
+    warning: str = (
+        "Lossy machine orientation summary generated by a pipeline model, "
+        "not the writer's words or a substitute for primary passages."
+    ),
+) -> Provenance:
+    return Provenance(
+        origin=Origin.PIPELINE_SUMMARY,
+        epistemic_status=EpistemicStatus.ORIENTATION_ONLY,
+        voice=VoiceOwner.PIPELINE_MODEL,
+        source_key=source_key,
+        model_stage=stage,
+        warning=warning,
+    )
+
+
+def agent_memory_provenance(
+    *,
+    epistemic_status: EpistemicStatus = EpistemicStatus.SYNTHESIS,
+    source_key: str | None = None,
+    warning: str | None = None,
+) -> Provenance:
+    return Provenance(
+        origin=Origin.AGENT_MEMORY,
+        epistemic_status=epistemic_status,
+        voice=VoiceOwner.RESEARCH_AGENT,
+        source_key=source_key,
+        warning=warning,
+    )
+
+
+def candidate_provenance(*, warning: str | None = None) -> Provenance:
+    return Provenance(
+        origin=Origin.EXTERNAL_CANDIDATE,
+        epistemic_status=EpistemicStatus.UNVERIFIED,
+        voice=VoiceOwner.EXTERNAL,
+        warning=warning
+        or (
+            "External discovery record not yet in the writer's library; "
+            "treat bibliographic metadata and abstract as unverified until ingested."
+        ),
+    )
