@@ -69,6 +69,8 @@ def _hermetic_config(request, monkeypatch, tmp_path):
     )
     monkeypatch.setattr("rai.config.CONFIG_FILE", test_config)
     monkeypatch.setattr("rai.config.LOCAL_CONFIG_FILE", tmp_path / "absent-local.toml")
+    monkeypatch.setattr("rai.config.ENV_FILE", tmp_path / "absent.env")
+    monkeypatch.setattr("rai.config._SEARCH_CEILING", tmp_path)
     monkeypatch.delenv("RAI_OLLAMA_HOST", raising=False)
 
 

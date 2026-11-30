@@ -2,3 +2,7 @@
 # your recorded decisions can't be rebuilt.
 .rai/*
 !.rai/ledger/
+
+# Keep local secrets and machine-specific overrides out of git.
+.env
+config.local.toml

@@ -85,6 +85,101 @@ def test_layers_override_in_order_and_report_their_source(tmp_path, monkeypatch)
     assert sources[("models", "num_ctx")] == cfg.BUILTIN
 
 
+def test_writing_directory_local_config_takes_precedence_over_harness(
+    tmp_path, monkeypatch
+):
+    harness_cfg = tmp_path / "harness" / "config.toml"
+    harness_local = tmp_path / "harness" / "config.local.toml"
+    harness_cfg.parent.mkdir(parents=True)
+    harness_cfg.write_text(
+        '[models]\nreading = "ollama/base"\n'
+        'summarising = "ollama/base"\nresearch = "ollama/base"\n'
+        'sparring = "ollama/base"\nembedding = "ollama/base-embed"\n'
+    )
+    harness_local.write_text(
+        '[models]\nreading = "ollama/harness-local"\n'
+        'summarising = "ollama/harness-local"\n'
+        '[ollama]\nhost = "http://harness-local:11434"\n'
+    )
+    monkeypatch.setattr("rai.config.CONFIG_FILE", harness_cfg)
+    monkeypatch.setattr("rai.config.LOCAL_CONFIG_FILE", harness_local)
+
+    writing = tmp_path / "writing"
+    writing.mkdir()
+    (writing / "config.local.toml").write_text(
+        '[models]\nreading = "ollama/writing-local"\n'
+        'research = "ollama/writing-local"\n'
+        '[ollama]\nhost = "http://writing-local:11434"\n'
+    )
+    proj = writing / "essay"
+    proj.mkdir()
+    (proj / "rai.toml").write_text(
+        '[project]\nname = "essay"\n'
+        '[models]\nresearch = "ollama/project-rai"\n'
+    )
+    (proj / "config.local.toml").write_text(
+        '[models]\nsparring = "ollama/project-local"\n'
+    )
+
+    loaded = load_project(proj)
+    assert loaded.models.reading == "ollama/writing-local"
+    assert loaded.models.summarising == "ollama/harness-local"
+    assert loaded.models.research == "ollama/project-rai"
+    assert loaded.models.sparring == "ollama/project-local"
+    assert loaded.ollama.host == "http://writing-local:11434"
+
+    # Outside a project in the writing directory, `rai new` / harness settings
+    # pick up writing/config.local.toml automatically.
+    harness_settings = load_harness_settings(start=writing)
+    assert harness_settings.models.reading == "ollama/writing-local"
+    assert harness_settings.ollama.host == "http://writing-local:11434"
+
+
+def test_local_env_precedence_project_over_writing_over_harness(
+    tmp_path, monkeypatch
+):
+    harness_env = tmp_path / "harness.env"
+    harness_env.write_text(
+        "OPENALEX_API_KEY=from_harness\n"
+        "UNPAYWALL_EMAIL=harness@example.org\n"
+        "TINYFISH_API_KEY=from_harness\n"
+    )
+    monkeypatch.setattr("rai.config.ENV_FILE", harness_env)
+
+    writing = tmp_path / "writing"
+    writing.mkdir()
+    (writing / ".env").write_text(
+        "OPENALEX_API_KEY=from_writing\nUNPAYWALL_EMAIL=writing@example.org\n"
+    )
+    proj = writing / "essay"
+    proj.mkdir()
+    (proj / "rai.toml").write_text('[project]\nname = "essay"\n')
+    (proj / ".env").write_text("OPENALEX_API_KEY=from_project\n")
+
+    for var in (
+        "OPENALEX_API_KEY",
+        "UNPAYWALL_EMAIL",
+        "TINYFISH_API_KEY",
+        "OPENCODE_API_KEY",
+    ):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("OPENCODE_API_KEY", "from_shell")
+
+    load_project(proj)
+    import os
+
+    assert os.environ["OPENCODE_API_KEY"] == "from_shell"
+    assert os.environ["OPENALEX_API_KEY"] == "from_project"
+    assert os.environ["UNPAYWALL_EMAIL"] == "writing@example.org"
+    assert os.environ["TINYFISH_API_KEY"] == "from_harness"
+
+
+def test_project_template_gitignores_local_env_and_local_config(project):
+    gitignore = (project.root / ".gitignore").read_text()
+    assert ".env" in gitignore
+    assert "config.local.toml" in gitignore
+
+
 @pytest.mark.parametrize(
     "toml, fragment",
     [

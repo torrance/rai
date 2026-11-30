@@ -58,14 +58,31 @@ def opencode_go_key() -> str:
     return ""
 
 
-def load_env(path: Path | None = None) -> None:
-    """Load KEY=VALUE lines from the harness .env without overriding the shell.
+ENV_FILE = HARNESS_ROOT / ".env"
+_SEARCH_CEILING: Path | None = None
 
-    Also keeps Docling's model downloads inside the harness folder.
-    """
-    os.environ.setdefault("HF_HOME", str(MODEL_CACHE))
-    path = path or HARNESS_ROOT / ".env"
-    if not path.exists():
+
+def _search_dirs(
+    start: Path | None = None, *, include_start: bool = True
+) -> list[Path]:
+    """Return local candidate directories ordered innermost -> outermost."""
+    here = (start or Path.cwd()).resolve()
+    harness = HARNESS_ROOT.resolve()
+    dirs = [here, *here.parents] if include_start else list(here.parents)
+    out: list[Path] = []
+    for d in dirs:
+        if _SEARCH_CEILING is not None and not (
+            d == _SEARCH_CEILING or d.is_relative_to(_SEARCH_CEILING)
+        ):
+            continue
+        if d == harness:
+            continue
+        out.append(d)
+    return out
+
+
+def _read_env_file(path: Path) -> None:
+    if not path.is_file():
         return
     for raw in path.read_text(encoding="utf-8").splitlines():
         line = raw.strip()
@@ -75,6 +92,31 @@ def load_env(path: Path | None = None) -> None:
         value = value.strip().strip('"').strip("'")
         if value:
             os.environ.setdefault(key.strip(), value)
+
+
+def load_env(path: Path | None = None, *, start: Path | None = None) -> None:
+    """Load KEY=VALUE lines from .env files without overriding the shell.
+
+    Search precedence (highest first):
+      1. Environment variables already set in the shell.
+      2. ``.env`` in ``start`` (project or cwd) and its ancestor folders
+         (such as the local writing directory).
+      3. The shared harness ``.env`` fallback.
+
+    Also keeps Docling's model downloads inside the harness folder.
+    """
+    os.environ.setdefault("HF_HOME", str(MODEL_CACHE))
+    if path is not None:
+        _read_env_file(path)
+        return
+    candidates = [d / ".env" for d in _search_dirs(start)] + [ENV_FILE]
+    seen: set[Path] = set()
+    for candidate in candidates:
+        resolved = candidate.resolve()
+        if resolved in seen:
+            continue
+        seen.add(resolved)
+        _read_env_file(candidate)
 
 
 def estimate_tokens(text: str) -> int:
@@ -403,14 +445,27 @@ def _apply(obj: object, values: dict, section: str, label: str) -> None:
         setattr(obj, key, value)
 
 
-def harness_layers() -> list[tuple[str, dict]]:
-    layers = []
-    for label, path in (
-        ("config.toml", CONFIG_FILE),
-        ("config.local.toml", LOCAL_CONFIG_FILE),
-    ):
-        if path.exists():
-            layers.append((label, _read_toml(path)))
+def _add_layer(
+    layers: list[tuple[str, dict]],
+    seen: set[Path],
+    label: str,
+    path: Path,
+) -> None:
+    resolved = path.resolve()
+    if resolved in seen or not path.is_file():
+        return
+    seen.add(resolved)
+    layers.append((label, _read_toml(path)))
+
+
+def harness_layers(start: Path | None = None) -> list[tuple[str, dict]]:
+    layers: list[tuple[str, dict]] = []
+    seen: set[Path] = set()
+    _add_layer(layers, seen, "config.toml", CONFIG_FILE)
+    _add_layer(layers, seen, "config.local.toml", LOCAL_CONFIG_FILE)
+    for d in reversed(_search_dirs(start, include_start=True)):
+        local_path = d / "config.local.toml"
+        _add_layer(layers, seen, str(local_path), local_path)
     return layers
 
 
@@ -494,10 +549,11 @@ def _validate(project: Project) -> None:
         )
 
 
-def load_harness_settings() -> Project:
-    """The harness-wide settings (config.toml, then config.local.toml)."""
-    load_env()
-    project = _build(HARNESS_ROOT, harness_layers())
+def load_harness_settings(start: Path | None = None) -> Project:
+    """Global settings: config.toml, harness config.local.toml, and local dir."""
+    start_dir = (start or Path.cwd()).resolve()
+    load_env(start=start_dir)
+    project = _build(HARNESS_ROOT, harness_layers(start=start_dir))
     _validate(project)
     return project
 
@@ -515,9 +571,22 @@ def find_project_root(start: Path | None = None) -> Path:
 
 
 def load_project(path: Path | None = None) -> Project:
-    load_env()
     root = find_project_root(path)
-    layers = harness_layers() + [("rai.toml", _read_toml(root / "rai.toml"))]
+    load_env(start=root)
+    layers: list[tuple[str, dict]] = []
+    seen: set[Path] = set()
+    _add_layer(layers, seen, "config.toml", CONFIG_FILE)
+    _add_layer(layers, seen, "config.local.toml", LOCAL_CONFIG_FILE)
+    for d in reversed(_search_dirs(root, include_start=False)):
+        local_path = d / "config.local.toml"
+        _add_layer(layers, seen, str(local_path), local_path)
+    _add_layer(layers, seen, "rai.toml", root / "rai.toml")
+    _add_layer(
+        layers,
+        seen,
+        str(root / "config.local.toml"),
+        root / "config.local.toml",
+    )
     project = _build(root, layers)
     project.name = project.name or root.name
     _validate(project)

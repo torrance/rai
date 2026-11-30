@@ -128,7 +128,7 @@ def new(
         typer.secho(f"{target} already exists and isn't empty.", fg="red")
         raise typer.Exit(1)
     try:
-        settings = load_harness_settings()
+        settings = load_harness_settings(start=target.parent)
     except ConfigError as exc:
         typer.secho(str(exc), fg="red")
         raise typer.Exit(1) from exc
@@ -171,18 +171,17 @@ def _ok(label: str, good: bool, fix: str = "") -> bool:
 @app.command()
 def doctor() -> None:
     """Check every dependency and say what to fix."""
-    load_env()
     try:
         project: Project | None = load_project(_state["project"])
         settings = project
     except FileNotFoundError:
         project = None
-        settings = None
-    except ConfigError as exc:
-        typer.secho(f"Settings problem: {exc}", fg="red")
-        raise typer.Exit(1) from exc
-    try:
-        settings = settings or load_harness_settings()
+        load_env(start=Path.cwd())
+        try:
+            settings = load_harness_settings()
+        except ConfigError as exc:
+            typer.secho(f"Settings problem: {exc}", fg="red")
+            raise typer.Exit(1) from exc
     except ConfigError as exc:
         typer.secho(f"Settings problem: {exc}", fg="red")
         raise typer.Exit(1) from exc
@@ -234,12 +233,13 @@ def doctor() -> None:
             )
     if remote:
         key = opencode_go_key()
+        env_dir = project.root.parent if project else Path.cwd()
         all_ok &= _ok(
             "OpenCode Go key set",
             bool(key),
             "Add "
             + " or ".join(OPENCODE_GO_API_KEY_ENVS)
-            + f" to {HARNESS_ROOT / '.env'}",
+            + f" to {env_dir / '.env'} (or {HARNESS_ROOT / '.env'})",
         )
         if key:
             try:
@@ -332,11 +332,12 @@ def doctor() -> None:
         ("git", "sudo apt install git"),
     ):
         all_ok &= _ok(tool, bool(shutil.which(tool)), fix)
+    env_dir = project.root.parent if project else Path.cwd()
     for key in ("TINYFISH_API_KEY", "OPENALEX_API_KEY", "UNPAYWALL_EMAIL"):
         all_ok &= _ok(
             f"{key} set",
             bool(os.environ.get(key)),
-            f"Add {key} to {HARNESS_ROOT / '.env'}",
+            f"Add {key} to {env_dir / '.env'} (or {HARNESS_ROOT / '.env'})",
         )
     if not project:
         say("(Run inside a project, or pass --project, to check Zotero too.)")
@@ -958,9 +959,9 @@ def selftest(
 
 @app.command(name="open")
 def open_session() -> None:
-    """Start OpenCode in the project with the harness's .env loaded."""
+    """Start OpenCode in the project with .env loaded."""
     project = _project()
-    load_env()
+    load_env(start=project.root)
     found, major, version = _opencode_info()
     if not found or major != 2:
         what = "isn't on PATH" if not found else f"is version {version or '?'}"
