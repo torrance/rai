@@ -21,6 +21,14 @@ from .cards import (
 )
 from .config import PROMPT_VERSION, Project, model_identity, same_model
 from .llm import chat_json, load_prompt
+from .provenance import (
+    EpistemicStatus,
+    Origin,
+    Provenance,
+    VoiceOwner,
+    pipeline_summary_provenance,
+    render_xml_block,
+)
 from .search import search
 from .store import Store, read_input_hashes
 
@@ -317,9 +325,17 @@ def build_map(
     input_hashes = _hashes(cards, questions, project_text)
     coverage_hits = _coverage_hits(store, questions) if questions else "(none)"
     question_text = "\n".join(f"Q{i + 1}: {q}" for i, q in enumerate(questions))
+    spec_prov = Provenance(
+        origin=Origin.PROJECT_SPEC,
+        epistemic_status=EpistemicStatus.AUTHORITATIVE,
+        voice=VoiceOwner.WRITER,
+    )
     project_header = (
-        "Project (project.md):\n"
-        + (project_text or "(project.md is empty)")
+        render_xml_block(
+            "writer_project_spec",
+            project_text or "(project.md is empty)",
+            provenance=spec_prov,
+        )
         + "\n\nOpen questions, with the labels to use:\n"
         + (question_text or "(none)")
         + "\n\nSearch hits per question:\n"
@@ -341,6 +357,7 @@ def build_map(
         else previous.get("theme_cache", {})
     )
 
+    cards_prov = pipeline_summary_provenance(stage="combining")
     if len(cards) <= project.limits.corpus_single_pass_cards:
         say(f"Building the corpus map from {len(cards)} cards in one pass")
         cards_json = json.dumps(
@@ -349,7 +366,9 @@ def build_map(
         result = chat_json(
             project,
             load_prompt("corpus_map"),
-            project_header + f"\n\nCards (JSON):\n{cards_json}",
+            project_header
+            + "\n\n"
+            + render_xml_block("source_cards", cards_json, provenance=cards_prov),
             MAP_SCHEMA,
             stage="summarising",
         )
@@ -369,9 +388,13 @@ def build_map(
             theme = chat_json(
                 project,
                 load_prompt("corpus_theme"),
-                json.dumps(
-                    [_format_card_payload(c) for c in group["cards"]],
-                    ensure_ascii=False,
+                render_xml_block(
+                    "source_cards",
+                    json.dumps(
+                        [_format_card_payload(c) for c in group["cards"]],
+                        ensure_ascii=False,
+                    ),
+                    provenance=cards_prov,
                 ),
                 THEME_SCHEMA,
                 stage="summarising",
@@ -384,10 +407,18 @@ def build_map(
             project,
             load_prompt("corpus_map"),
             project_header
-            + "\n\nThemes (already written):\n"
-            + json.dumps(themes, ensure_ascii=False)
-            + "\n\nClaims and interlocutors by source (JSON):\n"
-            + json.dumps(summary_cards, ensure_ascii=False),
+            + "\n\n"
+            + render_xml_block(
+                "themes",
+                json.dumps(themes, ensure_ascii=False),
+                provenance=pipeline_summary_provenance(stage="corpus_theme"),
+            )
+            + "\n\n"
+            + render_xml_block(
+                "claims_and_interlocutors",
+                json.dumps(summary_cards, ensure_ascii=False),
+                provenance=cards_prov,
+            ),
             SYNTHESIS_SCHEMA,
             stage="summarising",
         )

@@ -11,7 +11,7 @@ def test_status_and_brief_on_empty_project(project):
     for cmd in (["status"], ["brief"]):
         result = runner.invoke(app, ["--project", str(project.root), *cmd])
         assert result.exit_code == 0, result.output
-    assert project.brief_path.read_text().startswith("# Briefing")
+    assert project.brief_path.read_text().startswith("<session_briefing ")
 
 
 def test_status_warns_when_generated_files_are_out_of_sync(project):

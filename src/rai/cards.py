@@ -28,6 +28,15 @@ from .config import PROMPT_VERSION, Project, model_identity, same_model
 from .embed import embed_texts
 from .llm import chat_json, load_prompt
 from .memory import CommitmentsStore
+from .provenance import (
+    EpistemicStatus,
+    Origin,
+    Provenance,
+    VoiceOwner,
+    pipeline_summary_provenance,
+    primary_excerpt_provenance,
+    render_xml_block,
+)
 from .search import resolve_location, resolve_location_parts
 from .store import Store, authors_list, now, read_input_hashes
 from .verify import verify_quote
@@ -477,23 +486,43 @@ def _combine_units(
     for n, batch in enumerate(batches, start=1):
         payload = json.dumps(_compact(batch), ensure_ascii=False)
         if card is None:
+            comb_user = (
+                f"{header}\n\n"
+                + render_xml_block(
+                    "unit_readings",
+                    payload,
+                    provenance=pipeline_summary_provenance(stage="reading"),
+                )
+            )
             card = chat_json(
                 project,
                 load_prompt("card_combine"),
-                f"{header}\n\nUnit readings (JSON):\n{payload}",
+                comb_user,
                 COMBINE_SCHEMA,
                 think=True,
                 stage="summarising",
             )
             continue
         say(f"    merging batch {n}/{len(batches)}")
+        merge_user = (
+            f"{header}\n\n"
+            + render_xml_block(
+                "existing_card",
+                json.dumps(_compact(card), ensure_ascii=False),
+                provenance=pipeline_summary_provenance(stage="combining"),
+            )
+            + "\n\nFurther unit readings (JSON):\n"
+            + render_xml_block(
+                "unit_readings",
+                payload,
+                provenance=pipeline_summary_provenance(stage="reading"),
+            )
+            + "\n\nReturn the merged card."
+        )
         card = chat_json(
             project,
             load_prompt("card_merge"),
-            f"{header}\n\nExisting card (JSON):\n"
-            + json.dumps(_compact(card), ensure_ascii=False)
-            + f"\n\nFurther unit readings (JSON):\n{payload}"
-            + "\n\nReturn the merged card.",
+            merge_user,
             COMBINE_SCHEMA,
             think=True,
             stage="summarising",
@@ -546,7 +575,14 @@ def build_card(
         user = (
             f"Source: {_source_header(source)}\n"
             f"Unit {n + 1} of {len(units)}: {unit['title']} ({unit['loc_label']})\n\n"
-            f"{marked_text(unit['blocks'])}"
+            + render_xml_block(
+                "primary_source_unit",
+                marked_text(unit["blocks"]),
+                provenance=primary_excerpt_provenance(
+                    source_key=source["key"], verified=True
+                ),
+                loc=unit["loc_label"],
+            )
         )
         started = time.monotonic()
         output = chat_json(
@@ -700,15 +736,32 @@ def build_project_note(
         relevance = existing.get("relevance", [])
     elif questions:
         say("  relating to the project's open questions")
+        spec_prov = Provenance(
+            origin=Origin.PROJECT_SPEC,
+            epistemic_status=EpistemicStatus.AUTHORITATIVE,
+            voice=VoiceOwner.WRITER,
+        )
+        rel_user = (
+            render_xml_block(
+                "writer_project_spec",
+                project_text or "(project.md is empty)",
+                provenance=spec_prov,
+            )
+            + "\n\nOpen questions, with the labels to use:\n"
+            + "\n".join(f"Q{i + 1}: {q}" for i, q in enumerate(questions))
+            + "\n\n"
+            + render_xml_block(
+                "source_card",
+                json.dumps(card_record, indent=2, ensure_ascii=False),
+                provenance=pipeline_summary_provenance(
+                    stage="combining", source_key=source["key"]
+                ),
+            )
+        )
         rel = chat_json(
             project,
             load_prompt("card_relevance"),
-            "Project (project.md):\n"
-            + (project_text or "(project.md is empty)")
-            + "\n\nOpen questions, with the labels to use:\n"
-            + "\n".join(f"Q{i + 1}: {q}" for i, q in enumerate(questions))
-            + "\n\nSource card (JSON):\n"
-            + json.dumps(card_record, indent=2, ensure_ascii=False),
+            rel_user,
             RELEVANCE_SCHEMA,
             think=True,
             stage="summarising",

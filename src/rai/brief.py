@@ -1,19 +1,32 @@
-"""The shared session briefing, .rai/brief.md, loaded by every agent.
+"""ContextCompiler: builds .rai/brief.md deterministically from canonical state.
 
-Assembled deterministically from canonical state (no model call), so it is
-cheap to regenerate after any change. (Commit 5 upgrades this into the full
-XML ContextCompiler.)
+Every session briefing is compiled without an LLM call from canonical JSON,
+CommitmentsStore (Plane 1), KnowledgeStore (Plane 2), pending tend proposals,
+and project.md, with explicit XML tags and Provenance attributes separating
+writer authority, pipeline orientation summaries, and agent memory.
 """
 
 from __future__ import annotations
 
 import re
+from html import escape
 from pathlib import Path
 
 from .cards import read_json
 from .config import Project, estimate_tokens
 from .manuscript import chapter_json_path, draft_files
 from .memory import CommitmentsStore, KnowledgeStore, NodeLifecycle
+from .provenance import (
+    EpistemicStatus,
+    Origin,
+    Provenance,
+    VoiceOwner,
+    agent_memory_provenance,
+    pipeline_summary_provenance,
+    render_xml_block,
+    writer_prose_provenance,
+    writer_record_provenance,
+)
 from .status import Status, compute
 from .tending import pending_tend_plan
 
@@ -23,7 +36,7 @@ BUDGET_TOKENS = 3000
 def _stale_summary(status: Status) -> str:
     """Stale labels and reasons, keeping each item whole and counting the rest."""
     if not status.stale_notes:
-        return "- All notes are current."
+        return "All notes are current."
     details = status.stale_notes_detail
     shown: list[str] = []
     used = 0
@@ -40,7 +53,7 @@ def _stale_summary(status: Status) -> str:
     text = ", ".join(shown)
     if remaining:
         text += f" (+{remaining} more; see `rai status`)"
-    return "- STALE NOTES (treat with care; run `rai refresh`): " + text
+    return "STALE NOTES (treat with care; run `rai refresh`): " + text
 
 
 def _section(text: str, heading: str) -> str:
@@ -69,182 +82,304 @@ def _clip(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
 
 
-def _left_off(project: Project) -> str:
-    items = KnowledgeStore(project).episodes()
-    if not items:
-        return ""
-    last = items[0]
-    who = f" with the {last['agent']}" if last["agent"] else ""
-    lines = [
-        f"## Where we left off\n{last['date']}{who} ({last['id']}): "
-        + _clip(last["left_off"] or last["discussed"], 800)
-    ]
-    if last["understandings"]:
-        lines.append(
-            "New understandings then:\n"
-            + "\n".join(f"- {_clip(u, 200)}" for u in last["understandings"][:5])
-        )
-    if len(items) > 1:
-        lines.append(f'{len(items) - 1} earlier summaries: read_notes("sessions").')
-    return "\n".join(lines)
+class ContextCompiler:
+    """Deterministic compiler for `.rai/brief.md` within `BUDGET_TOKENS`."""
 
+    def __init__(self, project: Project) -> None:
+        self.project = project
+        self.commitments = CommitmentsStore(project)
+        self.knowledge = KnowledgeStore(project)
 
-def _decision_section(decisions: list[dict], limit: int) -> str:
-    lines = ["## Decisions"]
-    for decision in decisions:
-        text = _clip(" ".join(decision["text"].split()), limit)
-        refs = _clip(" ".join((decision.get("refs") or "").split()), 120)
-        lines.append(
-            f"- {decision['id']}: {text}" + (f" [{refs}]" if refs else "")
+    def _how_to_read_block(self) -> str:
+        prov = Provenance(
+            origin=Origin.PROJECT_SPEC,
+            epistemic_status=EpistemicStatus.AUTHORITATIVE,
+            voice=VoiceOwner.WRITER,
         )
-    return "\n".join(lines)
+        body = "\n".join(
+            [
+                "Generated deterministically by rai from canonical records; "
+                "orientation, not primary evidence.",
+                "- origin='writer_prose' / 'writer_record': authoritative writer "
+                "text, decisions, and writer reading log.",
+                "- origin='pipeline_summary' (epistemic_status='orientation_only'): "
+                "lossy model summaries of drafts or sources; never primary evidence "
+                "or a record of what the writer has read.",
+                "- origin='agent_memory' (epistemic_status='synthesis'): assistant "
+                "episodes and working-memory nodes (K*); verify claims with "
+                "read_location / deep_read and quotes with verify_quote.",
+            ]
+        )
+        return render_xml_block("how_to_read", body, provenance=prov)
+
+    def _thesis_block(self, project_md: str) -> str:
+        thesis = _section(project_md, "Thesis") or _first_paragraph(project_md)
+        return render_xml_block(
+            "writer_thesis",
+            escape(_clip(thesis or "project.md has no thesis yet.", 1200)),
+            provenance=writer_prose_provenance(),
+        )
+
+    def _draft_lines(self) -> list[str]:
+        lines: list[str] = []
+        for path in draft_files(self.project):
+            data = read_json(chapter_json_path(self.project, path))
+            arg = data.get("argument") or []
+            if arg and isinstance(arg[0], dict):
+                step = arg[0].get("step", "")
+                paras = arg[0].get("paras", "")
+                first = f"{step} (paras {paras})".strip()
+            else:
+                first = "(not mapped yet)"
+            lines.append(
+                render_xml_block(
+                    "draft",
+                    escape(first),
+                    file=self.project.rel(path),
+                    words=str(data.get("words", "?")),
+                )
+            )
+        return lines
+
+    def _draft_map_block(self, lines: list[str], *, truncated: bool = False) -> str:
+        prov = pipeline_summary_provenance(stage="manuscript")
+        if not lines:
+            content = (
+                "(more in the manuscript map)" if truncated else "No draft files yet."
+            )
+        else:
+            body = list(lines)
+            if truncated:
+                body.append("<!-- more in the manuscript map -->")
+            content = "\n".join(body)
+        return render_xml_block("draft_map", content, provenance=prov)
+
+    def _library_block(self, status: Status, corpus_json: dict) -> str:
+        prov = pipeline_summary_provenance(stage="corpus_map")
+        themes = [
+            t.get("name", "")
+            for t in (corpus_json.get("themes") or [])
+            if isinstance(t, dict) and t.get("name")
+        ]
+        inventory = str(corpus_json.get("inventory") or "").strip() or (
+            f"{status.sources} source{'s' if status.sources != 1 else ''} indexed."
+        )
+        lines = [render_xml_block("inventory", escape(inventory))]
+        assessment = str(corpus_json.get("overview") or "").strip()
+        if assessment:
+            lines.append(render_xml_block("coverage_assessment", escape(assessment)))
+        if themes:
+            lines.append(render_xml_block("themes", escape("; ".join(themes))))
+        return render_xml_block("library_inventory", "\n".join(lines), provenance=prov)
+
+    def _reading_log_block(self, status: Status) -> str:
+        reading = self.commitments.reading_statuses()
+        read_count = sum(
+            1 for item in reading.values() if item["status"] in {"read", "studied"}
+        )
+        skimmed = sum(1 for item in reading.values() if item["status"] == "skimmed")
+        if read_count or skimmed:
+            line = (
+                f"Writer only: {read_count} of {status.sources} read or "
+                f"studied, {skimmed} skimmed; unrecorded sources count as not read."
+            )
+        else:
+            line = "Writer only: none recorded; every source counts as not read."
+        return render_xml_block(
+            "writer_reading_log",
+            escape(line),
+            provenance=writer_record_provenance(),
+        )
+
+    def _state_block(self, status: Status) -> str:
+        claims = status.claims
+        by_status = ", ".join(
+            f"{n} {k}" for k, n in sorted(claims.get("by_status", {}).items())
+        )
+        claims_line = f"Claims: {claims.get('total', 0)} total"
+        if by_status:
+            claims_line += f"; {by_status}"
+        lines = [
+            f"- Unresolved objections: {status.open_objections}; "
+            f"decisions recorded: {status.decisions}",
+            f"- {claims_line}",
+            f"- Uncited empirical claims: {len(claims.get('uncited_empirical', []))}",
+        ]
+        if status.unknown_citations:
+            lines.append(
+                "- Draft citations with no matching source: "
+                + ", ".join(status.unknown_citations)
+            )
+        lines.append(f"- {_stale_summary(status)}")
+        return render_xml_block("state", escape("\n".join(lines)))
+
+    def _working_memory_block(self) -> str:
+        nodes = self.knowledge.nodes_state()
+        active = sum(
+            1 for n in nodes.values() if n.lifecycle == NodeLifecycle.ACTIVE
+        )
+        inactive = sum(
+            1 for n in nodes.values() if n.lifecycle != NodeLifecycle.ACTIVE
+        )
+        if active or inactive:
+            line = f"- {active} active"
+            if inactive:
+                line += f", {inactive} archived/superseded"
+            line += '. read_notes("notes") to survey; search_notes to find one.'
+        else:
+            line = "- No working notes yet."
+        return render_xml_block(
+            "working_memory",
+            escape(line),
+            provenance=agent_memory_provenance(),
+        )
+
+    def _pending_tend_block(self) -> str | None:
+        plan = pending_tend_plan(self.project)
+        if not plan:
+            return None
+        pending_cnt = sum(1 for op in plan.operations if op.status == "pending")
+        if not pending_cnt:
+            return None
+        return render_xml_block(
+            "pending_tend_plan",
+            escape(
+                f"Pending tend proposals: {pending_cnt} "
+                "(review via `rai tend` or `tend_memory`)."
+            ),
+            provenance=agent_memory_provenance(),
+            count=str(pending_cnt),
+        )
+
+    def _decisions_block(self, decisions: list[dict], limit: int) -> str:
+        lines: list[str] = []
+        for decision in decisions:
+            text = _clip(" ".join(decision["text"].split()), limit)
+            refs = _clip(" ".join((decision.get("refs") or "").split()), 120)
+            lines.append(
+                render_xml_block(
+                    "decision",
+                    escape(text),
+                    id=decision["id"],
+                    refs=refs or None,
+                )
+            )
+        return render_xml_block(
+            "writer_decisions",
+            "\n".join(lines),
+            provenance=writer_record_provenance(),
+        )
+
+    def _last_episode_block(self, left_off_limit: int = 800) -> str | None:
+        items = self.knowledge.episodes()
+        if not items:
+            return None
+        last = items[0]
+        who = f" with the {last['agent']}" if last["agent"] else ""
+        lines = [
+            f"{last['date']}{who} ({last['id']}): "
+            + _clip(last["left_off"] or last["discussed"], left_off_limit)
+        ]
+        if last["understandings"]:
+            lines.append(
+                "New understandings then:\n"
+                + "\n".join(f"- {_clip(u, 200)}" for u in last["understandings"][:5])
+            )
+        if len(items) > 1:
+            lines.append(f'{len(items) - 1} earlier summaries: read_notes("sessions").')
+        return render_xml_block(
+            "last_episode",
+            escape("\n".join(lines)),
+            provenance=agent_memory_provenance(),
+            id=last["id"],
+        )
+
+    def _where_to_look_block(self) -> str:
+        lines = [
+            "- read_notes: corpus_map, manuscript_map, chapter_note (file=), "
+            "claims, objections, decisions, reading, sources, candidates, "
+            "pairings, notes, pending_tend",
+            "- read_note (id) and search_notes: working notes are prior "
+            "synthesis (agent_memory), not source evidence",
+            '- read_notes("pairings"): sources already cited together in '
+            "notes, claims or reports",
+            "- read_card: a source's card (orientation_only); confirm text "
+            "with read_location / deep_read and quotes with verify_quote",
+            "- Writer decisions reach you only through conversation: record "
+            "them with tools as they are made",
+        ]
+        return render_xml_block("where_to_look", escape("\n".join(lines)))
+
+    def compile(self) -> str:
+        project_md = _read(self.project.project_md)
+        corpus_json = read_json(self.project.corpus_dir / "map.json")
+        status = compute(self.project)
+        draft_lines = self._draft_lines()
+        decisions = self.commitments.list_decisions()
+
+        sections: list[str] = [
+            self._how_to_read_block(),
+            self._thesis_block(project_md),
+        ]
+        draft_index = len(sections)
+        sections.append(self._draft_map_block(draft_lines))
+        sections.append(self._library_block(status, corpus_json))
+        sections.append(self._reading_log_block(status))
+        sections.append(self._state_block(status))
+        sections.append(self._working_memory_block())
+        if (tend := self._pending_tend_block()) is not None:
+            sections.append(tend)
+
+        decision_index: int | None = None
+        if decisions:
+            decision_index = len(sections)
+            sections.append(self._decisions_block(decisions, 240))
+
+        episode_index: int | None = None
+        if (last_ep := self._last_episode_block(800)) is not None:
+            episode_index = len(sections)
+            sections.append(last_ep)
+
+        sections.append(self._where_to_look_block())
+
+        def render() -> str:
+            return (
+                render_xml_block(
+                    "session_briefing",
+                    "\n\n".join(sections),
+                    project=self.project.name,
+                    title=self.project.title or self.project.name,
+                )
+                + "\n"
+            )
+
+        text = render()
+        while estimate_tokens(text) > BUDGET_TOKENS and draft_lines:
+            draft_lines = draft_lines[:-1]
+            sections[draft_index] = self._draft_map_block(draft_lines, truncated=True)
+            text = render()
+
+        if decision_index is not None:
+            for limit in (120, 60):
+                if estimate_tokens(text) <= BUDGET_TOKENS:
+                    break
+                sections[decision_index] = self._decisions_block(decisions, limit)
+                text = render()
+
+        if episode_index is not None:
+            for limit in (300, 120):
+                if estimate_tokens(text) <= BUDGET_TOKENS:
+                    break
+                ep = self._last_episode_block(limit)
+                if ep is not None:
+                    sections[episode_index] = ep
+                    text = render()
+
+        return text
 
 
 def build_brief(project: Project) -> str:
-    project_md = _read(project.project_md)
-    thesis = _section(project_md, "Thesis") or _first_paragraph(project_md)
-    corpus_json = read_json(project.corpus_dir / "map.json")
-    themes = [
-        t.get("name", "")
-        for t in (corpus_json.get("themes") or [])
-        if isinstance(t, dict) and t.get("name")
-    ]
-    status = compute(project)
-    commitments = CommitmentsStore(project)
-
-    draft_lines = []
-    for path in draft_files(project):
-        data = read_json(chapter_json_path(project, path))
-        arg = data.get("argument") or []
-        if arg and isinstance(arg[0], dict):
-            step = arg[0].get("step", "")
-            paras = arg[0].get("paras", "")
-            first = f"{step} (paras {paras})".strip()
-        else:
-            first = "(not mapped yet)"
-        draft_lines.append(
-            f"- {project.rel(path)} [{data.get('words', '?')} words]: {first}"
-        )
-
-    claims = status.claims
-    stale = _stale_summary(status)
-    reading = commitments.reading_statuses()
-    read_count = sum(
-        1 for item in reading.values() if item["status"] in {"read", "studied"}
-    )
-    skimmed = sum(1 for item in reading.values() if item["status"] == "skimmed")
-    if read_count or skimmed:
-        reading_line = (
-            f"- Reading (writer only): {read_count} of {status.sources} read or "
-            f"studied, {skimmed} skimmed; unrecorded sources count as not read."
-        )
-    else:
-        reading_line = (
-            "- Reading (writer only): none recorded; every source counts as not read."
-        )
-    inventory = str(corpus_json.get("inventory") or "").strip()
-    assessment = str(corpus_json.get("overview") or "").strip()
-    library = "## Library\n" + (
-        inventory
-        or f"{status.sources} source{'s' if status.sources != 1 else ''} indexed."
-    )
-    if assessment:
-        library += "\n" + assessment
-    if themes:
-        library += f"\nThemes: {'; '.join(themes)}."
-    library += "\n" + reading_line
-    thesis_section = "## Thesis\n" + _clip(
-        thesis or "project.md has no thesis yet.", 1200
-    )
-    draft_section = "## Draft\n" + ("\n".join(draft_lines) or "No draft files yet.")
-    parts = [
-        f"# Briefing: {project.title or project.name}",
-        "## How to read this briefing\n"
-        "Generated by rai from the project's records; orientation, not evidence.\n"
-        "- Thesis: the writer's words. Draft lines: model-generated summaries of the "
-        "writer's draft.\n"
-        "- Library: inventory of ingested sources. The coverage assessment is a "
-        "model's estimate of what the library holds, not a record of what the writer "
-        "has read.\n"
-        "- Reading is the writer's status only. Decisions are the writer's; "
-        "objections are Sparring's; sessions, reports and notes are agents'.\n"
-        "- Confirm facts with read_location and quotations with verify_quote.",
-        thesis_section,
-    ]
-    draft_index = len(parts)
-    parts.append(draft_section)
-    parts += [
-        library,
-        "## State\n"
-        + f"- Unresolved objections: {status.open_objections}; "
-        + f"decisions recorded: {status.decisions}\n"
-        + f"- Claims: {claims.get('total', 0)} total; "
-        + ", ".join(f"{n} {k}" for k, n in sorted(claims.get("by_status", {}).items()))
-        + f"\n- Uncited empirical claims: {len(claims.get('uncited_empirical', []))}\n"
-        + (
-            "- Draft citations with no matching source: "
-            + ", ".join(status.unknown_citations)
-            + "\n"
-            if status.unknown_citations
-            else ""
-        )
-        + stale,
-    ]
-    nodes = KnowledgeStore(project).nodes_state()
-    active_notes = sum(
-        1 for n in nodes.values() if n.lifecycle == NodeLifecycle.ACTIVE
-    )
-    inactive_notes = sum(
-        1 for n in nodes.values() if n.lifecycle != NodeLifecycle.ACTIVE
-    )
-    if active_notes or inactive_notes:
-        line = f"- {active_notes} active"
-        if inactive_notes:
-            line += f", {inactive_notes} archived/superseded"
-        line += '. read_notes("notes") to survey; search_notes to find one.'
-    else:
-        line = "- No working notes yet."
-    plan = pending_tend_plan(project)
-    if plan:
-        pending_cnt = sum(1 for op in plan.operations if op.status == "pending")
-        if pending_cnt:
-            line += f"\n- Pending tend proposals: {pending_cnt} (review via rai tend)."
-    parts.append("## Working notes\n" + line)
-    decisions = commitments.list_decisions()
-    decision_index: int | None = None
-    if decisions:
-        decision_index = len(parts)
-        parts.append(_decision_section(decisions, 240))
-    where_index = len(parts)
-    parts.append(
-        "## Where to look\n"
-        "- read_notes: corpus_map, manuscript_map, chapter_note (file=), claims, "
-        "objections, decisions, reading, sources, candidates, pairings, notes, "
-        "pending_tend\n"
-        "- read_note (id) and search_notes: working notes are prior thinking, "
-        "not source evidence\n"
-        '- read_notes("pairings"): sources already cited together in notes, '
-        "claims or reports\n"
-        "- read_card: a source's card\n"
-        "- The writer's decisions reach you only through conversation: record "
-        "them with the tools as they are made"
-    )
-    latest = _left_off(project)
-    if latest:
-        parts.insert(where_index, latest)
-    text = "\n\n".join(parts) + "\n"
-    while estimate_tokens(text) > BUDGET_TOKENS and draft_lines:
-        draft_lines = draft_lines[:-1]
-        parts[draft_index] = "## Draft\n" + "\n".join(
-            draft_lines + ["- (more in the map)"]
-        )
-        text = "\n\n".join(parts) + "\n"
-    if decision_index is not None:
-        for limit in (120, 60):
-            if estimate_tokens(text) <= BUDGET_TOKENS:
-                break
-            parts[decision_index] = _decision_section(decisions, limit)
-            text = "\n\n".join(parts) + "\n"
+    text = ContextCompiler(project).compile()
     project.brief_path.parent.mkdir(parents=True, exist_ok=True)
     project.brief_path.write_text(text, encoding="utf-8")
     return text

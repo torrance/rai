@@ -113,7 +113,10 @@ def test_record_decision_refreshes_the_briefing(project):
     server = make_server(project)
     call(server, "record_decision", text="Keep the Weber comparison", refs="ch. 3")
     brief = project.brief_path.read_text()
-    assert "- D1: Keep the Weber comparison [ch. 3]" in brief
+    assert (
+        '<decision id="D1" refs="ch. 3">\nKeep the Weber comparison\n</decision>'
+        in brief
+    )
     call(server, "revoke_decision", decision_id="D1")
     assert "Keep the Weber comparison" not in project.brief_path.read_text()
 

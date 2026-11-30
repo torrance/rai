@@ -349,12 +349,13 @@ def test_the_survey_and_full_node_views(project):
 
 
 def test_the_briefing_carries_only_a_count_and_pointer(project):
-    assert "## Working notes" in build_brief(project)
-    assert "No working notes yet" in build_brief(project)
+    brief = build_brief(project)
+    assert "<working_memory " in brief
+    assert "No working notes yet" in brief
     note(project)
     text = build_brief(project)
     assert "- 1 active" in text
-    assert 'read_notes("notes")' in text
+    assert 'read_notes(&quot;notes&quot;)' in text or 'read_notes("notes")' in text
     assert "Abolish markets" not in text
     KnowledgeStore(project).archive_node("K1")
     assert "- 0 active, 1 archived/superseded" in build_brief(project)

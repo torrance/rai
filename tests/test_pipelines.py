@@ -327,10 +327,12 @@ def test_brief_marks_provenance_and_writer_reading(project):
     store.close()
     CommitmentsStore(project).set_reading_status("x", "read")
     text = build_brief(project)
-    assert "## How to read this briefing" in text
-    assert "coverage assessment is a model's estimate" in text
-    assert "Reading (writer only): 1 of 1 read or studied" in text
-    assert "## Library" in text
+    assert "<how_to_read " in text
+    assert 'origin="pipeline_summary"' in text
+    assert 'epistemic_status="orientation_only"' in text
+    assert "<writer_reading_log " in text
+    assert "Writer only: 1 of 1 read or studied" in text
+    assert "<library_inventory " in text
 
 
 def test_reading_list_says_it_is_not_a_reading_record(project):

@@ -289,7 +289,7 @@ def test_sessions_view_says_so_when_there_are_none(project):
 
 # Briefing --------------------------------------------------------------------
 def test_the_briefing_says_where_we_left_off(project):
-    assert "Where we left off" not in build_brief(project)
+    assert "<last_episode" not in build_brief(project)
     episode(project)
     episode(
         project,
@@ -298,11 +298,12 @@ def test_the_briefing_says_where_we_left_off(project):
         understandings=["Rosenblat is the key seed.", "Two seeds overlap."],
     )
     text = build_brief(project)
-    assert "## Where we left off" in text
+    assert "<last_episode " in text
+    assert 'origin="agent_memory"' in text
     assert "with the assistant (K2): Chasing the second seed." in text
     assert "- Rosenblat is the key seed." in text
     assert "1 earlier summaries" in text
-    assert text.index("## Where we left off") < text.index("## Where to look")
+    assert text.index("<last_episode ") < text.index("<where_to_look>")
     assert "Rewriting para 14" not in text
 
 
@@ -313,11 +314,14 @@ def test_the_briefing_includes_all_active_decisions(project):
     temporary = cs.record_decision("Temporary choice")
     cs.revoke_decision(temporary["id"])
     text = build_brief(project)
-    assert "## Decisions" in text
-    assert "- D1: Keep the Weber comparison [ch. 3]" in text
-    assert "- D2: Drop the survey" in text
+    assert "<writer_decisions " in text
+    assert (
+        '<decision id="D1" refs="ch. 3">\nKeep the Weber comparison\n</decision>'
+        in text
+    )
+    assert '<decision id="D2">\nDrop the survey\n</decision>' in text
     assert "Temporary choice" not in text
-    assert text.index("## Decisions") < text.index("## Where to look")
+    assert text.index("<writer_decisions ") < text.index("<where_to_look>")
 
 
 def test_many_long_decisions_stay_within_the_briefing_budget(project):
@@ -326,7 +330,7 @@ def test_many_long_decisions_stay_within_the_briefing_budget(project):
         cs.record_decision(f"Decision {n} " + "word " * 300)
     text = build_brief(project)
     assert estimate_tokens(text) < BUDGET_TOKENS
-    assert "D1:" in text and "D30:" in text
+    assert 'id="D1"' in text and 'id="D30"' in text
 
 
 def test_a_very_long_episode_is_clipped_in_the_briefing(project):

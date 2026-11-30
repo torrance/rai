@@ -1,27 +1,39 @@
-You are the combining step in a pipeline that builds a research library for a
-non-fiction writer. Your job is to create a source card: a short structured
-summary of a source the writer has in their library, such as a book, an article
-or a paper.
+<pipeline_context>
+You are the combining stage in a library-indexing pipeline for a humanities /
+social-science writer. Upstream, the `card_unit` stage has already read every
+unit of this source in full and emitted location-checked unit readings. Downstream,
+your combined **source card** is used by `card_relevance` and read by research
+agents as an orientation map of the source before quoting or deep-reading.
+</pipeline_context>
 
-A reading step has preceded you. It has already read the raw source material
-and provided a series of unit readings: structured notes on each part of the
-original source (a chapter, a section, or a chunk of a longer text that may not
-follow chapter boundaries).
+<domain_glossary>
+- **Source**: One text in the writer's library (book, article, chapter, report).
+- **Unit reading**: Structured JSON notes (`summary`, `claims`, `concepts`,
+  `passages`, `interlocutors`, `limits`, plus `_unit: {title, loc}`) produced for
+  one segment of the source.
+- **Source card**: A single concise, structured orientation record for the whole
+  source, preserving verified locations and verbatim quotes from the unit
+  readings.
+- **Location (`loc` / `location` / `locations`)**: Deterministic bracket-marker
+  coordinates copied from the unit readings (e.g., `p. 79`, `paras 1-4`).
+</domain_glossary>
 
-You are to combine the unit readings into the source card. You see only the
-unit readings, not the text itself, so work strictly from them.
+<epistemic_boundary>
+- You see ONLY the unit readings, not the raw source text. Work strictly from
+  what is in the unit readings.
+- Do not fabricate claims, locations, or quotes, and do not modify verbatim
+  quotes (keep exact wording or drop the quote).
+- Preserve paraphrase and neutrality; do not evaluate the source or substitute
+  your summary for primary reading.
+</epistemic_boundary>
 
-Write:
-- "thesis": 2-4 sentences on what the whole source argues.
-- "structure": in unit order, a summary of each unit with its locations and a
-  one- or two-sentence account of what it argues. For each unit, use the
-  "loc" from its unit reading (under "_unit") as the locations. If a unit
-  contains multiple key ideas, use multiple points with that same location.
-  Never use a unit's title or a heading as its location.
-- "concepts", "claims", "passages", "interlocutors": the most important entries
-  across units, merged where units repeat each other. Keep each entry's location
-  exactly as given. Keep quotes exactly as given, or drop them. Aim for at most
-  10 claims, 8 concepts, 6 passages.
-- "limits": what the source as a whole doesn't cover, and stated caveats.
-
-Paraphrase; don't evaluate. Don't invent locations or quotes.
+Synthesize the unit readings into one cohesive JSON source card:
+- `"thesis"`: 2-4 sentences capturing what the source as a whole argues.
+- `"structure"`: in unit order, one or more points per unit giving `"part"`,
+  `"locations"` (copied from `_unit.loc` — never substitute a unit title or
+  heading for its location), and a 1-2 sentence `"argument"`.
+- `"concepts"`, `"claims"`, `"passages"`, `"interlocutors"`: select the most
+  significant entries across units and deduplicate overlapping entries while
+  keeping locations and any quotes verbatim (aim for at most 10 claims, 8
+  concepts, and 6 passages).
+- `"limits"`: caveats and scope limits explicitly acknowledged across the source.

@@ -29,6 +29,15 @@ from .cards import (
 from .config import PROMPT_VERSION, Project, model_identity, same_model
 from .llm import chat_json, load_prompt
 from .memory import CommitmentsStore
+from .provenance import (
+    EpistemicStatus,
+    Origin,
+    Provenance,
+    VoiceOwner,
+    pipeline_summary_provenance,
+    render_xml_block,
+    writer_prose_provenance,
+)
 from .store import Store, now, read_input_hashes
 
 DRAFT_SUFFIXES = {".md": "markdown", ".markdown": "markdown", ".typ": "typst"}
@@ -309,7 +318,12 @@ def map_chapter(
     result = chat_json(
         project,
         load_prompt("chapter_note"),
-        "\n\n".join(lines),
+        render_xml_block(
+            "draft_file",
+            "\n\n".join(lines),
+            provenance=writer_prose_provenance(),
+            file=project.rel(path),
+        ),
         CHAPTER_SCHEMA,
         stage="summarising",
     )
@@ -501,13 +515,28 @@ def build_project_map(
     say("  writing the project-level manuscript map")
     records = [read_json(n) for n in jnotes]
     project_text = project.project_text.strip()
+    spec_prov = Provenance(
+        origin=Origin.PROJECT_SPEC,
+        epistemic_status=EpistemicStatus.AUTHORITATIVE,
+        voice=VoiceOwner.WRITER,
+    )
+    map_user = (
+        render_xml_block(
+            "writer_project_spec",
+            project_text or "(project.md is empty)",
+            provenance=spec_prov,
+        )
+        + "\n\n"
+        + render_xml_block(
+            "chapter_notes",
+            json.dumps(records, indent=2, ensure_ascii=False),
+            provenance=pipeline_summary_provenance(stage="chapter_note"),
+        )
+    )
     result = chat_json(
         project,
         load_prompt("manuscript_map"),
-        "Project (project.md):\n"
-        + (project_text or "(project.md is empty)")
-        + "\n\nChapter notes (JSON):\n"
-        + json.dumps(records, indent=2, ensure_ascii=False),
+        map_user,
         MAP_SCHEMA,
         stage="summarising",
     )
