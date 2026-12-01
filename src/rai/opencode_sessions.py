@@ -15,7 +15,7 @@ import os
 import shutil
 import subprocess
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -25,6 +25,12 @@ if TYPE_CHECKING:
     from .wrap_recover import Turn
 
 WRAP_TOOLS = {"rai_wrap_session", "wrap_session"}
+# How far back to look for sessions that ended without /wrap.
+RECENT = timedelta(days=30)
+# A session this slight (one line, a smoke test) is not worth recovering.
+SUBSTANTIAL_TURNS = 2
+SUBSTANTIAL_CHARS = 200
+CACHE_NAME = "opencode_sessions.json"
 
 
 class OpenCodeUnavailable(RuntimeError):
@@ -214,13 +220,125 @@ def called_wrap(data: dict) -> bool:
     return False
 
 
+def _cache_path(project: Project) -> Path:
+    return project.state_dir / CACHE_NAME
+
+
+def _load_cache(project: Project) -> dict[str, dict[str, Any]]:
+    try:
+        data = json.loads(_cache_path(project).read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _save_cache(project: Project, cache: dict[str, dict[str, Any]]) -> None:
+    path = _cache_path(project)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(cache, indent=2), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def recorded_sessions(project: Project) -> set[str]:
+    """Session ids already on an episode, active or superseded."""
+    from .memory import KnowledgeStore
+
+    return {
+        e["session"]
+        for e in KnowledgeStore(project).episodes(include_superseded=True)
+        if e["session"]
+    }
+
+
+def verdict(export: dict) -> tuple[bool, bool]:
+    """(ran /wrap, worth recovering) for an exported session."""
+    mine = [t for t in export_turns(export) if t.who == "writer"]
+    substantial = (
+        len(mine) >= SUBSTANTIAL_TURNS
+        or sum(len(t.text) for t in mine) >= SUBSTANTIAL_CHARS
+    )
+    return called_wrap(export), substantial
+
+
+def _recent_unrecorded(
+    project: Project, now: datetime | None
+) -> list[SessionInfo]:
+    cutoff = (now or datetime.now(UTC)) - RECENT
+    done = recorded_sessions(project)
+    return [
+        s
+        for s in project_sessions(project)
+        if s.updated is not None and s.updated >= cutoff and s.id not in done
+    ]
+
+
+def _stamp(s: SessionInfo) -> str:
+    return s.updated.isoformat() if s.updated else ""
+
+
+def unwrapped_sessions(
+    project: Project, *, limit: int = 10, now: datetime | None = None
+) -> list[SessionInfo]:
+    """Recent sessions of this project that ended without /wrap and were not slight.
+
+    Looks at the `limit` most recent sessions not already recorded on an episode.
+    Each is exported once and the verdict cached in `.rai/opencode_sessions.json`; it
+    is exported again only if its `updated` time changes. Raises
+    OpenCodeUnavailable if the session list cannot be had; a session that cannot be
+    exported is skipped.
+    """
+    cache = _load_cache(project)
+    out: list[SessionInfo] = []
+    changed = False
+    for s in _recent_unrecorded(project, now)[:limit]:
+        entry = cache.get(s.id)
+        if not (entry and _stamp(s) and entry.get("updated") == _stamp(s)):
+            try:
+                wrapped, substantial = verdict(export_session(project, s.id))
+            except OpenCodeUnavailable:
+                continue
+            entry = {
+                "updated": _stamp(s),
+                "wrapped": wrapped,
+                "substantial": substantial,
+            }
+            cache[s.id] = entry
+            changed = True
+        if not entry["wrapped"] and entry["substantial"]:
+            out.append(s)
+    if changed:
+        _save_cache(project, cache)
+    return out
+
+
+def cached_unwrapped(
+    project: Project, *, now: datetime | None = None
+) -> list[SessionInfo]:
+    """The same, from the cache alone (one `session list`, no exports): fast
+    enough for `rai open`. Sessions not yet in the cache are not counted."""
+    cache = _load_cache(project)
+    return [
+        s
+        for s in _recent_unrecorded(project, now)
+        if (entry := cache.get(s.id))
+        and _stamp(s)
+        and entry.get("updated") == _stamp(s)
+        and not entry.get("wrapped")
+        and entry.get("substantial")
+    ]
+
+
 __all__ = [
     "OpenCodeUnavailable",
     "SessionInfo",
+    "cached_unwrapped",
     "called_wrap",
     "current_session_id",
     "export_session",
     "export_turns",
     "list_sessions",
     "project_sessions",
+    "unwrapped_sessions",
+    "verdict",
 ]

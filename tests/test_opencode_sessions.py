@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import subprocess
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -280,3 +280,318 @@ def test_an_explicit_session_is_kept_and_not_marked_inferred(
     node = KnowledgeStore(project).node("K1")
     assert node.session == "ses_given"
     assert "session_inferred" not in node.episode
+
+
+# Recovering a session by id, and reporting the ones that ended without /wrap -------
+from typer.testing import CliRunner  # noqa: E402
+
+from rai.cli import app  # noqa: E402
+from rai.memory import KnowledgeStore  # noqa: E402
+
+runner = CliRunner()
+
+LONG = "I think autonomy is something platforms ration out, and I want to say why. " * 3
+
+
+def make_export(sid, user_texts, *, wrapped=False, project=None):
+    messages = []
+    for n, text in enumerate(user_texts):
+        messages.append({"id": f"u{n}", "type": "user", "text": text})
+        messages.append({"id": f"a{n}", "type": "assistant", "agent": "peer",
+                         "content": [{"type": "text", "text": f"Reply {n}."}]})
+    if wrapped:
+        messages.append({"id": "w", "type": "assistant", "content": [
+            {"type": "tool", "id": "t", "name": "rai_wrap_session"}]})
+    return {"info": {"id": sid, "title": sid}, "messages": messages}
+
+
+def session(project, sid, updated, title=None):
+    return {"id": sid, "title": title or sid, "updated": updated,
+            "created": updated - 600000, "directory": str(project.root)}
+
+
+# Epoch milliseconds, newest first.
+T0 = int(datetime(2026, 11, 28, tzinfo=UTC).timestamp() * 1000)
+NOW = datetime(2026, 12, 1, tzinfo=UTC)
+
+REPLY = {
+    "title": "Recovered session",
+    "discussed": "Autonomy and rationing.",
+    "understandings": [],
+    "left_off": "Redraft chapter 2.",
+    "possible_commitments": [],
+}
+
+
+def recovering(monkeypatch):
+    monkeypatch.setattr(
+        "rai.wrap_recover.chat_json", lambda *a, **k: REPLY
+    )
+
+
+def wrap_cli(project, *args):
+    return runner.invoke(app, ["--project", str(project.root), "wrap", *args])
+
+
+def test_from_session_records_an_episode_with_that_session(
+    project, fake_ollama, monkeypatch
+):
+    recovering(monkeypatch)
+    FakeOpenCode(monkeypatch, project)
+    out = wrap_cli(project, "--from-session", "ses_b")
+    assert out.exit_code == 0, out.output
+    assert "Recorded K1 from 2 turns." in out.output
+    node = KnowledgeStore(project).node("K1")
+    assert node.session == "ses_b" and node.author == "pipeline"
+    assert "session_inferred" not in node.episode
+
+
+def test_a_session_already_recorded_is_refused(project, fake_ollama, monkeypatch):
+    recovering(monkeypatch)
+    FakeOpenCode(monkeypatch, project)
+    assert wrap_cli(project, "--from-session", "ses_b").exit_code == 0
+    again = wrap_cli(project, "--from-session", "ses_b")
+    assert again.exit_code == 1 and "already recorded as K1" in again.output
+    assert len(KnowledgeStore(project).episodes()) == 1
+    # Superseded episodes count too: the session was recorded once.
+    KnowledgeStore(project).archive_node("K1")
+    assert "already recorded as K1" in wrap_cli(
+        project, "--from-session", "ses_b"
+    ).output
+
+
+def test_a_session_that_ran_wrap_is_refused_unless_forced(
+    project, fake_ollama, monkeypatch
+):
+    recovering(monkeypatch)
+    wrapped = make_export("ses_w", ["Hello there.", "And again."], wrapped=True)
+    FakeOpenCode(
+        monkeypatch,
+        project,
+        listing=[session(project, "ses_w", T0)],
+        exports={"ses_w": wrapped},
+    )
+    out = wrap_cli(project, "--from-session", "ses_w")
+    assert out.exit_code == 1 and "ran /wrap; nothing to recover" in out.output
+    assert not KnowledgeStore(project).episodes()
+    assert wrap_cli(project, "--from-session", "ses_w", "--force").exit_code == 0
+    assert KnowledgeStore(project).node("K1").session == "ses_w"
+
+
+def test_latest_skips_wrapped_trivial_and_recorded_sessions(
+    project, fake_ollama, monkeypatch
+):
+    recovering(monkeypatch)
+    listing = [
+        session(project, "ses_wrapped", T0 + 5000),
+        session(project, "ses_empty", T0 + 4000),
+        session(project, "ses_wanted", T0 + 3000),
+        session(project, "ses_older", T0 + 2000),
+    ]
+    exports = {
+        "ses_wrapped": make_export("ses_wrapped", ["a", "b"], wrapped=True),
+        "ses_empty": {"info": {"id": "ses_empty"}, "messages": [
+            {"type": "idle"}]},  # no user turn
+        "ses_wanted": make_export("ses_wanted", ["Let's think.", "More."]),
+        "ses_older": make_export("ses_older", ["Older."]),
+    }
+    FakeOpenCode(monkeypatch, project, listing=listing, exports=exports)
+    out = wrap_cli(project, "--from-session", "latest")
+    assert out.exit_code == 0, out.output
+    assert KnowledgeStore(project).node("K1").session == "ses_wanted"
+    # Run again: the one just recorded is skipped, so the next candidate is chosen.
+    assert wrap_cli(project, "--from-session", "latest").exit_code == 0
+    assert KnowledgeStore(project).node("K2").session == "ses_older"
+    last = wrap_cli(project, "--from-session", "latest")
+    assert last.exit_code == 1 and "No session without /wrap" in last.output
+
+
+def test_an_export_file_works_with_from_file_and_names_its_session(
+    project, fake_ollama, monkeypatch, tmp_path
+):
+    recovering(monkeypatch)
+    dump = tmp_path / "t.json"
+    dump.write_text(json.dumps(export_fixture(project)))
+    out = wrap_cli(project, "--from-file", str(dump))
+    assert out.exit_code == 0 and "from 2 turns" in out.output
+    assert KnowledgeStore(project).node("K1").session == "ses_b"
+    # The same dump again is recognised, and --session overrides the name.
+    again = wrap_cli(project, "--from-file", str(dump))
+    assert "already recorded as K1" in again.output
+    other = wrap_cli(project, "--from-file", str(dump), "--session", "ses_other")
+    assert other.exit_code == 0
+    assert KnowledgeStore(project).node("K2").session == "ses_other"
+
+
+def test_exactly_one_source_must_be_given(project, tmp_path):
+    neither = wrap_cli(project)
+    assert neither.exit_code == 1 and "exactly one" in neither.output
+    both = wrap_cli(project, "--from-file", str(tmp_path / "x"),
+                    "--from-session", "latest")
+    assert both.exit_code == 1 and "exactly one" in both.output
+
+
+def test_without_opencode_from_session_points_at_from_file(project, monkeypatch):
+    out = wrap_cli(project, "--from-session", "ses_b")  # no binary (conftest)
+    assert out.exit_code == 1
+    assert "not on PATH" in out.output
+    assert "opencode session export <id> > file.json" in out.output
+
+
+def make_listing(project):
+    return {
+        "listing": [
+            session(project, "ses_new", T0 + 3000, "Fresh"),
+            session(project, "ses_wrapped", T0 + 2000, "Wrapped"),
+            session(project, "ses_smoke", T0 + 1000, "Smoke test"),
+            session(project, "ses_old", int((NOW.timestamp() - 40 * 86400) * 1000),
+                    "Too old"),
+        ],
+        "exports": {
+            "ses_new": make_export("ses_new", ["First thought.", "Second thought."]),
+            "ses_wrapped": make_export("ses_wrapped", ["a", "b"], wrapped=True),
+            "ses_smoke": make_export("ses_smoke", ["hi"]),
+            "ses_old": make_export("ses_old", [LONG]),
+        },
+    }
+
+
+def exports_made(fake):
+    return [c[2] for c in fake.calls if c[:2] == ["session", "export"]]
+
+
+def test_unwrapped_sessions_skip_wrapped_slight_old_and_recorded_ones(
+    project, fake_ollama, monkeypatch
+):
+    fake = FakeOpenCode(monkeypatch, project, **make_listing(project))
+    found = oc.unwrapped_sessions(project, now=NOW)
+    assert [s.id for s in found] == ["ses_new"]
+    assert sorted(exports_made(fake)) == ["ses_new", "ses_smoke", "ses_wrapped"]
+    # One long message counts as substantial (200 characters).
+    fake.exports["ses_smoke"] = make_export("ses_smoke", [LONG])
+    fake.listing[2]["updated"] += 1  # it changed, so it is looked at again
+    assert [s.id for s in oc.unwrapped_sessions(project, now=NOW)] == [
+        "ses_new",
+        "ses_smoke",
+    ]
+    # Once recorded on an episode, a session is no longer reported.
+    KnowledgeStore(project).record_episode("d", [], "l", session="ses_new")
+    assert [s.id for s in oc.unwrapped_sessions(project, now=NOW)] == ["ses_smoke"]
+
+
+def test_the_cache_is_used_until_a_session_is_updated(
+    project, fake_ollama, monkeypatch
+):
+    fake = FakeOpenCode(monkeypatch, project, **make_listing(project))
+    oc.unwrapped_sessions(project, now=NOW)
+    cache_file = project.state_dir / "opencode_sessions.json"
+    cache = json.loads(cache_file.read_text())
+    assert cache["ses_new"]["wrapped"] is False and cache["ses_new"]["substantial"]
+    assert cache["ses_wrapped"]["wrapped"] is True
+    assert not list(project.state_dir.glob("*.tmp"))  # written atomically
+
+    fake.calls.clear()
+    assert [s.id for s in oc.unwrapped_sessions(project, now=NOW)] == ["ses_new"]
+    assert exports_made(fake) == []  # nothing changed: no exports at all
+    # One session is updated (it was wrapped since): only it is exported again.
+    fake.listing[0]["updated"] += 60000
+    fake.exports["ses_new"] = make_export(
+        "ses_new", ["First.", "Second."], wrapped=True
+    )
+    assert oc.unwrapped_sessions(project, now=NOW) == []
+    assert exports_made(fake) == ["ses_new"]
+
+
+def test_the_limit_bounds_how_many_sessions_are_exported(
+    project, fake_ollama, monkeypatch
+):
+    listing = [session(project, f"s{n}", T0 + n) for n in range(15)]
+    exports = {f"s{n}": make_export(f"s{n}", ["x", "y"]) for n in range(15)}
+    fake = FakeOpenCode(monkeypatch, project, listing=listing, exports=exports)
+    found = oc.unwrapped_sessions(project, limit=4, now=NOW - timedelta(days=1))
+    assert len(found) == 4 and [s.id for s in found] == ["s14", "s13", "s12", "s11"]
+    assert len(exports_made(fake)) == 4
+
+
+def test_a_session_that_cannot_be_exported_is_skipped(
+    project, fake_ollama, monkeypatch
+):
+    data = make_listing(project)
+    del data["exports"]["ses_new"]  # `export` fails for it
+    FakeOpenCode(monkeypatch, project, **data)
+    assert oc.unwrapped_sessions(project, now=NOW) == []
+
+
+def test_status_lists_the_sessions_that_ended_without_a_wrap(
+    project, fake_ollama, monkeypatch
+):
+    data = make_listing(project)
+    FakeOpenCode(monkeypatch, project, **data)
+    monkeypatch.setattr(oc, "datetime", _FrozenDatetime)
+    out = runner.invoke(app, ["--project", str(project.root), "status"])
+    assert out.exit_code == 0, out.output
+    assert "1 session(s) ended without /wrap: ses_new (Fresh, 2026-11-28)" in out.output
+    assert "Recover with `rai wrap --from-session <id>`." in out.output
+
+
+class _FrozenDatetime(datetime):
+    @classmethod
+    def now(cls, tz=None):
+        return NOW
+
+
+def test_status_says_nothing_when_opencode_is_unavailable(project, fake_ollama):
+    out = runner.invoke(app, ["--project", str(project.root), "status"])
+    assert out.exit_code == 0 and "ended without /wrap" not in out.output
+
+
+def test_open_mentions_waiting_sessions_from_the_cache_without_exporting(
+    project, fake_ollama, monkeypatch, tmp_path
+):
+    import rai.cli as cli
+
+    fake = FakeOpenCode(monkeypatch, project, **make_listing(project))
+    monkeypatch.setattr(oc, "datetime", _FrozenDatetime)
+    # Nothing is cached yet, so `open` has nothing to say (and makes no export).
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(cli, "_opencode_info", lambda: (True, 2, "2.3.2"))
+    monkeypatch.setattr(cli.shutil, "which", lambda name: "/bin/opencode")
+    monkeypatch.setattr(cli.os, "execv", lambda binary, args: None)
+    first = runner.invoke(app, ["--project", str(project.root), "open"])
+    assert "ended without /wrap" not in first.output and exports_made(fake) == []
+
+    oc.unwrapped_sessions(project, now=NOW)  # what `rai status` does
+    fake.calls.clear()
+    out = runner.invoke(app, ["--project", str(project.root), "open"])
+    assert out.exit_code == 0, out.output
+    assert "1 earlier session(s) ended without /wrap; see `rai status`." in out.output
+    assert exports_made(fake) == []  # the cache and one `session list`, no more
+    assert fake.calls == [["session", "list", "--format", "json"]]
+
+
+def test_open_stays_quiet_when_opencode_cannot_be_asked(
+    project, fake_ollama, monkeypatch, tmp_path
+):
+    import rai.cli as cli
+
+    FakeOpenCode(monkeypatch, project, fail="boom")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(cli, "_opencode_info", lambda: (True, 2, "2.3.2"))
+    monkeypatch.setattr(cli.shutil, "which", lambda name: "/bin/opencode")
+    monkeypatch.setattr(cli.os, "execv", lambda binary, args: None)
+    out = runner.invoke(app, ["--project", str(project.root), "open"])
+    assert out.exit_code == 0 and "ended without /wrap" not in out.output
+
+
+def test_none_of_this_runs_on_the_briefing_path():
+    import inspect
+
+    import rai.brief as brief_module
+    import rai.server as server_module
+    import rai.status as status_module
+
+    for module in (brief_module, status_module):
+        assert "unwrapped_sessions" not in inspect.getsource(module)
+        assert "cached_unwrapped" not in inspect.getsource(module)
+    # The server asks OpenCode in exactly one place: inferring a wrap's session.
+    assert inspect.getsource(server_module).count("current_session_id(") == 1

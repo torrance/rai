@@ -61,15 +61,31 @@ class Turn:
     text: str
 
 
+def exported_session_id(path: Path) -> str:
+    """The session id inside an `opencode session export` dump, else ""."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return ""
+    info = data.get("info") if isinstance(data, dict) else None
+    return str(info.get("id") or "") if isinstance(info, dict) else ""
+
+
 def load_transcript(path: Path) -> list[Turn]:
-    """Read a transcript: a JSON list (or {"messages": [...]}) or JSON lines of
-    {"role": ..., "text" | "content": ...}. `user`/`writer` turns are the writer's;
+    """Read a transcript: a JSON list (or {"messages": [...]}), JSON lines of
+    {"role": ..., "text" | "content": ...}, or an `opencode session export` dump
+    (an object with `info` and `messages`). `user`/`writer` turns are the writer's;
     everything else is the agent's."""
     raw = path.read_text(encoding="utf-8").strip()
     try:
         data: Any = json.loads(raw)
     except json.JSONDecodeError:
         data = [json.loads(line) for line in raw.splitlines() if line.strip()]
+    if isinstance(data, dict) and "info" in data and "messages" in data:
+        # An `opencode session export` dump.
+        from .opencode_sessions import export_turns
+
+        return export_turns(data)
     if isinstance(data, dict):
         data = data.get("messages", [])
     turns: list[Turn] = []

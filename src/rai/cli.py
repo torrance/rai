@@ -609,6 +609,22 @@ def status() -> None:
 
     for line in format_usage(usage_summary(project)):
         say(line)
+    from .opencode_sessions import OpenCodeUnavailable, unwrapped_sessions
+
+    try:
+        pending = unwrapped_sessions(project)
+    except (OpenCodeUnavailable, OSError):
+        pending = []  # OpenCode is not available: say nothing
+    if pending:
+        shown = ", ".join(
+            f"{p.id} ({p.title or 'untitled'}, "
+            f"{p.updated.date() if p.updated else '?'})"
+            for p in pending
+        )
+        say(
+            f"{len(pending)} session(s) ended without /wrap: {shown}. "
+            "Recover with `rai wrap --from-session <id>`."
+        )
     drift = sync_project(project, check=True).drift
     if drift:
         typer.secho(
@@ -1057,13 +1073,26 @@ def note_archive(
 @app.command()
 def wrap(
     from_file: Annotated[
-        Path,
+        Path | None,
         typer.Option(
             "--from-file",
-            help="A transcript: JSON or JSON lines of {role, text} turns",
+            help="A transcript: JSON or JSON lines of {role, text} turns, or the "
+            "output of `opencode session export <id>`",
         ),
-    ],
+    ] = None,
+    from_session: Annotated[
+        str | None,
+        typer.Option(
+            "--from-session",
+            help="An OpenCode session id, or `latest` (the most recent session "
+            "that did not run /wrap)",
+        ),
+    ] = None,
     session: Annotated[str, typer.Option("--session", help="The session id")] = "",
+    force: Annotated[
+        bool,
+        typer.Option("--force", help="Recover a session even if it ran /wrap"),
+    ] = False,
 ) -> None:
     """Recover a session that ended without /wrap, from its transcript.
 
@@ -1071,19 +1100,89 @@ def wrap(
     queues any apparent commitments as questions for you, quoting your own
     words. It never records a decision.
     """
-    from .wrap_recover import load_transcript, recover_session
+    from .brief import build_brief
+    from .opencode_sessions import (
+        OpenCodeUnavailable,
+        called_wrap,
+        export_session,
+        export_turns,
+        project_sessions,
+        recorded_sessions,
+    )
+    from .wrap_recover import (
+        exported_session_id,
+        load_transcript,
+        recover_session,
+    )
 
     project = _project()
-    turns = load_transcript(from_file)
+    if (from_file is None) == (from_session is None):
+        typer.secho("Give exactly one of --from-file and --from-session.", fg="red")
+        raise typer.Exit(1)
+
+    def refuse_if_recorded(session_id: str) -> None:
+        from .memory import KnowledgeStore
+
+        for ep in KnowledgeStore(project).episodes(include_superseded=True):
+            if session_id and ep["session"] == session_id:
+                typer.secho(f"Session {session_id} is already recorded as "
+                            f"{ep['id']}.", fg="red")
+                raise typer.Exit(1)
+
+    if from_session is not None:
+        try:
+            if from_session == "latest":
+                done = recorded_sessions(project)
+                found = None
+                for s in project_sessions(project):
+                    if s.id in done:
+                        continue
+                    data = export_session(project, s.id)
+                    turns = export_turns(data)
+                    if any(t.who == "writer" for t in turns) and not called_wrap(data):
+                        found = (s.id, data, turns)
+                        break
+                if found is None:
+                    typer.secho(
+                        "No session without /wrap to recover (every recent session "
+                        "ran it, is trivial, or is already recorded).",
+                        fg="red",
+                    )
+                    raise typer.Exit(1)
+                session, data, turns = found
+            else:
+                session = from_session
+                refuse_if_recorded(session)
+                data = export_session(project, session)
+                turns = export_turns(data)
+                if called_wrap(data) and not force:
+                    typer.secho(
+                        "This session ran /wrap; nothing to recover (--force to "
+                        "recover it anyway).",
+                        fg="red",
+                    )
+                    raise typer.Exit(1)
+        except OpenCodeUnavailable as exc:
+            typer.secho(str(exc), fg="red")
+            typer.secho(
+                "Use --from-file with `opencode session export <id> > file.json`.",
+                fg="red",
+            )
+            raise typer.Exit(1) from exc
+    else:
+        assert from_file is not None
+        turns = load_transcript(from_file)
+        # An export names its own session.
+        session = session or exported_session_id(from_file)
+        refuse_if_recorded(session)
+
     if not turns:
-        typer.secho("No turns found in that file.", fg="red")
+        typer.secho("No turns found in that session.", fg="red")
         raise typer.Exit(1)
     result = recover_session(project, turns, session=session)
     if not result.get("ok"):
         typer.secho(str(result.get("error")), fg="red")
         raise typer.Exit(1)
-    from .brief import build_brief
-
     build_brief(project)
     say(f"Recorded {result['id']} from {len(turns)} turns.")
     if result["questions"]:
@@ -1290,6 +1389,14 @@ def open_session() -> None:
     build_brief(project)
     for line in since_last_session(project):
         say(line)
+    from .opencode_sessions import OpenCodeUnavailable, cached_unwrapped
+
+    try:
+        waiting = len(cached_unwrapped(project))  # the cache only: no exports
+    except (OpenCodeUnavailable, OSError):
+        waiting = 0
+    if waiting:
+        say(f"{waiting} earlier session(s) ended without /wrap; see `rai status`.")
     os.chdir(project.root)
     # OpenCode takes its working directory from $PWD, which chdir doesn't update;
     # without this it would open in whatever folder you ran `rai open` from.
