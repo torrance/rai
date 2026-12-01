@@ -652,7 +652,7 @@ def trace_citations(
     # footnotes and bibliography: OpenAlex is thin on monographs and chapters.
     from .references import local_graph
 
-    local = local_graph(project, target) or {}
+    local = local_graph(project, target, limit=capped) or {}
 
     def without_openalex(err: str) -> ToolResult[dict[str, Any]]:
         # OpenAlex could not help, but the library's own references still can.

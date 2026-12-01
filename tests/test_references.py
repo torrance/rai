@@ -217,3 +217,61 @@ def test_ingest_builds_the_graph_and_rai_refs_prints_it(project, fake_ollama):
     assert runner.invoke(
         app, ["--project", str(project.root), "refs", "nobody"]
     ).exit_code == 1
+
+
+def test_a_monograph_with_hundreds_of_footnotes_does_not_flood_the_trace(
+    project, fake_ollama
+):
+    seed(project, "smith2020", "The Long Road of Platform Work", "2020")
+    foot = [
+        {"seq": i + 1, "kind": "footnote", "page_index": 0, "page_label": str(i + 1),
+         "text": f"Writer, A. ({1900 + i % 90}). Some Unrelated Title Number {i} "
+                 "of the Series. Place: Press."}
+        for i in range(120)
+    ]
+    # Every tenth footnote cites the library book, so matches sit among the rest.
+    for i in range(0, 120, 10):
+        foot[i]["text"] = "Smith, J. (2020). The Long Road of Platform Work. London."
+    seed(project, "big2024", "A Huge Book", "2024",
+         blocks=[{"seq": 0, "text": "x", "page_index": 0}, *foot])
+    store = Store(project)
+    rebuild_references(project, store)
+    store.close()
+
+    full = local_graph(project, "big2024")
+    assert len(full["local_backward"]) == 120 and "local_truncated" not in full
+    capped = local_graph(project, "big2024", limit=5)
+    assert len(capped["local_backward"]) == 5
+    # The library's own books come first, whatever the order in the book.
+    assert all(b["in_library"] == "smith2020" for b in capped["local_backward"])
+    assert capped["backward_total"] == 120 and capped["forward_total"] == 0
+    assert "rai refs big2024" in capped["local_truncated"]
+    small = local_graph(project, "smith2020", limit=5)
+    assert len(small["local_forward"]) == 5 and small["forward_total"] == 12
+    assert "local_truncated" in small
+
+
+def test_trace_citations_applies_its_limit_to_the_local_lists(
+    project, fake_ollama, monkeypatch
+):
+    seed(project, "smith2020", "The Long Road of Platform Work", "2020")
+    foot = [
+        {"seq": i + 1, "kind": "footnote", "page_index": 0, "page_label": str(i + 1),
+         "text": "Smith, J. (2020). The Long Road of Platform Work. London."}
+        for i in range(30)
+    ]
+    seed(project, "big2024", "A Huge Book", "2024",
+         blocks=[{"seq": 0, "text": "x", "page_index": 0}, *foot])
+    store = Store(project)
+    rebuild_references(project, store)
+    store.close()
+    monkeypatch.setattr(
+        candidates,
+        "_client",
+        lambda: httpx.Client(
+            transport=httpx.MockTransport(lambda request: httpx.Response(404))
+        ),
+    )
+    data = candidates.trace_citations(project, "smith2020", limit=3).data
+    assert len(data["local_forward"]) == 3 and data["forward_total"] == 30
+    assert "local_truncated" in data

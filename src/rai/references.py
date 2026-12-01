@@ -173,10 +173,14 @@ def rebuild_references(project: Project, store: Store) -> int:
     return len(rows)
 
 
-def local_graph(project: Project, target: str) -> dict[str, Any] | None:
+def local_graph(
+    project: Project, target: str, limit: int | None = None
+) -> dict[str, Any] | None:
     """What a library source cites, and who in the library cites it.
 
-    None if the target is not a library source.
+    None if the target is not a library source. With ``limit``, each list is cut
+    to that many entries (matched ones first) so a monograph with hundreds of
+    footnotes does not flood an agent's context; the totals say what was cut.
     """
     store = Store(project)
     try:
@@ -217,22 +221,49 @@ def local_graph(project: Project, target: str) -> dict[str, Any] | None:
                 (source["id"],),
             )
         ]
-        return {
+        unmatched = [
+            {"doi": b["doi"], "raw": b["raw"], "loc": b["loc"]}
+            for b in backward
+            if b["doi"] and not b["in_library"] and not b["candidate"]
+        ]
+        totals = {
+            "backward_total": len(backward),
+            "forward_total": len(forward),
+            "unmatched_with_doi_total": len(unmatched),
+        }
+        if limit is not None:
+            # What is already in the library, then what is on the reading list,
+            # then the rest; each in the order it appears in the book.
+            backward.sort(
+                key=lambda b: (
+                    0 if b["in_library"] else 1 if b["candidate"] else 2,
+                )
+            )
+            backward, forward = backward[:limit], forward[:limit]
+            unmatched = unmatched[:limit]
+        graph: dict[str, Any] = {
             "cite_key": cite_key,
             "local_backward": backward,
             "local_forward": forward,
             # Unmatched entries with a DOI can be proposed as candidates.
-            "unmatched_with_doi": [
-                {"doi": b["doi"], "raw": b["raw"], "loc": b["loc"]}
-                for b in backward
-                if b["doi"] and not b["in_library"] and not b["candidate"]
-            ],
+            "unmatched_with_doi": unmatched,
+            **totals,
             "local_note": (
                 "Parsed from the library's own footnotes and bibliographies; the raw "
                 "text is the source's wording, and a match is a heuristic (a DOI, or "
                 "a close title in a compatible year), not a verified identity."
             ),
         }
+        if limit is not None and any(
+            totals[k] > limit
+            for k in ("backward_total", "forward_total", "unmatched_with_doi_total")
+        ):
+            graph["local_truncated"] = (
+                f"Showing at most {limit} of each list ({totals['backward_total']} "
+                f"entries cited, {totals['forward_total']} citing it). Ask the writer "
+                f"to run `rai refs {cite_key}` for the full list."
+            )
+        return graph
     finally:
         store.close()
 
