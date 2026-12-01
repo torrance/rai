@@ -1715,6 +1715,8 @@ class KnowledgeStore:
                     "month": str(ep.get("month", "")),
                     "body": n.body,
                     "date": n.created,
+                    "author": n.author,
+                    "recorded_by": n.recorded_by,
                     "agent": ep.get("agent", ""),
                     "discussed": ep.get("discussed", ""),
                     "understandings": ep.get("understandings", []),

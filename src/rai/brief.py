@@ -283,12 +283,52 @@ class ContextCompiler:
         )
         return nodes
 
+    def _note_lines(self, notes: list, abstracts: bool) -> list[str]:
+        lines = []
+        for node in notes:
+            text = node.title
+            if abstracts and node.abstract:
+                text += f" — {_clip(node.abstract, 200)}"
+            extra = (
+                {"added_to": ", ".join(node.contributors)}
+                if node.contributors
+                else {}
+            )
+            lines.append(
+                render_xml_block(
+                    "note",
+                    _esc(text),
+                    id=node.id,
+                    kind=node.kind.value,
+                    author=node.author,
+                    **extra,
+                )
+            )
+        return lines
+
+    def _writer_notes_block(self, limit: int = 8, abstracts: bool = True) -> str | None:
+        """The writer's own notes, in their own block: they are not agent memory."""
+        mine = [n for n in self._ranked_notes() if n.provenance.voice == "writer"]
+        if not mine:
+            return None
+        lines = self._note_lines(mine[:limit], abstracts)
+        if len(mine) > limit:
+            lines.append(f"({len(mine) - limit} more of yours.)")
+        return render_xml_block(
+            "writer_notes",
+            "\n".join(lines),
+            provenance=writer_record_provenance(),
+            count=str(len(mine)),
+        )
+
     def _working_memory_block(self, limit: int = 8, abstracts: bool = True) -> str:
         nodes = self.knowledge.nodes_state().values()
         durable = sum(
             1
             for n in nodes
-            if n.lifecycle == NodeLifecycle.ACTIVE and n.kind != NodeKind.EPISODE
+            if n.lifecycle == NodeLifecycle.ACTIVE
+            and n.kind != NodeKind.EPISODE
+            and n.provenance.voice != "writer"
         )
         sessions = sum(
             1
@@ -307,17 +347,10 @@ class ContextCompiler:
         if inactive:
             counts += f", {inactive} archived/superseded"
         lines = [counts]
-        shown = self._ranked_notes()[:limit]
-        for node in shown:
-            text = node.title
-            if abstracts and node.abstract:
-                text += f" — {_clip(node.abstract, 200)}"
-            lines.append(
-                render_xml_block(
-                    "note", _esc(text), id=node.id, kind=node.kind.value,
-                    author=node.author,
-                )
-            )
+        shown = [n for n in self._ranked_notes() if n.provenance.voice != "writer"][
+            :limit
+        ]
+        lines.extend(self._note_lines(shown, abstracts))
         if durable > len(shown):
             lines.append(f"({durable - len(shown)} more.)")
         lines.append('read_notes("notes") to survey; search_notes to find one.')
@@ -444,7 +477,9 @@ class ContextCompiler:
                 _esc("\n".join(f"- {_clip(u, 200)}" for u in mine[:5])),
                 voice="writer",
                 origin="agent_memory",
-                reported_by="agent",
+                # Whoever attributed the ideas: the agent at /wrap, or a model
+                # recovering the session (wrap_recover).
+                reported_by=last.get("recorded_by") or last.get("author") or "agent",
             )
         return render_xml_block(
             "last_episode",
@@ -487,6 +522,10 @@ class ContextCompiler:
         sections.append(self._library_block(status, corpus_json))
         sections.append(self._reading_log_block(status))
         sections.append(self._state_block(status))
+        writer_notes_index: int | None = None
+        if (mine := self._writer_notes_block()) is not None:
+            writer_notes_index = len(sections)
+            sections.append(mine)
         notes_index = len(sections)
         sections.append(self._working_memory_block())
         objections_index: int | None = None
@@ -537,6 +576,16 @@ class ContextCompiler:
                 break
             sections[notes_index] = self._working_memory_block(limit, abstracts)
             text = render()
+
+        # The writer's own notes are the last notes to be cut back.
+        if writer_notes_index is not None:
+            for limit, abstracts in ((4, True), (4, False)):
+                if not over():
+                    break
+                shrunk = self._writer_notes_block(limit, abstracts)
+                if shrunk is not None:
+                    sections[writer_notes_index] = shrunk
+                    text = render()
 
         if decision_index is not None:
             for limit in (120, 60):
