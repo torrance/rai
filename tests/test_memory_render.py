@@ -119,7 +119,14 @@ def test_archived_and_superseded_notes_move_to_the_archive(project, fake_ollama)
     ks = make_notes(project)
     render_memory(project)
     ks.archive_node("K3")
-    ks.consolidate_nodes(["K1", "K2"], title="Merged", abstract="Both.")
+    ks.consolidate_nodes(
+        ["K1", "K2"],
+        title="Merged",
+        abstract="Both.",
+        author="writer",
+        writer_utterance="merge them",
+        confirmed_by_writer=True,
+    )
     render_memory(project)
     root = memory_dir(project)
     assert sorted(p.name for p in (root / "archive").glob("*.md")) == [

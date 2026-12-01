@@ -721,11 +721,15 @@ def make_server(project: Project) -> FastMCP:
         )
 
     @mcp.tool()
-    def set_note_status(note_id: str, status: str, note: str = "") -> dict[str, Any]:
+    def set_note_status(
+        note_id: str, status: str, note: str = "", writer_utterance: str = ""
+    ) -> dict[str, Any]:
         """Move a knowledge node to the archive. Accepts 'deleted' or 'archived'.
 
         Archived nodes stay in the ledger, are readable with include_deleted=True,
-        and cannot be reactivated or revised. Returns a ToolResult.
+        and cannot be reactivated or revised. A note the writer authored is
+        archived only when they say so: pass their words as writer_utterance.
+        Returns a ToolResult.
         """
         normalized = str(status).strip().lower()
         if normalized not in {"deleted", "archived"}:
@@ -738,6 +742,19 @@ def make_server(project: Project) -> FastMCP:
                 {"ok": False, "error": err},
                 warnings=[err],
             )
+        target = knowledge().node(note_id)
+        if target is not None and target.author == "writer":
+            if not writer_utterance.strip():
+                err = (
+                    f"{target.id} is the writer's own note: archive it only when the "
+                    "writer says so, and pass their words as writer_utterance."
+                )
+                return _wrap_result(
+                    agent_memory_provenance(),
+                    {"ok": False, "error": err},
+                    warnings=[err],
+                )
+            note = f'{note} (the writer said: "{writer_utterance.strip()}")'.strip()
         result = knowledge().archive_node(note_id, note)
         if result.get("ok"):
             warning = reindex_notes()

@@ -201,7 +201,15 @@ def test_a_superseded_note_keeps_its_authors_voice(project, fake_ollama):
     ks.create_node(title="One", abstract="1.", author="writer",
                    writer_utterance="my idea", confirmed_by_writer=True)
     ks.create_node(title="Two", abstract="2.")
-    merged = ks.consolidate_nodes(["K1", "K2"], title="M", abstract="m.")
+    # Merging a writer's note is the writer's act, not an agent's.
+    merged = ks.consolidate_nodes(
+        ["K1", "K2"],
+        title="M",
+        abstract="m.",
+        author="writer",
+        writer_utterance="merge them",
+        confirmed_by_writer=True,
+    )
     assert merged["ok"]
     k1 = ks.node("K1")
     assert k1.provenance.origin == Origin.WRITER_RECORD

@@ -35,6 +35,9 @@ small and easy to check.
   operations list when the graph is already clean.
 - Cite only `source_key`/`cite_key` values and locations present in inputs;
   never invent quotes or page/paragraph coordinates.
+- A note with `"author": "writer"` is the writer's own idea. You may link to it or
+  ask about it (`ask_writer`), and propose adding to its body, but never merge it
+  into another note, retitle it or reword its abstract. Such proposals are discarded.
 - Do not write citations or quotations at all. When notes are consolidated, rai
   carries over every source and every verified citation of the old notes, and
   appends their full original text to the new note, automatically. Nothing is

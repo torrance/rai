@@ -928,3 +928,97 @@ def test_tend_command_and_tool_show_the_detail(project, fake_ollama, monkeypatch
     )
     data = json.loads(raw.content[0].text)["data"]
     assert "+++" not in data["summary"] and "+++ K1 (proposed)" in data["detail"]
+
+
+# The writer's own notes are not the planner's to merge ----------------------------
+def _writer_and_agent_notes(project):
+    ks = KnowledgeStore(project)
+    ks.create_node(
+        title="Mine", abstract="My gist.", body="My own thought.",
+        author="writer", writer_utterance="mine", confirmed_by_writer=True,
+    )
+    ks.create_node(title="Theirs", abstract="An agent's gist.")
+    ks.create_node(title="Another", abstract="Another agent gist.")
+    return ks
+
+
+def test_a_writers_note_cannot_be_consolidated_by_an_agent(project, fake_ollama):
+    ks = _writer_and_agent_notes(project)
+    res = ks.consolidate_nodes(
+        ["K1", "K2"], title="Merged", abstract="Both.", author="tend"
+    )
+    assert res["ok"] is False and "writer's own note" in res["error"]
+    assert ks.node("K1").lifecycle == NodeLifecycle.ACTIVE
+    assert ks.node("K4") is None
+    # Merging two agent notes is unaffected; the writer may merge their own.
+    assert ks.consolidate_nodes(["K2", "K3"], title="M", abstract="m.")["ok"]
+    assert ks.consolidate_nodes(
+        ["K1"], title="Mine, merged", abstract="m.", author="writer",
+        writer_utterance="fold it", confirmed_by_writer=True,
+    )["ok"]
+
+
+def test_the_planner_is_told_who_wrote_each_note_and_cannot_touch_the_writers(
+    project, fake_ollama, monkeypatch
+):
+    _writer_and_agent_notes(project)
+    seen: list[dict] = []
+
+    def planner(project, system, user, schema, think=True, retries=1, *, stage=""):
+        seen.append(json.loads(user))
+        return {
+            "operations": [
+                {"action": "consolidate_nodes", "rationale": "r",
+                 "source_node_ids": ["K1", "K2"], "title": "Merged", "abstract": "m."},
+                {"action": "revise_node", "rationale": "r", "target_id": "K1",
+                 "title": "Retitled by the planner"},
+                {"action": "revise_node", "rationale": "r", "target_id": "K1",
+                 "abstract": "Reworded by the planner."},
+                {"action": "revise_node", "rationale": "r", "target_id": "K1",
+                 "body": "Something to add."},
+                {"action": "consolidate_nodes", "rationale": "r",
+                 "source_node_ids": ["K2", "K3"], "title": "Agents merged",
+                 "abstract": "m."},
+            ]
+        }
+
+    monkeypatch.setattr("rai.tending.chat_json", planner)
+    TendEngine(project).plan_manual()
+    authors = {n["id"]: n["author"] for n in seen[0]["active_nodes"]}
+    assert authors == {"K1": "writer", "K2": "agent", "K3": "agent"}
+    ops = [(o.action, o.target_id, o.source_node_ids) for o in
+           pending_tend_plan(project).operations]
+    # The merge and retitle of the writer's note are dropped; an addition and the
+    # merge of two agent notes stay.
+    assert ops == [
+        ("revise_node", "K1", []),
+        ("consolidate_nodes", None, ["K2", "K3"]),
+    ]
+    res = apply_tend_plan(project, approve_all=True)
+    assert res["ok"], res
+    mine = KnowledgeStore(project).node("K1")
+    assert mine.author == "writer" and mine.title == "Mine"
+    assert mine.body.startswith("My own thought.\n\n---\nAdded by tend (")
+
+
+def test_an_agent_may_archive_a_writers_note_only_on_their_say_so(
+    project, fake_ollama
+):
+    from rai.server import make_server
+
+    _writer_and_agent_notes(project)
+    server = make_server(project)
+
+    def call(**kw):
+        raw = anyio.run(lambda: server.call_tool("set_note_status", kw))
+        return json.loads(raw.content[0].text)["data"]
+
+    refused = call(note_id="K1", status="archived")
+    assert refused["ok"] is False and "writer's own note" in refused["error"]
+    assert KnowledgeStore(project).node("K1").lifecycle == NodeLifecycle.ACTIVE
+    assert call(note_id="K2", status="archived")["ok"]  # an agent's own note
+    done = call(note_id="K1", status="archived", writer_utterance="drop that one")
+    assert done["ok"]
+    node = KnowledgeStore(project).node("K1")
+    assert node.lifecycle == NodeLifecycle.ARCHIVED
+    assert 'the writer said: "drop that one"' in node.archive_note

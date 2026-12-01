@@ -279,6 +279,7 @@ def _normalise_operation(
     raw: dict[str, Any],
     *,
     active_ids: set[str],
+    writer_notes: dict[str, KnowledgeNode] | None = None,
 ) -> TendOperation | None:
     action = str(raw.get("action", "")).strip()
     rationale = str(raw.get("rationale", "")).strip()
@@ -304,6 +305,10 @@ def _normalise_operation(
     ]
     if action == "consolidate_nodes" and len(source_node_ids) < 2:
         return None
+    mine = writer_notes or {}
+    # The writer's own notes are never merged away, however the planner argues.
+    if action == "consolidate_nodes" and any(i in mine for i in source_node_ids):
+        return None
 
     raw_citations = raw.get("citations") or []
     verified_cits: list[dict[str, Any]] = []
@@ -320,6 +325,14 @@ def _normalise_operation(
 
     if action in {"create_node", "consolidate_nodes"} and not (title and abstract):
         return None
+    if action == "revise_node" and target_id in mine:
+        # Only an addition to the body, sources or links is allowed on their
+        # note: no retitling or rewording its gist.
+        theirs = mine[target_id]
+        if (title and title != theirs.title) or (
+            abstract and abstract != theirs.abstract
+        ):
+            return None
     if action == "ask_writer" and not question:
         return None
 
@@ -362,6 +375,7 @@ def _node_payload(node: KnowledgeNode) -> dict[str, Any]:
     return {
         "id": node.id,
         "kind": node.kind.value,
+        "author": node.author,
         "title": node.title,
         "abstract": node.abstract,
         "body": body,
@@ -428,7 +442,12 @@ def _build_plan(
     for raw in raw_ops:
         if not isinstance(raw, dict):
             continue
-        op = _normalise_operation(project, raw, active_ids=active_ids)
+        op = _normalise_operation(
+            project,
+            raw,
+            active_ids=active_ids,
+            writer_notes={n.id: n for n in active_nodes if n.author == "writer"},
+        )
         if op is not None:
             ops.append(op)
     if not ops:

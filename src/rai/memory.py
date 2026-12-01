@@ -2135,6 +2135,8 @@ class KnowledgeStore:
         author: str = Author.AGENT.value,
         recorded_by: str = "",
         session: str = "",
+        writer_utterance: str = "",
+        confirmed_by_writer: bool = False,
     ) -> dict[str, Any]:
         cleaned_old = [str(i).strip().upper() for i in old_ids if str(i).strip()]
         if len(cleaned_old) < 1:
@@ -2151,6 +2153,15 @@ class KnowledgeStore:
                 return {
                     "ok": False,
                     "error": f"{oid} is {node.lifecycle.value}, not active.",
+                }
+            if node.author == Author.WRITER and author != Author.WRITER:
+                # Merging replaces the note with someone else's synthesis.
+                return {
+                    "ok": False,
+                    "error": (
+                        f"{oid} is the writer's own note and cannot be merged into "
+                        "a synthesis. Link to it, or ask the writer."
+                    ),
                 }
         merged_links = dict(links or {})
         existing_nodes_links = _strings(merged_links.get("nodes"))
@@ -2218,6 +2229,8 @@ class KnowledgeStore:
             author=author,
             recorded_by=recorded_by,
             session=session,
+            writer_utterance=writer_utterance,
+            confirmed_by_writer=confirmed_by_writer,
         )
 
     def archive_node(self, node_id: str, note: str = "") -> dict[str, Any]:

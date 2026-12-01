@@ -178,7 +178,8 @@ revisit. They are prior thinking, not evidence.
   `make_writer_note=true` with their words.
 - `/tend` (`tend_memory`): show each proposed operation in full, including its detail,
   before asking, and apply only the `op_ids` the writer confirms.
-- `set_note_status` archives a note the writer no longer wants. Archived and
+- `set_note_status` archives a note the writer no longer wants (for a note they
+  authored, only on their say-so: pass their words as `writer_utterance`). Archived and
   superseded notes stay readable with `include_deleted=True` and are never revised. To
   revive an idea, create a new note.
 
