@@ -958,3 +958,55 @@ def test_an_agent_may_archive_a_writers_note_only_on_their_say_so(
     node = KnowledgeStore(project).node("K1")
     assert node.lifecycle == NodeLifecycle.ARCHIVED
     assert 'the writer said: "drop that one"' in node.archive_note
+
+
+# -y means "yes", not "approve everything" -----------------------------------------
+def _stage_one_proposal(project):
+    from rai.tending import TendOperation, TendPlan, save_pending_tend_plan
+
+    save_pending_tend_plan(
+        project,
+        TendPlan(
+            plan_id="TP1",
+            trigger="manual",
+            next_op=2,
+            operations=[
+                TendOperation(
+                    op_id="T1",
+                    action="create_node",
+                    rationale="r",
+                    title="A synthesis",
+                    abstract="Gist.",
+                )
+            ],
+        ),
+    )
+
+
+def test_y_alone_approves_nothing(project, fake_ollama):
+    _stage_one_proposal(project)
+    out = runner.invoke(app, ["--project", str(project.root), "tend", "-y"])
+    assert out.exit_code == 0
+    assert "--yes has no effect without --approve-all" in out.output
+    assert "T1 [create_node]" in out.output  # it just lists the proposals
+    assert KnowledgeStore(project).list_nodes() == []
+    assert pending_tend_plan(project) is not None
+
+
+def test_approve_all_with_y_applies_without_asking(project, fake_ollama):
+    _stage_one_proposal(project)
+    out = runner.invoke(
+        app, ["--project", str(project.root), "tend", "--approve-all", "-y"]
+    )
+    assert out.exit_code == 0, out.output
+    assert "Apply all" not in out.output and "Applied 1" in out.output
+    assert [n.title for n in KnowledgeStore(project).list_nodes()] == ["A synthesis"]
+
+
+def test_approve_all_alone_still_asks(project, fake_ollama):
+    _stage_one_proposal(project)
+    out = runner.invoke(
+        app, ["--project", str(project.root), "tend", "--approve-all"], input="n\n"
+    )
+    assert "Apply all 1 operation(s)?" in out.output
+    assert KnowledgeStore(project).list_nodes() == []

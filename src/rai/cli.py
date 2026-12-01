@@ -1268,7 +1268,7 @@ def audit() -> None:
 @app.command()
 def tend(
     approve_all: Annotated[
-        bool, typer.Option("--approve-all", "-y", help="Approve all pending proposals")
+        bool, typer.Option("--approve-all", help="Approve all pending proposals")
     ] = False,
     dismiss: Annotated[
         bool, typer.Option("--dismiss", help="Discard the pending tend plan")
@@ -1283,7 +1283,9 @@ def tend(
     ] = None,
     yes: Annotated[
         bool,
-        typer.Option("--yes", help="With --approve-all: do not ask for confirmation"),
+        typer.Option(
+            "--yes", "-y", help="With --approve-all: do not ask for confirmation"
+        ),
     ] = False,
     rollup_episodes: Annotated[
         bool,
@@ -1306,6 +1308,8 @@ def tend(
     )
 
     project = _project()
+    if yes and not approve_all:
+        typer.secho("--yes has no effect without --approve-all.", fg="yellow")
     if rollup_episodes:
         from .brief import build_brief
         from .memory import KnowledgeStore, sync_knowledge_index
