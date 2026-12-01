@@ -19,6 +19,7 @@ from __future__ import annotations
 import calendar
 import hashlib
 import json
+import logging
 import re
 import sqlite3
 import threading
@@ -48,7 +49,7 @@ from .provenance import (
     writer_record_provenance,
 )
 from .search import fts_query
-from .store import Store, now
+from .store import VEC_K_MAX, Store, now
 
 # Constants -------------------------------------------------------------------
 OBJECTION_STATUSES = ("open", "will_address", "answered", "dismissed")
@@ -2802,17 +2803,14 @@ def _vector_hits(
     exclude_kinds: Sequence[str] = (),
 ) -> list[int]:
     blob = np.asarray(qvec, dtype=np.float32).tobytes()
-    if store.has_vec:
+    kind_clause, _ = _kind_sql("k.kind", kinds, exclude_kinds)
+    # The vector index cuts to its k nearest before any kind filter is applied, so a
+    # filtered search would have to ask for every note, and k is capped. Notes
+    # number in the thousands at most, so a filtered search compares them exactly.
+    if store.has_vec and not kind_clause:
         lc_clause = " AND k.lifecycle = 'active'" if active_only else ""
-        kind_clause, kind_params = _kind_sql("k.kind", kinds, exclude_kinds)
-        nearest = pool * 4
-        if kind_clause:
-            # The nearest-neighbour cut is made before the kind filter, so look
-            # at (up to) every note when filtering.
-            total = store.conn.execute(
-                "SELECT count(*) FROM knowledge_nodes"
-            ).fetchone()[0]
-            nearest = max(nearest, min(int(total), 5000))
+        nearest = min(pool * 4, VEC_K_MAX)
+        kind_params: list[str] = []
         rows = store.conn.execute(
             "SELECT v.rowid AS id, v.distance AS distance FROM knowledge_nodes_vec v "
             "JOIN knowledge_nodes k ON k.rowid = v.rowid "
@@ -2942,16 +2940,22 @@ def search_knowledge(
             int(row["rowid"]): row["node_id"]
             for row in store.conn.execute("SELECT rowid, node_id FROM knowledge_nodes")
         }
+        vector_hits: list[int] = []
+        if qvec is not None:
+            try:
+                vector_hits = _vector_hits(
+                    store,
+                    qvec,
+                    active_only=active_only,
+                    kinds=wanted,
+                    exclude_kinds=excluded,
+                )
+            except sqlite3.Error:
+                # Keyword hits still rank, so a broken vector index costs quality,
+                # not the search.
+                logging.getLogger("rai.memory").exception("note vector search failed")
         for hits in (
-            _vector_hits(
-                store,
-                qvec,
-                active_only=active_only,
-                kinds=wanted,
-                exclude_kinds=excluded,
-            )
-            if qvec is not None
-            else [],
+            vector_hits,
             _keyword_hits(
                 store,
                 query,

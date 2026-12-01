@@ -10,7 +10,7 @@ import numpy as np
 
 from .config import estimate_tokens
 from .embed import embed_query
-from .store import Store, authors_list, citation, loc_label
+from .store import VEC_K_MAX, Store, authors_list, citation, loc_label
 
 RRF_K = 60
 CANDIDATES = 50
@@ -32,7 +32,7 @@ def _vector_hits(
     blob = np.asarray(qvec, dtype=np.float32).tobytes()
     clause, source_args = _source_clause(source_ids)
     if store.has_vec and not exact:
-        k = (pool or CANDIDATES) * 4
+        k = min((pool or CANDIDATES) * 4, VEC_K_MAX)
         rows = store.conn.execute(
             "SELECT v.rowid AS id FROM chunks_vec v JOIN chunks c ON c.id = v.rowid "
             "WHERE v.embedding MATCH ? AND k = ? AND c.kind = ?"

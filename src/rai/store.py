@@ -18,6 +18,10 @@ import numpy as np
 from .config import Project, parse_ref
 from .llm import prompt_current
 
+# sqlite-vec refuses a nearest-neighbour `k` above this ("k value in knn query too
+# large"), so every vec0 query clamps to it.
+VEC_K_MAX = 4096
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS sources (
   id INTEGER PRIMARY KEY,

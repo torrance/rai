@@ -731,3 +731,74 @@ def test_a_healthy_project_has_no_ledger_warning_anywhere(project, fake_ollama):
     assert "LEDGER" not in runner.invoke(app, [*base, "status"]).output
     assert "unreadable" not in runner.invoke(app, [*base, "audit"]).output
     assert "unreadable" not in build_brief(project)
+
+
+# sqlite-vec refuses a k above 4096: nothing may ask for more -----------------------
+def _twenty_notes_and_twenty_sessions(project):
+    ks = KnowledgeStore(project)
+    for i in range(20):
+        ks.create_node(
+            title=f"Deactivation note {i}",
+            abstract="Deactivation of riders without appeal is a disciplinary tool.",
+        )
+    for i in range(20):
+        ks.record_episode(
+            f"Deactivation of riders without appeal, session {i}.", [],
+            "Left off.", agent="peer",
+        )
+
+
+def test_note_search_clamps_the_vector_k(project, fake_ollama, monkeypatch):
+    import rai.memory as memory
+    from rai.memory import search_knowledge
+
+    _twenty_notes_and_twenty_sessions(project)
+    monkeypatch.setattr(memory, "VEC_K_MAX", 10)
+    query = "deactivation of riders without appeal"
+    plain = search_knowledge(project, query, limit=20)
+    assert plain and {h["kind"] for h in plain} == {"concept_note"}
+    kinds = search_knowledge(project, query, kinds=["concept_note"], limit=20)
+    assert kinds and {h["kind"] for h in kinds} == {"concept_note"}
+    # With no kind filter the index itself is asked, and k is clamped (10, not 200).
+    everything = search_knowledge(project, query, exclude_kinds=(), limit=20)
+    assert everything
+
+
+def test_no_vector_query_asks_for_more_than_the_index_allows(
+    project, fake_ollama, monkeypatch
+):
+    import numpy as np
+
+    import rai.memory as memory
+    from rai.search import _vector_hits as passage_vector_hits
+    from rai.store import VEC_K_MAX, Store
+
+    assert VEC_K_MAX == 4096
+    _twenty_notes_and_twenty_sessions(project)
+    store = Store(project)
+    assert store.has_vec, "this test needs sqlite-vec"
+    qvec = np.ones(project.models.embedding_dims, dtype=np.float32)
+    qvec /= np.linalg.norm(qvec)
+    # A pool of 2000 would mean k = 8000 without the clamp, which sqlite-vec rejects.
+    memory.sync_knowledge_index(project, store)
+    memory._vector_hits(store, qvec, pool=2000)
+    passage_vector_hits(store, qvec, "text", None, 2000, False)
+    store.close()
+
+
+def test_a_failing_vector_stage_still_leaves_keyword_search(
+    project, fake_ollama, monkeypatch
+):
+    import sqlite3
+
+    import rai.memory as memory
+    from rai.memory import search_knowledge
+
+    _twenty_notes_and_twenty_sessions(project)
+
+    def broken(*args, **kwargs):
+        raise sqlite3.OperationalError("k value in knn query too large")
+
+    monkeypatch.setattr(memory, "_vector_hits", broken)
+    hits = search_knowledge(project, "deactivation riders appeal")
+    assert hits and {h["kind"] for h in hits} == {"concept_note"}
