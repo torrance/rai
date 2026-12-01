@@ -8,6 +8,7 @@ writer authority, pipeline orientation summaries, and agent memory.
 
 from __future__ import annotations
 
+import logging
 import re
 from html import escape
 from pathlib import Path
@@ -605,4 +606,13 @@ def build_brief(project: Project) -> str:
     text = ContextCompiler(project).compile()
     project.brief_path.parent.mkdir(parents=True, exist_ok=True)
     project.brief_path.write_text(text, encoding="utf-8")
+    # Every change to memory or decisions rebuilds the briefing, so this is where
+    # the browsable view in reports/memory/ is kept current too. A problem
+    # rendering it must never stop the briefing.
+    try:
+        from .memory_render import render_memory
+
+        render_memory(project)
+    except Exception:  # noqa: BLE001
+        logging.getLogger("rai.brief").exception("could not render reports/memory")
     return text
