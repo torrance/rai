@@ -103,7 +103,8 @@ writer named, or a citation inside a library text, is not searching.
   `project.md`; for hard adversarial critique of a draft chapter, point the writer
   to the **Critic** primary agent. On `/check-claims`, inspect unchecked claims via
   `search_passages` + `read_location` / `deep_read` and update status via
-  `update_claim`.
+  `update_claim`. A status reports what the library says, not a verdict on the
+  argument.
 
 ## Judging & quoting sources
 Call `verify_quote` (or rely on verified quotes from `deep_read` / `verify_quote`)

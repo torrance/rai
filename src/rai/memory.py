@@ -36,6 +36,7 @@ from .provenance import (
     SourceCitation,
     agent_memory_provenance,
     candidate_provenance,
+    pipeline_summary_provenance,
     writer_record_provenance,
 )
 from .search import fts_query
@@ -520,14 +521,29 @@ class CommitmentsStore:
                     evidence=list(e.get("evidence") or []),
                     decided=str(e.get("checked_at", "")),
                     active=bool(e.get("active", True)),
-                    provenance=writer_record_provenance(),
+                    # The claim text is a pipeline model's paraphrase of the
+                    # writer's prose. A status carried over from an earlier
+                    # check (re-mapping copies it forward) is the agent's
+                    # reading of the library, not the pipeline's.
+                    provenance=(
+                        agent_memory_provenance(
+                            epistemic_status=EpistemicStatus.SYNTHESIS
+                        )
+                        if e.get("evidence")
+                        or str(e.get("status", "unchecked")) != "unchecked"
+                        else pipeline_summary_provenance(stage="chapter_note")
+                    ),
                 )
             elif ev == "update_claim" and aid in state:
                 anchor = state[aid]
                 anchor.status = str(e.get("status", anchor.status))
                 anchor.evidence = list(e.get("evidence") or [])
                 anchor.decided = str(e.get("checked_at", e.get("ts", "")))
-                anchor.provenance = writer_record_provenance()
+                # A claim check is the agent's reading of the library, not
+                # the writer's word.
+                anchor.provenance = agent_memory_provenance(
+                    epistemic_status=EpistemicStatus.SYNTHESIS
+                )
             elif ev == "deactivate_claim" and aid in state:
                 state[aid].active = False
         return state

@@ -281,7 +281,13 @@ def make_server(project: Project) -> FastMCP:
         drawn from passages you have read.
         """
         res = commitments().update_claim(claim_id, status, evidence)
-        return _wrap_result(writer_record_provenance(), res)
+        return _wrap_result(
+            agent_memory_provenance(
+                warning="A claim check is the agent's reading of the library, "
+                "not the writer's record."
+            ),
+            res,
+        )
 
     @mcp.tool()
     def read_notes(

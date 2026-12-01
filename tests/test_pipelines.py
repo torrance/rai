@@ -814,6 +814,42 @@ def test_manuscript_claims_and_brief(project, scripted):
     assert not (project.manuscript_dir / "map.md").exists()
 
 
+@pytest.mark.skipif(not shutil.which("pandoc"), reason="pandoc missing")
+def test_claim_provenance_is_never_the_writers(project, scripted):
+    """Extracted claims are pipeline paraphrase; checks are the agent's reading."""
+    (project.drafts_dir / "intro.md").write_text(
+        "# Intro\n\nMost riders depend on one platform "
+        "[@writer2024, para 2].\n\nMore.\n"
+    )
+    manuscript.build_manuscript(project, say=lambda _: None)
+    cs = CommitmentsStore(project)
+
+    def anchor():
+        return cs._anchors_state()["intro-c01"].provenance
+
+    assert anchor().origin == "pipeline_summary"
+    assert anchor().voice == "pipeline_model"
+
+    cs.update_claim(
+        "intro-c01", "contradicted", [{"citation": "[@writer2024]", "note": "n"}]
+    )
+    assert anchor().origin == "agent_memory"
+    assert anchor().voice == "research_agent"
+
+    # Re-mapping the chapter copies the checked status forward in a fresh
+    # upsert event; it must not turn back into a pipeline (or writer) record.
+    (project.drafts_dir / "intro.md").write_text(
+        "# Intro\n\nMost riders depend on one platform "
+        "[@writer2024, para 2].\n\nMore, and a bit extra.\n"
+    )
+    manuscript.build_manuscript(project, say=lambda _: None)
+    assert cs.claims_for()[0]["status"] == "contradicted"
+    assert anchor().origin == "agent_memory"
+    for a in cs._anchors_state().values():
+        if a.kind == "claim_check":
+            assert a.provenance.origin != "writer_record"
+
+
 def test_manuscript_map_with_no_chapters_is_stale(project):
     map_path = project.manuscript_dir / "map.md"
     json_path = project.manuscript_dir / "map.json"

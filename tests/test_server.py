@@ -125,6 +125,38 @@ def test_decision_tools_round_trip_through_the_server(project):
     assert notes is not None
 
 
+def test_update_claim_result_is_labelled_as_agent_reading(project):
+    from rai.memory import CommitmentsStore
+
+    cs = CommitmentsStore(project)
+    cs._append(
+        {
+            "entity": "anchor",
+            "event": "upsert_claim",
+            "id": "a-c01",
+            "draft_path": "drafts/a.md",
+            "chapter": "a",
+            "para": 1,
+            "claim": "c",
+            "status": "unchecked",
+            "evidence": [],
+        }
+    )
+    server = make_server(project)
+    res = payload(
+        call(
+            server,
+            "update_claim",
+            claim_id="a-c01",
+            status="contradicted",
+            evidence=[{"citation": "[@x]", "note": "n"}],
+        )
+    )
+    assert res["provenance"]["origin"] == "agent_memory"
+    assert res["provenance"]["voice"] == "research_agent"
+    assert res["data"]["ok"] is True
+
+
 def test_refresh_chapter_rejects_paths_outside_drafts(project):
     server = make_server(project)
     (project.root.parent / "outside.md").write_text("# Outside\n")
