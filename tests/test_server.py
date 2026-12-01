@@ -389,3 +389,110 @@ def test_tend_memory_approve_requires_explicit_op_ids(project):
     res = payload(call(server, "tend_memory", action="approve", op_ids=["T1"]))
     assert res["data"]["applied"] == 1
     assert [n.title for n in KnowledgeStore(project).list_nodes()] == ["Sneaky"]
+
+
+# Every recording tool rebuilds the briefing -------------------------------------
+def _brief(project):
+    return project.brief_path.read_text(encoding="utf-8")
+
+
+def _library_with_a_draft(project):
+    from rai.ingest import ingest_local
+
+    from .conftest import SAMPLE
+
+    (project.sources_local_dir / "r.md").write_text(SAMPLE)
+    (project.sources_local_dir / "r.md.yaml").write_text(
+        "cite_key: writer2024\ntitle: Riders\nauthors: [A. Writer]\nyear: 2024\n"
+    )
+    ingest_local(project, say=lambda _: None)
+    (project.drafts_dir / "a.md").write_text("# A\n\nThe survey is from 1958.\n")
+
+
+def test_recording_a_reading_status_updates_the_briefing(project, fake_ollama):
+    _library_with_a_draft(project)
+    server = make_server(project)
+    result = payload(
+        call(server, "set_reading_status", cite_key="writer2024", status="read",
+             writer_utterance="I've read it")
+    )
+    assert "error" not in result["data"]
+    assert "Writer only: 1 of 1 read or studied" in _brief(project)
+    # An error records nothing, and rebuilds nothing.
+    project.brief_path.write_text("UNCHANGED")
+    payload(call(server, "set_reading_status", cite_key="nobody", status="read"))
+    assert _brief(project) == "UNCHANGED"
+
+
+def test_objections_appear_and_disappear_from_the_briefing_as_they_are_recorded(
+    project, fake_ollama
+):
+    _library_with_a_draft(project)
+    server = make_server(project)
+    payload(call(server, "raise_objections", file="drafts/a.md",
+                 objections=[{"paras": "1", "summary": "weak survey"}],
+                 agent="critic"))
+    brief = _brief(project)
+    assert '<objection id="O1"' in brief and "Unresolved objections: 1" in brief
+    payload(call(server, "resolve_objection", objection_id="O1",
+                 status="dismissed", writer_utterance="fine"))
+    brief = _brief(project)
+    assert "<unresolved_objections" not in brief
+    assert "Unresolved objections: 0" in brief
+    # Reopening brings it back.
+    payload(call(server, "resolve_objection", objection_id="O1", status="open"))
+    assert '<objection id="O1"' in _brief(project)
+
+
+def test_the_reading_list_state_follows_candidate_tools(project, fake_ollama):
+    server = make_server(project)
+    assert not project.brief_path.exists() or "Reading list:" not in _brief(project)
+    entry = {
+        "title": "Rooms", "url_or_doi": "10.1/x", "serves": "s", "claim": "c",
+        "evidence": "e", "standing": "st", "fit": "f", "read_depth": "rd",
+        "access": "a", "verdict": "read in full",
+    }
+    payload(call(server, "save_candidate", agent="peer", **entry))
+    assert "Reading list: 0 shortlisted, 1 awaiting your decision, 0 skipped" in (
+        _brief(project)
+    )
+    payload(call(server, "decide_candidate", candidate_id="C1",
+                 decision="shortlisted", writer_utterance="C1 looks good"))
+    assert "Reading list: 1 shortlisted, 0 awaiting your decision, 0 skipped" in (
+        _brief(project)
+    )
+    others = [{**entry, "title": "Two", "url_or_doi": "10.1/y"},
+              {**entry, "title": "Three", "url_or_doi": "10.1/z"}]
+    payload(call(server, "save_candidates", candidates=others, agent="peer"))
+    assert "1 shortlisted, 2 awaiting your decision" in _brief(project)
+
+
+def test_a_claim_check_updates_the_briefing(project, fake_ollama):
+    from rai.memory import CommitmentsStore
+
+    _library_with_a_draft(project)
+    cs = CommitmentsStore(project)
+    cs._append({
+        "entity": "anchor", "event": "upsert_claim", "id": "a-c01",
+        "draft_path": "drafts/a.md", "chapter": "a", "para": 1,
+        "claim": "The survey is from 1958.", "status": "unchecked",
+        "evidence": [], "author": "pipeline",
+    })
+    server = make_server(project)
+    payload(call(server, "update_claim", claim_id="a-c01", status="supported",
+                 evidence=[{"citation": "[@writer2024, para 1]", "note": "n"}],
+                 agent="peer"))
+    assert "1 supported" in _brief(project)
+
+
+def test_a_failing_rebuild_never_fails_the_tool(project, fake_ollama, monkeypatch):
+    import rai.brief as brief_module
+
+    def broken(project):
+        raise RuntimeError("disk full")
+
+    monkeypatch.setattr(brief_module, "build_brief", broken)
+    server = make_server(project)
+    result = payload(call(server, "record_decision", text="Keep it",
+                          writer_utterance="keep it"))
+    assert result["data"]["ok"]

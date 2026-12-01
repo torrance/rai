@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import logging
 import re
+from collections import Counter
 from html import escape
 from pathlib import Path
 
@@ -226,6 +227,13 @@ class ContextCompiler:
             f"- {claims_line}",
             f"- Uncited empirical claims: {len(claims.get('uncited_empirical', []))}",
         ]
+        works = Counter(c["status"] for c in self.commitments.candidates())
+        if works:
+            lines.append(
+                f"- Reading list: {works['shortlisted']} shortlisted, "
+                f"{works['proposed']} awaiting your decision, "
+                f"{works['dismissed']} skipped"
+            )
         if status.unknown_citations:
             lines.append(
                 "- Draft citations with no matching source: "

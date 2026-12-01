@@ -14,7 +14,6 @@ except ImportError:  # pragma: no cover - mcp 1.x
 
 from . import candidates as cand
 from . import notes as notes_view
-from .brief import build_brief
 from .cards import build_card, has_card, no_card_message
 from .cards import read_card as _read_card
 from .config import Project, load_project
@@ -129,6 +128,31 @@ def _node_authorship(
             "",
         )
     return {"author": agent_author(agent), "recorded_by": agent}, ""
+
+
+def _recorded(result: Any) -> bool:
+    """Whether a recording tool's result says something was actually recorded."""
+    if isinstance(result, list):
+        return bool(result)
+    if not isinstance(result, dict):
+        return False
+    if "saved" in result:  # save_candidates: counts, one of which is "error"
+        return bool(result["saved"])
+    return not result.get("error") and result.get("ok") is not False
+
+
+def _after_record(project: Project) -> None:
+    """Rebuild the briefing (and so the memory folder) after anything is recorded.
+
+    OpenCode re-reads the briefing every turn, so a stale one means the agent does not
+    see what it has just recorded. A rebuild failure never fails the tool.
+    """
+    try:
+        from .brief import build_brief
+
+        build_brief(project)
+    except Exception:  # noqa: BLE001
+        logging.getLogger("rai.server").exception("could not rebuild the briefing")
 
 
 def make_server(project: Project) -> FastMCP:
@@ -443,6 +467,8 @@ def make_server(project: Project) -> FastMCP:
         "critic".
         """
         res = commitments().update_claim(claim_id, status, evidence, agent=agent)
+        if _recorded(res):
+            _after_record(project)
         return _wrap_result(
             agent_memory_provenance(
                 warning="A claim check is the agent's reading of the library, "
@@ -565,7 +591,7 @@ def make_server(project: Project) -> FastMCP:
             warning = reindex_notes()
             if warning:
                 result.setdefault("warnings", []).append(warning)
-            build_brief(project)
+            _after_record(project)
         return _wrap_result(
             agent_memory_provenance(),
             result,
@@ -657,7 +683,7 @@ def make_server(project: Project) -> FastMCP:
             results.append(result)
         warning = reindex_notes() if saved else ""
         if saved:
-            build_brief(project)
+            _after_record(project)
         return _wrap_result(
             agent_memory_provenance(),
             {
@@ -744,7 +770,7 @@ def make_server(project: Project) -> FastMCP:
             warning = reindex_notes()
             if warning:
                 result.setdefault("warnings", []).append(warning)
-            build_brief(project)
+            _after_record(project)
         return _wrap_result(
             agent_memory_provenance(),
             result,
@@ -791,7 +817,7 @@ def make_server(project: Project) -> FastMCP:
             warning = reindex_notes()
             if warning:
                 result.setdefault("warnings", []).append(warning)
-            build_brief(project)
+            _after_record(project)
         return _wrap_result(
             agent_memory_provenance(),
             result,
@@ -809,6 +835,8 @@ def make_server(project: Project) -> FastMCP:
         ("critic" or "peer"). Returns a ToolResult.
         """
         rows = commitments().raise_objections(file, objections, agent=agent)
+        if _recorded(rows):
+            _after_record(project)
         return _wrap_result(
             agent_memory_provenance(
                 warning=(
@@ -841,6 +869,8 @@ def make_server(project: Project) -> FastMCP:
             writer_utterance=writer_utterance,
             agent=agent,
         )
+        if _recorded(res):
+            _after_record(project)
         return _wrap_result(writer_record_provenance(), res)
 
     @mcp.tool()
@@ -860,7 +890,7 @@ def make_server(project: Project) -> FastMCP:
             text, refs, writer_utterance=writer_utterance, agent=agent
         )
         if result.get("ok"):
-            build_brief(project)
+            _after_record(project)
         return _wrap_result(
             writer_record_provenance(),
             result,
@@ -876,7 +906,7 @@ def make_server(project: Project) -> FastMCP:
             decision_id, writer_utterance=writer_utterance, agent=agent
         )
         if result.get("ok"):
-            build_brief(project)
+            _after_record(project)
         return _wrap_result(writer_record_provenance(), result)
 
     @mcp.tool()
@@ -917,6 +947,8 @@ def make_server(project: Project) -> FastMCP:
             writer_utterance=writer_utterance,
             agent=agent,
         )
+        if _recorded(res):
+            _after_record(project)
         return _wrap_result(writer_record_provenance(source_key=source_key), res)
 
     @mcp.tool()
@@ -1099,6 +1131,7 @@ def make_server(project: Project) -> FastMCP:
         )
         if result.get("ok"):
             cand.render_reading_list(project)
+            _after_record(project)
         return _wrap_result(writer_record_provenance(), result)
 
     @mcp.tool()
@@ -1156,6 +1189,8 @@ def make_server(project: Project) -> FastMCP:
             "verdict": verdict,
         }
         res = cand.save_candidate(project, entry, agent=agent)
+        if _recorded(res):
+            _after_record(project)
         return _wrap_result(candidate_provenance(), res)
 
     @mcp.tool()
@@ -1167,6 +1202,8 @@ def make_server(project: Project) -> FastMCP:
         Record one work per entry; never bundle several works into one id.
         """
         res = cand.save_candidates(project, candidates, agent=agent)
+        if _recorded(res):
+            _after_record(project)
         return _wrap_result(candidate_provenance(), res)
 
     @mcp.tool()
