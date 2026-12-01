@@ -266,9 +266,21 @@ def _html_text(html: str) -> str:
 
 
 def _annotation_rows(
-    store: Store, source_id: int, annotations: list[dict], notes: list[dict]
+    store: Store,
+    source_id: int,
+    annotations: list[dict],
+    notes: list[dict],
+    known: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
-    """The writer's annotations and notes as rows, with locations resolved."""
+    """The writer's annotations and notes as rows, with locations resolved.
+
+    ``known`` holds the rows already stored for this source. Resolving a highlight
+    searches the whole text for it, so an annotation Zotero reports as unchanged
+    (same modification date, text and page) keeps its stored location. Stored
+    rows exist only while the source's text is unchanged: replacing a source
+    deletes its annotations with it, so a changed file is always resolved afresh.
+    """
+    known = known or {}
     from .search import resolve_location
     from .verify import verify_quote
 
@@ -282,17 +294,28 @@ def _annotation_rows(
         label = str(a.get("annotationPageLabel", "") or "").strip()
         loc = f"p. {label}" if label else ""
         block_seq = None
-        if text and kind in {"highlight", "underline"}:
-            found = verify_quote(store, source_id, text, label or None)
-            where = str(found.get("location") or "")
-            if found.get("status") in {"exact", "near", "elsewhere"} and where:
-                loc = where
-        if loc:
-            try:
-                span = resolve_location(store, source_id, loc)
-            except (ValueError, IndexError):
-                span = None
-            block_seq = span[0] if span else None
+        modified = str(a.get("dateModified", "") or "")
+        old = known.get(a["key"])
+        if (
+            old is not None
+            and modified
+            and old["modified"] == modified
+            and (old["text"] or "") == text
+            and (old["page_label"] or "") == label
+        ):
+            loc, block_seq = old["loc"] or "", old["block_seq"]
+        else:
+            if text and kind in {"highlight", "underline"}:
+                found = verify_quote(store, source_id, text, label or None)
+                where = str(found.get("location") or "")
+                if found.get("status") in {"exact", "near", "elsewhere"} and where:
+                    loc = where
+            if loc:
+                try:
+                    span = resolve_location(store, source_id, loc)
+                except (ValueError, IndexError):
+                    span = None
+                block_seq = span[0] if span else None
         rows.append(
             {
                 "zotero_key": a["key"],
@@ -302,7 +325,7 @@ def _annotation_rows(
                 "page_label": label,
                 "color": str(a.get("annotationColor", "") or ""),
                 "tags": [t.get("tag", "") for t in a.get("tags", [])],
-                "modified": str(a.get("dateModified", "") or ""),
+                "modified": modified,
                 "loc": loc,
                 "block_seq": block_seq,
             }
@@ -349,7 +372,8 @@ def _ingest_annotations(
     except ZoteroError as exc:
         report.annotation_problems.append(f"{item.cite_key}: {exc}")
         return
-    rows = _annotation_rows(store, source["id"], annotations, notes)
+    known = {r["zotero_key"]: r for r in store.annotations(source["id"])}
+    rows = _annotation_rows(store, source["id"], annotations, notes, known)
     report.annotations += store.replace_annotations(source["id"], rows)
 
 

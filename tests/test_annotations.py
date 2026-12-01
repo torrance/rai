@@ -203,3 +203,69 @@ def test_a_zotero_failure_reading_annotations_does_not_stop_ingest(
     assert report.added == ["writer2024"]
     assert report.annotations == 0
     assert report.annotation_problems == ["writer2024: Zotero went away"]
+
+
+def test_unchanged_highlights_are_not_looked_up_again(
+    project, fake_ollama, monkeypatch, tmp_path
+):
+    import rai.verify as verify_module
+
+    setup(project, monkeypatch, tmp_path, annotations=(HIGHLIGHT, MARGIN))
+    calls: list[str] = []
+    real = verify_module.verify_quote
+
+    def counting(store, source, quote, loc=None):
+        calls.append(quote)
+        return real(store, source, quote, loc)
+
+    monkeypatch.setattr(verify_module, "verify_quote", counting)
+    run(project)
+    assert calls == ["flexibility is largely illusory"]
+    def located():
+        return {
+            r["zotero_key"]: (r["loc"], r["block_seq"])
+            for r in Store(project).annotations()
+        }
+
+    first = located()
+    assert first["AN1"][0] and first["AN1"][1] is not None
+
+    # Same annotations, same modification dates: nothing is searched for again,
+    # and the stored locations are kept.
+    calls.clear()
+    run(project)
+    assert calls == []
+    assert located() == first
+
+    # An edited highlight is resolved again.
+    edited = {**HIGHLIGHT, "dateModified": "2026-11-09T10:00:00Z",
+              "annotationComment": "Changed my mind."}
+    FakeZotero.annotation_list = [edited, MARGIN]
+    run(project)
+    assert calls == ["flexibility is largely illusory"]
+    rows = {r["zotero_key"]: r for r in Store(project).annotations()}
+    assert rows["AN1"]["comment"] == "Changed my mind."
+
+
+def test_a_changed_book_resolves_its_highlights_afresh(
+    project, fake_ollama, monkeypatch, tmp_path
+):
+    import rai.verify as verify_module
+
+    setup(project, monkeypatch, tmp_path, annotations=(HIGHLIGHT,))
+    run(project)
+    calls: list[str] = []
+    real = verify_module.verify_quote
+    monkeypatch.setattr(
+        verify_module,
+        "verify_quote",
+        lambda store, source, quote, loc=None: (
+            calls.append(quote) or real(store, source, quote, loc)
+        ),
+    )
+    # The book changes, so the source is replaced and its annotations with it.
+    FakeZotero.path.write_text(SAMPLE + "\n\nA new closing paragraph about riders.\n")
+    run(project)
+    assert calls == ["flexibility is largely illusory"]
+    keys = {r["zotero_key"] for r in Store(project).annotations()}
+    assert keys == {"AN1", "NOTE1"}
