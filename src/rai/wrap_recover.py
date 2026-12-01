@@ -34,6 +34,8 @@ RECOVER_SCHEMA: dict[str, Any] = {
                 "properties": {
                     "text": {"type": "string"},
                     "author": {"type": "string", "enum": ["writer", "agent"]},
+                    # Required for a writer's idea: their own words, verbatim.
+                    "quote": {"type": "string"},
                 },
                 "required": ["text", "author"],
             },
@@ -125,12 +127,20 @@ def recover_session(
                 quotes.append(quote)
         else:
             dropped += 1
+    # An idea is the writer's only if the model can point to their own words for
+    # it. Otherwise the attribution is a guess, and is recorded as unknown.
+    understandings: list[dict[str, str]] = []
+    downgraded = 0
+    for u in draft.get("understandings", []) or []:
+        author = str(u.get("author", "")).strip().lower()
+        if author == "writer":
+            quote = str(u.get("quote", "")).strip()
+            if not quote or _flat(quote) not in writer_text:
+                author, downgraded = "unknown", downgraded + 1
+        understandings.append({"text": str(u.get("text", "")), "author": author})
     result = KnowledgeStore(project).record_episode(
         str(draft.get("discussed", "")),
-        [
-            {"text": str(u.get("text", "")), "author": str(u.get("author", ""))}
-            for u in draft.get("understandings", []) or []
-        ],
+        understandings,
         str(draft.get("left_off", "")),
         title=re.sub(r"\s+", " ", str(draft.get("title", ""))).strip(),
         session=session,
@@ -145,5 +155,9 @@ def recover_session(
         for q in quotes
     ]
     staged = stage_questions(project, questions, episode_id=str(result["id"]))
-    result.update(questions=staged, dropped_commitments=dropped)
+    result.update(
+        questions=staged,
+        dropped_commitments=dropped,
+        downgraded_understandings=downgraded,
+    )
     return result

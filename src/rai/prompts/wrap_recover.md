@@ -19,7 +19,10 @@ speaks for the writer is recorded.
 - Describe the session faithfully and neutrally; do not add anything that is not in
   the transcript, and do not evaluate it.
 - Attribute an understanding to the `writer` only when the writer's own turns state
-  it. Otherwise attribute it to the `agent`.
+  it, and then give a `"quote"`: their own words for it, VERBATIM from a `writer`
+  turn, character for character, at most 40 words. An understanding attributed to
+  the writer without such a quote is recorded as of unknown authorship. Otherwise
+  attribute it to the `agent`.
 - A possible commitment must be quoted VERBATIM from a `writer` turn, character for
   character, at most 40 words. Never paraphrase it and never quote an agent turn.
   Quotes that do not appear in a writer turn are discarded.
@@ -31,7 +34,7 @@ Return JSON:
 - `"title"`: 3-8 words naming the session's main topic.
 - `"discussed"`: 3-8 plain sentences in chronological order, citing ids (`O12`, `C3`,
   `D4`, `K5`) and report paths when the transcript names them.
-- `"understandings"`: a list of `{"text": ..., "author": "writer" | "agent"}`; empty
-  if none.
+- `"understandings"`: a list of `{"text": ..., "author": "writer" | "agent",
+  "quote": ...}` (`quote` required when the author is `writer`); empty if none.
 - `"left_off"`: where the session stopped, planned next steps, and any open question.
 - `"possible_commitments"`: a list of `{"quote": ..., "turn": "T<n>"}`; empty if none.

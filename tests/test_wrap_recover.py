@@ -45,8 +45,17 @@ REPLY = {
     "title": "Dropping Weber from chapter two",
     "discussed": "Weber came out of chapter 2 and autonomy was framed as rationed.",
     "understandings": [
-        {"text": "Autonomy is rationed by platforms", "author": "writer"},
+        {
+            "text": "Autonomy is rationed by platforms",
+            "author": "writer",
+            "quote": "autonomy is something platforms ration out",
+        },
         {"text": "Weber fits chapter 3", "author": "agent"},
+        # Attributed to the writer, but with no words of theirs to show for it,
+        # or words they never wrote: recorded as unknown.
+        {"text": "Ratings matter most", "author": "writer"},
+        {"text": "Deactivation is arbitrary", "author": "writer",
+         "quote": "deactivation is completely arbitrary"},
     ],
     "left_off": "Redraft chapter 2 without Weber.",
     "possible_commitments": [
@@ -100,7 +109,10 @@ def test_recovery_records_a_pipeline_episode_and_only_asks_questions(
     assert [(u["text"], u["author"]) for u in episode["understandings_by"]] == [
         ("Autonomy is rationed by platforms", "writer"),
         ("Weber fits chapter 3", "agent"),
+        ("Ratings matter most", "unknown"),
+        ("Deactivation is arbitrary", "unknown"),
     ]
+    assert result["downgraded_understandings"] == 2
 
     plan = pending_tend_plan(project)
     asks = [op for op in plan.operations if op.action == "ask_writer"]
