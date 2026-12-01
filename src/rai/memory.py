@@ -31,12 +31,13 @@ from rapidfuzz import fuzz
 from .config import Project, parse_ref
 from .embed import embed_query, embed_texts
 from .provenance import (
+    Author,
     EpistemicStatus,
     Provenance,
     SourceCitation,
     agent_memory_provenance,
     candidate_provenance,
-    pipeline_summary_provenance,
+    provenance_for,
     writer_record_provenance,
 )
 from .search import fts_query
@@ -100,9 +101,23 @@ class NodeLifecycle(StrEnum):
     ARCHIVED = "archived"
 
 
-class Decision(BaseModel):
+class Authorship(BaseModel):
+    """Who authored a durable record, who recorded it, and whether the writer
+    confirmed it. Provenance labels are derived from these, not from which
+    store a record lives in."""
+
     model_config = ConfigDict(extra="forbid")
 
+    author: str = Author.AGENT.value
+    recorded_by: str = ""
+    writer_utterance: str = ""
+    confirmed_by_writer: bool = False
+    session: str = ""
+    # True when the event predates these fields and its authorship is assumed.
+    legacy: bool = False
+
+
+class Decision(Authorship):
     id: str
     text: str
     refs: str = ""
@@ -111,9 +126,7 @@ class Decision(BaseModel):
     provenance: Provenance = Field(default_factory=writer_record_provenance)
 
 
-class WriterReadingRecord(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
+class WriterReadingRecord(Authorship):
     source_key: str
     cite_key: str
     status: Literal["not read", "skimmed", "read", "studied"]
@@ -124,9 +137,7 @@ class WriterReadingRecord(BaseModel):
     )
 
 
-class DraftAnchor(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
+class DraftAnchor(Authorship):
     id: str
     kind: Literal["objection", "claim_check"]
     draft_path: str
@@ -148,9 +159,7 @@ class DraftAnchor(BaseModel):
     provenance: Provenance
 
 
-class CandidateRecord(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
+class CandidateRecord(Authorship):
     id: str
     ref: str
     status: Literal["proposed", "shortlisted", "dismissed"] = "proposed"
@@ -167,11 +176,13 @@ class CandidateRecord(BaseModel):
     access: str = ""
     verdict: str = ""
     provenance: Provenance = Field(default_factory=candidate_provenance)
+    # A candidate mixes two authors: the agent wrote the assessment, and the
+    # writer (once they decide) made the decision. Neither colours the other.
+    assessment_provenance: Provenance = Field(default_factory=agent_memory_provenance)
+    decision_provenance: Provenance | None = None
 
 
-class KnowledgeNode(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
+class KnowledgeNode(Authorship):
     id: str
     kind: NodeKind = NodeKind.CONCEPT_NOTE
     title: str
@@ -305,6 +316,67 @@ def _strings(values: Any) -> list[str]:
     return out
 
 
+def _superseded(node: KnowledgeNode) -> Provenance:
+    """A node's provenance once superseded: same author, marked as superseded."""
+    return node.provenance.model_copy(
+        update={"epistemic_status": EpistemicStatus.SUPERSEDED}
+    )
+
+
+def agent_author(agent: str) -> str:
+    """The author value for an agent that identified itself."""
+    name = str(agent or "").strip().lower()
+    if name in {Author.PEER.value, Author.CRITIC.value}:
+        return name
+    return Author.AGENT.value
+
+
+def _stamp(
+    author: str,
+    *,
+    recorded_by: str = "",
+    writer_utterance: str = "",
+    confirmed_by_writer: bool = False,
+    session: str = "",
+) -> dict[str, Any]:
+    """Authorship fields to put on a ledger event."""
+    out: dict[str, Any] = {
+        "author": str(author),
+        "confirmed_by_writer": bool(confirmed_by_writer),
+    }
+    for key, value in (
+        ("recorded_by", recorded_by),
+        ("writer_utterance", writer_utterance),
+        ("session", session),
+    ):
+        text = str(value or "").strip()
+        if text:
+            out[key] = text
+    return out
+
+
+def _authorship(
+    event: dict[str, Any], *, author: str, confirmed: bool
+) -> dict[str, Any]:
+    """Authorship of an event.
+
+    Old events, written before these fields existed, get the meaning given by
+    ``author`` and ``confirmed``.
+    """
+    return {
+        "author": str(event.get("author") or author),
+        "recorded_by": str(event.get("recorded_by", "")),
+        "writer_utterance": str(event.get("writer_utterance", "")),
+        "confirmed_by_writer": (
+            bool(event["confirmed_by_writer"])
+            if "confirmed_by_writer" in event
+            else confirmed
+        ),
+        "session": str(event.get("session", "")),
+        "legacy": "author" not in event,
+    }
+
+
 # Plane 1: CommitmentsStore ---------------------------------------------------
 class CommitmentsStore:
     """Authoritative writer commitments, reading log, draft anchors, candidates."""
@@ -327,13 +399,17 @@ class CommitmentsStore:
                 continue
             did = str(e.get("id", "")).strip().upper()
             if e.get("event") == "decide" and did:
+                auth = _authorship(e, author=Author.WRITER.value, confirmed=True)
                 state[did] = Decision(
                     id=did,
                     text=str(e.get("text", "")),
                     refs=str(e.get("refs", "")),
                     date=str(e.get("ts", ""))[:10],
                     revoked=False,
-                    provenance=writer_record_provenance(),
+                    provenance=provenance_for(
+                        auth["author"], confirmed_by_writer=auth["confirmed_by_writer"]
+                    ),
+                    **auth,
                 )
             elif e.get("event") == "revoke" and did in state:
                 state[did].revoked = True
@@ -346,13 +422,30 @@ class CommitmentsStore:
                 "text": d.text,
                 "refs": d.refs,
                 "date": d.date,
+                "author": d.author,
+                "recorded_by": d.recorded_by,
+                "writer_utterance": d.writer_utterance,
+                "legacy": d.legacy,
                 "provenance": d.provenance.model_dump(mode="json"),
             }
             for d in self.decisions_state().values()
             if not d.revoked
         ]
 
-    def record_decision(self, text: str, refs: str = "") -> dict[str, Any]:
+    def record_decision(
+        self,
+        text: str,
+        refs: str = "",
+        *,
+        writer_utterance: str = "",
+        agent: str = "",
+        session: str = "",
+    ) -> dict[str, Any]:
+        """Record a decision the writer has made.
+
+        Only call this when the writer has said it. ``text`` is the agent's
+        wording; ``writer_utterance`` should hold the writer's own words.
+        """
         text = str(text or "").strip()
         if not text:
             return {"error": "A decision needs some text."}
@@ -369,16 +462,42 @@ class CommitmentsStore:
                 "id": did,
                 "text": text,
                 "refs": str(refs or "").strip(),
+                **_stamp(
+                    Author.WRITER.value,
+                    recorded_by=agent or Author.AGENT.value,
+                    writer_utterance=writer_utterance,
+                    confirmed_by_writer=True,
+                    session=session,
+                ),
             }
         )
-        return {"ok": True, "id": did}
+        result: dict[str, Any] = {"ok": True, "id": did}
+        if not str(writer_utterance or "").strip():
+            result["warnings"] = [
+                "Record the writer's exact words in writer_utterance."
+            ]
+        return result
 
-    def revoke_decision(self, did: str) -> dict[str, Any]:
+    def revoke_decision(
+        self, did: str, *, writer_utterance: str = "", agent: str = ""
+    ) -> dict[str, Any]:
         did = str(did or "").strip().upper()
         known = {d["id"] for d in self.list_decisions()}
         if did not in known:
             return {"error": f"No active decision {did!r}."}
-        self._append({"entity": "decision", "event": "revoke", "id": did})
+        self._append(
+            {
+                "entity": "decision",
+                "event": "revoke",
+                "id": did,
+                **_stamp(
+                    Author.WRITER.value,
+                    recorded_by=agent or "",
+                    writer_utterance=writer_utterance,
+                    confirmed_by_writer=True,
+                ),
+            }
+        )
         return {"ok": True, "id": did}
 
     # Writer reading status ---------------------------------------------------
@@ -389,6 +508,9 @@ class CommitmentsStore:
         note: str = "",
         *,
         source_key: str = "",
+        writer_utterance: str = "",
+        agent: str = "",
+        session: str = "",
     ) -> dict[str, Any]:
         if status not in READING_STATUSES:
             return {"error": f"status must be one of {', '.join(READING_STATUSES)}"}
@@ -412,6 +534,13 @@ class CommitmentsStore:
                 "cite_key": cite_key,
                 "status": status,
                 "note": str(note or "").strip(),
+                **_stamp(
+                    Author.WRITER.value,
+                    recorded_by=agent,
+                    writer_utterance=writer_utterance,
+                    confirmed_by_writer=True,
+                    session=session,
+                ),
             }
         )
         return {
@@ -444,13 +573,19 @@ class CommitmentsStore:
             status = str(e.get("status", "not read"))
             if status not in READING_STATUSES:
                 continue
+            auth = _authorship(e, author=Author.WRITER.value, confirmed=True)
             by_key[canonical_skey] = WriterReadingRecord(
                 source_key=canonical_skey,
                 cite_key=current_ckey,
                 status=status,  # type: ignore[arg-type]
                 note=str(e.get("note", "")),
                 date=str(e.get("ts", ""))[:10],
-                provenance=writer_record_provenance(source_key=canonical_skey),
+                provenance=provenance_for(
+                    auth["author"],
+                    confirmed_by_writer=auth["confirmed_by_writer"],
+                    source_key=canonical_skey,
+                ),
+                **auth,
             )
         return list(by_key.values())
 
@@ -470,6 +605,7 @@ class CommitmentsStore:
     # Draft anchors (objections + claim checks) -------------------------------
     def _anchors_state(self) -> dict[str, DraftAnchor]:
         state: dict[str, DraftAnchor] = {}
+        raised_by: dict[str, dict[str, Any]] = {}
         for e in self._events():
             if e.get("entity") != "anchor":
                 continue
@@ -491,7 +627,13 @@ class CommitmentsStore:
                     provenance=agent_memory_provenance(
                         epistemic_status=EpistemicStatus.SYNTHESIS
                     ),
+                    **(
+                        raised_auth := _authorship(
+                            e, author=Author.CRITIC.value, confirmed=False
+                        )
+                    ),
                 )
+                raised_by[aid] = raised_auth
             elif ev == "resolve_objection" and aid in state:
                 anchor = state[aid]
                 anchor.status = str(e.get("status", anchor.status))
@@ -499,12 +641,31 @@ class CommitmentsStore:
                 anchor.decided = str(e.get("ts", ""))[:10]
                 anchor.content_hash = str(e.get("file_hash", ""))
                 if anchor.status in {"answered", "dismissed"}:
-                    anchor.provenance = writer_record_provenance()
+                    # The writer's disposition of the objection.
+                    auth = _authorship(e, author=Author.WRITER.value, confirmed=True)
+                    for key, value in auth.items():
+                        setattr(anchor, key, value)
+                    anchor.provenance = provenance_for(
+                        auth["author"], confirmed_by_writer=auth["confirmed_by_writer"]
+                    )
                 else:
+                    # Back to the critic's own point.
+                    for key, value in raised_by.get(aid, {}).items():
+                        setattr(anchor, key, value)
                     anchor.provenance = agent_memory_provenance(
                         epistemic_status=EpistemicStatus.SYNTHESIS
                     )
             elif ev == "upsert_claim" and aid:
+                carries_check = bool(e.get("evidence")) or (
+                    str(e.get("status", "unchecked")) != "unchecked"
+                )
+                # An old event that carries a status copied it forward from an
+                # agent's check; the pipeline only wrote the claim text.
+                legacy_author = (
+                    Author.AGENT.value if carries_check else Author.PIPELINE.value
+                )
+                up_auth = _authorship(e, author=legacy_author, confirmed=False)
+                up_auth["confirmed_by_writer"] = False
                 state[aid] = DraftAnchor(
                     id=aid,
                     kind="claim_check",
@@ -525,14 +686,12 @@ class CommitmentsStore:
                     # writer's prose. A status carried over from an earlier
                     # check (re-mapping copies it forward) is the agent's
                     # reading of the library, not the pipeline's.
-                    provenance=(
-                        agent_memory_provenance(
-                            epistemic_status=EpistemicStatus.SYNTHESIS
-                        )
-                        if e.get("evidence")
-                        or str(e.get("status", "unchecked")) != "unchecked"
-                        else pipeline_summary_provenance(stage="chapter_note")
+                    provenance=provenance_for(
+                        up_auth["author"],
+                        confirmed_by_writer=False,
+                        stage="chapter_note",
                     ),
+                    **up_auth,
                 )
             elif ev == "update_claim" and aid in state:
                 anchor = state[aid]
@@ -541,15 +700,24 @@ class CommitmentsStore:
                 anchor.decided = str(e.get("checked_at", e.get("ts", "")))
                 # A claim check is the agent's reading of the library, not
                 # the writer's word.
-                anchor.provenance = agent_memory_provenance(
-                    epistemic_status=EpistemicStatus.SYNTHESIS
+                auth = _authorship(e, author=Author.PEER.value, confirmed=False)
+                auth["confirmed_by_writer"] = False
+                for key, value in auth.items():
+                    setattr(anchor, key, value)
+                anchor.provenance = provenance_for(
+                    auth["author"], confirmed_by_writer=False
                 )
             elif ev == "deactivate_claim" and aid in state:
                 state[aid].active = False
         return state
 
     def raise_objections(
-        self, file: str, items: list[dict[str, Any]]
+        self,
+        file: str,
+        items: list[dict[str, Any]],
+        *,
+        agent: str = "",
+        session: str = "",
     ) -> list[dict[str, Any]]:
         rel = draft_rel(self.project, file)
         digest = file_hash(self.project, rel)
@@ -577,6 +745,11 @@ class CommitmentsStore:
                     "paras": paras,
                     "summary": summary,
                     "file_hash": digest,
+                    **_stamp(
+                        agent_author(agent) if agent else Author.CRITIC.value,
+                        recorded_by=agent,
+                        session=session,
+                    ),
                 }
             )
             events.append(record)
@@ -584,7 +757,14 @@ class CommitmentsStore:
         return raised
 
     def resolve_objection(
-        self, oid: str, status: str, note: str = ""
+        self,
+        oid: str,
+        status: str,
+        note: str = "",
+        *,
+        writer_utterance: str = "",
+        agent: str = "",
+        session: str = "",
     ) -> dict[str, Any]:
         if status not in OBJECTION_STATUSES:
             return {"error": f"status must be one of {', '.join(OBJECTION_STATUSES)}"}
@@ -605,6 +785,13 @@ class CommitmentsStore:
                 "status": status,
                 "note": note,
                 "file_hash": file_hash(self.project, current.draft_path),
+                **_stamp(
+                    Author.WRITER.value,
+                    recorded_by=agent,
+                    writer_utterance=writer_utterance,
+                    confirmed_by_writer=True,
+                    session=session,
+                ),
             }
         )
         return {"ok": True, "id": current.id, "status": status}
@@ -684,8 +871,15 @@ class CommitmentsStore:
                 changed = best_score < 95 or (best.cited or None) != cited
                 status = "unchecked" if changed else best.status
                 evidence = [] if changed else best.evidence
+                # A carried-over status is still its checker's, not the pipeline's.
+                carried = (
+                    _stamp(best.author, recorded_by=best.recorded_by)
+                    if not changed and status != "unchecked"
+                    else _stamp(Author.PIPELINE.value)
+                )
                 self._append(
                     {
+                        **carried,
                         "entity": "anchor",
                         "event": "upsert_claim",
                         "id": best.id,
@@ -708,6 +902,7 @@ class CommitmentsStore:
                 next_n += 1
                 self._append(
                     {
+                        **_stamp(Author.PIPELINE.value),
                         "entity": "anchor",
                         "event": "upsert_claim",
                         "id": cid,
@@ -745,7 +940,13 @@ class CommitmentsStore:
                 )
 
     def update_claim(
-        self, claim_id: str, status: str, evidence: list[dict[str, Any]]
+        self,
+        claim_id: str,
+        status: str,
+        evidence: list[dict[str, Any]],
+        *,
+        agent: str = "",
+        session: str = "",
     ) -> dict[str, Any]:
         if status not in CLAIM_STATUSES:
             return {"error": f"status must be one of {', '.join(CLAIM_STATUSES)}"}
@@ -760,6 +961,11 @@ class CommitmentsStore:
                 "status": status,
                 "evidence": evidence,
                 "checked_at": now(),
+                **_stamp(
+                    agent_author(agent) if agent else Author.PEER.value,
+                    recorded_by=agent,
+                    session=session,
+                ),
             }
         )
         self.render_claims()
@@ -860,6 +1066,7 @@ class CommitmentsStore:
                 continue
             cid = str(e.get("id", ""))
             if e.get("event") == "propose" and cid:
+                auth = _authorship(e, author=Author.AGENT.value, confirmed=False)
                 state[cid] = {
                     **{k: e.get(k, "") for k in CANDIDATE_FIELDS},
                     "id": cid,
@@ -867,12 +1074,30 @@ class CommitmentsStore:
                     "status": "proposed",
                     "note": "",
                     "proposed": str(e.get("ts", ""))[:10],
+                    # The assessment is the agent's; a decision, once made, is
+                    # the writer's. Each carries its own provenance.
+                    "assessed_by": auth["recorded_by"] or auth["author"],
+                    "assessment_provenance": agent_memory_provenance(
+                        warning="The agent's assessment of an external work."
+                    ).model_dump(mode="json"),
+                    "decision_provenance": None,
                 }
             elif e.get("event") == "decide" and cid in state:
+                auth = _authorship(e, author=Author.WRITER.value, confirmed=True)
                 state[cid].update(
                     status=e["decision"],
                     note=e.get("note", ""),
                     decided=str(e.get("ts", ""))[:10],
+                    decision_provenance=(
+                        provenance_for(
+                            auth["author"],
+                            confirmed_by_writer=auth["confirmed_by_writer"],
+                        ).model_dump(mode="json")
+                        if e["decision"] != "proposed"
+                        else None
+                    ),
+                    decision_utterance=auth["writer_utterance"],
+                    decision_recorded_by=auth["recorded_by"],
                 )
         return list(state.values())
 
@@ -889,7 +1114,9 @@ class CommitmentsStore:
                 return item
         return None
 
-    def propose_candidate(self, entry: dict[str, Any]) -> dict[str, Any]:
+    def propose_candidate(
+        self, entry: dict[str, Any], *, agent: str = "", session: str = ""
+    ) -> dict[str, Any]:
         ref = str(entry.get("url_or_doi", "")).strip()
         if not ref:
             return {"ok": False, "error": "A candidate needs a DOI or URL."}
@@ -922,12 +1149,24 @@ class CommitmentsStore:
                 "id": cid,
                 "ref": ref,
                 **{k: str(entry.get(k, "")).strip() for k in CANDIDATE_FIELDS},
+                **_stamp(
+                    agent_author(agent),
+                    recorded_by=agent,
+                    session=session,
+                ),
             }
         )
         return {"ok": True, "id": cid, "status": "proposed"}
 
     def decide_candidate(
-        self, cid: str, decision: str, note: str = ""
+        self,
+        cid: str,
+        decision: str,
+        note: str = "",
+        *,
+        writer_utterance: str = "",
+        agent: str = "",
+        session: str = "",
     ) -> dict[str, Any]:
         if decision not in CANDIDATE_DECISIONS:
             allowed = ", ".join(CANDIDATE_DECISIONS)
@@ -942,6 +1181,13 @@ class CommitmentsStore:
                 "id": cid,
                 "decision": decision,
                 "note": str(note or "").strip(),
+                **_stamp(
+                    Author.WRITER.value,
+                    recorded_by=agent,
+                    writer_utterance=writer_utterance,
+                    confirmed_by_writer=True,
+                    session=session,
+                ),
             }
         )
         return {"ok": True, "id": cid, "status": decision}
@@ -1165,6 +1411,7 @@ class KnowledgeStore:
                     if LINK_ALIASES.get(k, k) in CANONICAL_LINK_KEYS
                 }
                 ts_date = str(event.get("ts", ""))[:10]
+                auth = _authorship(event, author=Author.AGENT.value, confirmed=False)
                 state[nid] = KnowledgeNode(
                     id=nid,
                     kind=kind,
@@ -1179,16 +1426,18 @@ class KnowledgeStore:
                     episode=event.get("episode"),
                     created=ts_date,
                     revised=ts_date,
-                    provenance=agent_memory_provenance(),
+                    provenance=provenance_for(
+                        auth["author"],
+                        confirmed_by_writer=auth["confirmed_by_writer"],
+                    ),
+                    **auth,
                 )
                 for target_id in _strings(event.get("supersedes")):
                     t_upper = target_id.upper()
                     if t_upper in state:
                         state[t_upper].lifecycle = NodeLifecycle.SUPERSEDED
                         state[t_upper].superseded_by = nid
-                        state[t_upper].provenance = agent_memory_provenance(
-                            epistemic_status=EpistemicStatus.SUPERSEDED
-                        )
+                        state[t_upper].provenance = _superseded(state[t_upper])
             elif ev == "revise" and nid in state:
                 node = state[nid]
                 raw_kind = str(event.get("kind") or node.kind.value)
@@ -1215,13 +1464,23 @@ class KnowledgeStore:
                 node.citations = citations
                 node.links = links
                 node.revised = str(event.get("ts", ""))[:10]
+                if "author" in event:
+                    # Whoever wrote the revision is now the author of what the
+                    # note says.
+                    auth = _authorship(
+                        event, author=Author.AGENT.value, confirmed=False
+                    )
+                    for key, value in auth.items():
+                        setattr(node, key, value)
+                    node.provenance = provenance_for(
+                        auth["author"],
+                        confirmed_by_writer=auth["confirmed_by_writer"],
+                    )
             elif ev == "supersede" and nid in state:
                 state[nid].lifecycle = NodeLifecycle.SUPERSEDED
                 state[nid].superseded_by = str(event.get("by", "")).strip().upper()
                 state[nid].archive_note = str(event.get("note", "")).strip()
-                state[nid].provenance = agent_memory_provenance(
-                    epistemic_status=EpistemicStatus.SUPERSEDED
-                )
+                state[nid].provenance = _superseded(state[nid])
             elif ev == "archive" and nid in state:
                 state[nid].lifecycle = NodeLifecycle.ARCHIVED
                 state[nid].archived_at = str(event.get("ts", ""))[:10]
@@ -1318,6 +1577,11 @@ class KnowledgeStore:
         links: dict[str, list[str]] | None = None,
         supersedes: list[str] | None = None,
         episode: dict[str, Any] | None = None,
+        author: str = Author.AGENT.value,
+        recorded_by: str = "",
+        writer_utterance: str = "",
+        confirmed_by_writer: bool = False,
+        session: str = "",
     ) -> dict[str, Any]:
         title = str(title or "").strip()
         abstract = str(abstract or "").strip()
@@ -1378,6 +1642,13 @@ class KnowledgeStore:
                 "links": clean_links,
                 "supersedes": clean_supersedes,
                 "episode": episode,
+                **_stamp(
+                    author,
+                    recorded_by=recorded_by,
+                    writer_utterance=writer_utterance,
+                    confirmed_by_writer=confirmed_by_writer,
+                    session=session,
+                ),
             }
         )
         return {"ok": True, "id": node_id, "warnings": warnings}
@@ -1392,6 +1663,7 @@ class KnowledgeStore:
         replaces: str = "",
         note_ids: list[str] | None = None,
         title: str = "",
+        session: str = "",
     ) -> dict[str, Any]:
         discussed_clean = str(discussed or "").strip()
         left_off_clean = str(left_off or "").strip()
@@ -1445,6 +1717,9 @@ class KnowledgeStore:
                 "reports": clean_reports,
                 "replaces": replaces_clean,
             },
+            author=agent_author(clean_agent),
+            recorded_by=clean_agent,
+            session=session,
         )
         return result
 
@@ -1459,6 +1734,11 @@ class KnowledgeStore:
         sources: list[str] | None = None,
         citations: list[dict[str, Any] | SourceCitation] | None = None,
         links: dict[str, list[str]] | None = None,
+        author: str = Author.AGENT.value,
+        recorded_by: str = "",
+        writer_utterance: str = "",
+        confirmed_by_writer: bool = False,
+        session: str = "",
     ) -> dict[str, Any]:
         node_id = str(node_id or "").strip().upper()
         state = self.nodes_state()
@@ -1533,6 +1813,13 @@ class KnowledgeStore:
                 "source_keys": source_keys,
                 "citations": [c.model_dump(mode="json") for c in clean_citations],
                 "links": clean_links,
+                **_stamp(
+                    author,
+                    recorded_by=recorded_by,
+                    writer_utterance=writer_utterance,
+                    confirmed_by_writer=confirmed_by_writer,
+                    session=session,
+                ),
             }
         )
         return {"ok": True, "id": node_id, "warnings": warnings}
@@ -1548,6 +1835,9 @@ class KnowledgeStore:
         sources: list[str] | None = None,
         citations: list[dict[str, Any] | SourceCitation] | None = None,
         links: dict[str, list[str]] | None = None,
+        author: str = Author.AGENT.value,
+        recorded_by: str = "",
+        session: str = "",
     ) -> dict[str, Any]:
         cleaned_old = [str(i).strip().upper() for i in old_ids if str(i).strip()]
         if len(cleaned_old) < 1:
@@ -1628,6 +1918,9 @@ class KnowledgeStore:
             citations=merged_citations,
             links=merged_links,
             supersedes=cleaned_old,
+            author=author,
+            recorded_by=recorded_by,
+            session=session,
         )
 
     def archive_node(self, node_id: str, note: str = "") -> dict[str, Any]:

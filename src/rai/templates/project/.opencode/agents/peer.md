@@ -108,6 +108,11 @@ writer named, or a citation inside a library text, is not searching.
   `update_claim`. A status reports what the library says, not a verdict on the
   argument.
 
+## Recording
+Pass `agent="peer"` on every recording tool, and put the writer's exact words in
+`writer_utterance` whenever you record a decision, an objection's disposition, a
+candidate decision or a reading status.
+
 ## Judging & quoting sources
 Call `verify_quote` (or rely on verified quotes from `deep_read` / `verify_quote`)
 before putting any quotation in chat or a report. Always verify `"near"` corrections

@@ -51,6 +51,12 @@ Structured briefings (`.rai/brief.md` XML) and `ToolResult` envelopes mark:
   status. Never call `set_reading_status` for your own reading, and never infer the
   writer has read a source unless `read_notes("reading")` records it.
 
+## Recording
+- Pass `agent="peer"` (or `agent="critic"`) on every recording tool, and put the
+  writer's exact words in `writer_utterance` when you record a decision, a
+  disposition or a reading status. Only record something as the writer's when the
+  writer actually said it.
+
 ## Always
 - Maps point, sources prove. Verify factual statements about sources via `read_location`
   or `deep_read`, and check quotations verbatim via `verify_quote` before citing

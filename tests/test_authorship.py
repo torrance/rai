@@ -1,0 +1,228 @@
+"""Authorship fields on ledger records, and provenance derived from them."""
+
+from __future__ import annotations
+
+import json
+
+import anyio
+from typer.testing import CliRunner
+
+from rai.audit import audit
+from rai.cli import app
+from rai.memory import CommitmentsStore, KnowledgeStore
+from rai.provenance import Author, Origin, provenance_for
+from rai.server import make_server
+
+runner = CliRunner()
+
+
+def call(server, name, **arguments):
+    result = anyio.run(lambda: server.call_tool(name, arguments))
+    return json.loads(result.content[0].text)
+
+
+def write_events(path, events):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        "".join(
+            json.dumps({"ts": "2026-11-01T00:00:00+00:00", **e}) + "\n"
+            for e in events
+        ),
+        encoding="utf-8",
+    )
+
+
+def test_provenance_is_the_writers_only_when_the_writer_wrote_and_confirmed():
+    assert provenance_for("writer", confirmed_by_writer=True).origin == "writer_record"
+    assert provenance_for("writer", confirmed_by_writer=False).origin == "agent_memory"
+    for author in ("peer", "critic", "agent", "tend", "harness"):
+        # An agent cannot become the writer by claiming the writer confirmed it.
+        assert provenance_for(author, confirmed_by_writer=True).origin == "agent_memory"
+    pipeline = provenance_for(
+        Author.PIPELINE, confirmed_by_writer=True, stage="chapter_note"
+    )
+    assert pipeline.origin == "pipeline_summary"
+    assert pipeline.model_stage == "chapter_note"
+
+
+def test_nothing_an_agent_authors_is_labelled_a_writer_record(project, fake_ollama):
+    (project.drafts_dir / "a.md").write_text("# A\n\nText.\n")
+    cs = CommitmentsStore(project)
+    cs._append(
+        {
+            "entity": "anchor",
+            "event": "upsert_claim",
+            "id": "a-c01",
+            "draft_path": "drafts/a.md",
+            "chapter": "a",
+            "para": 1,
+            "claim": "c",
+            "status": "unchecked",
+            "evidence": [],
+            "author": "pipeline",
+            "confirmed_by_writer": False,
+        }
+    )
+    server = make_server(project)
+    call(server, "raise_objections", file="drafts/a.md",
+         objections=[{"paras": "1", "summary": "weak"}], agent="critic")
+    call(server, "update_claim", claim_id="a-c01", status="supported",
+         evidence=[{"citation": "[@x]", "note": "n"}], agent="peer")
+    call(server, "save_note", title="T", abstract="A.", agent="peer")
+    call(server, "save_candidate", title="W", url_or_doi="10.1/x", serves="Q1",
+         claim="c", evidence="e", standing="s", fit="f", read_depth="abstract",
+         access="open", verdict="skip: no", agent="peer")
+    call(server, "wrap_session", discussed="d", understandings=["u"], left_off="l",
+         agent="critic")
+
+    report = audit(project)
+    assert report.writer_records == [] and report.ok
+
+    ledger = [json.loads(x) for x in project.commitments_path.read_text().splitlines()]
+    authored = {(e["event"], e["author"], e.get("recorded_by", "")) for e in ledger}
+    assert ("raise_objection", "critic", "critic") in authored
+    assert ("update_claim", "peer", "peer") in authored
+    assert ("propose", "peer", "peer") in authored
+    nodes = {n.kind.value: n for n in KnowledgeStore(project).nodes_state().values()}
+    assert nodes["concept_note"].author == "peer"
+    assert nodes["episode"].author == "critic"
+    assert all(n.provenance.origin == "agent_memory" for n in nodes.values())
+
+    # What the writer says, recorded through the tools, is theirs.
+    call(server, "record_decision", text="Keep Weber", writer_utterance="Keep Weber in",
+         agent="peer")
+    call(server, "resolve_objection", objection_id="O1", status="dismissed",
+         writer_utterance="fine, drop it", agent="critic")
+    call(server, "decide_candidate", candidate_id="C1", decision="shortlisted",
+         writer_utterance="C1 looks good", agent="peer")
+    report = audit(project)
+    assert {(r.kind, r.id, r.author, r.recorded_by) for r in report.writer_records} == {
+        ("decision", "D1", "writer", "peer"),
+        ("objection", "O1", "writer", "critic"),
+    }
+    assert report.ok and report.decisions_without_utterance == []
+
+    cand = CommitmentsStore(project).candidates()[0]
+    assert cand["assessment_provenance"]["origin"] == "agent_memory"
+    assert cand["decision_provenance"]["origin"] == "writer_record"
+    assert cand["decision_utterance"] == "C1 looks good"
+
+
+def test_candidate_assessment_stays_the_agents_before_and_after_a_decision(project):
+    cs = CommitmentsStore(project)
+    cs.propose_candidate({"url_or_doi": "10.1/y", "title": "W"}, agent="peer")
+    cand = cs.candidates()[0]
+    assert cand["decision_provenance"] is None
+    cs.decide_candidate("C1", "dismissed", writer_utterance="no thanks", agent="peer")
+    cand = cs.candidates()[0]
+    assert cand["assessment_provenance"]["origin"] == "agent_memory"
+    assert cand["decision_provenance"]["voice"] == "writer"
+    cs.decide_candidate("C1", "proposed")
+    assert cs.candidates()[0]["decision_provenance"] is None
+
+
+def test_record_decision_without_the_writers_words_warns_but_records(project):
+    server = make_server(project)
+    res = call(server, "record_decision", text="Drop chapter 4")
+    assert res["data"]["ok"] and res["data"]["id"] == "D1"
+    assert any("writer_utterance" in w for w in res["warnings"])
+    assert audit(project).decisions_without_utterance[0].id == "D1"
+
+    ok = call(server, "record_decision", text="Keep chapter 5",
+              writer_utterance="Keep chapter 5, definitely", agent="peer")
+    assert not ok.get("warnings")
+    d2 = {d["id"]: d for d in CommitmentsStore(project).list_decisions()}["D2"]
+    assert d2["writer_utterance"] == "Keep chapter 5, definitely"
+    assert d2["recorded_by"] == "peer" and d2["author"] == "writer"
+
+
+def test_old_events_without_authorship_fields_replay_with_sensible_defaults(project):
+    write_events(
+        project.commitments_path,
+        [
+            {"entity": "decision", "event": "decide", "id": "D1", "text": "Old call"},
+            {"entity": "reading", "event": "set", "source_key": "k", "cite_key": "k",
+             "status": "read"},
+            {"entity": "candidate", "event": "propose", "id": "C1", "ref": "10.1/z"},
+            {"entity": "candidate", "event": "decide", "id": "C1",
+             "decision": "shortlisted"},
+            {"entity": "anchor", "event": "raise_objection", "id": "O1",
+             "file": "drafts/a.md", "summary": "s"},
+            {"entity": "anchor", "event": "resolve_objection", "id": "O1",
+             "status": "dismissed"},
+            {"entity": "anchor", "event": "raise_objection", "id": "O2",
+             "file": "drafts/a.md", "summary": "s2"},
+            {"entity": "anchor", "event": "upsert_claim", "id": "a-c01",
+             "chapter": "a", "claim": "c", "status": "unchecked"},
+            {"entity": "anchor", "event": "upsert_claim", "id": "a-c02",
+             "chapter": "a", "claim": "c2", "status": "supported",
+             "evidence": [{"note": "n"}]},
+            {"entity": "anchor", "event": "update_claim", "id": "a-c01",
+             "status": "contradicted", "evidence": []},
+        ],
+    )
+    cs = CommitmentsStore(project)
+    d = cs.decisions_state()["D1"]
+    assert (d.author, d.confirmed_by_writer, d.legacy) == ("writer", True, True)
+    assert d.provenance.origin == Origin.WRITER_RECORD
+    r = cs.reading_records()[0]
+    assert (r.author, r.provenance.origin) == ("writer", Origin.WRITER_RECORD)
+    cand = cs.candidates()[0]
+    assert cand["assessment_provenance"]["origin"] == "agent_memory"
+    assert cand["decision_provenance"]["origin"] == "writer_record"
+    anchors = cs._anchors_state()
+    assert anchors["O1"].provenance.origin == Origin.WRITER_RECORD  # dismissed
+    assert anchors["O1"].author == "writer"
+    assert (anchors["O2"].author, anchors["O2"].provenance.origin) == (
+        "critic",
+        Origin.AGENT_MEMORY,
+    )
+    assert anchors["a-c02"].provenance.origin == Origin.AGENT_MEMORY  # carried check
+    assert anchors["a-c01"].author == "peer"
+    assert anchors["a-c01"].provenance.origin == Origin.AGENT_MEMORY
+    assert all(a.legacy for a in anchors.values())
+
+
+def test_old_knowledge_events_are_agent_notes(project):
+    write_events(
+        project.knowledge_path,
+        [{"event": "create", "id": "K1", "kind": "concept_note", "title": "T",
+          "abstract": "A.", "body": "", "source_keys": [], "citations": [],
+          "links": {}}],
+    )
+    node = KnowledgeStore(project).node("K1")
+    assert (node.author, node.confirmed_by_writer) == ("agent", False)
+    assert node.legacy
+    assert node.provenance.origin == Origin.AGENT_MEMORY
+
+
+def test_a_superseded_note_keeps_its_authors_voice(project, fake_ollama):
+    ks = KnowledgeStore(project)
+    ks.create_node(title="One", abstract="1.", author="writer",
+                   writer_utterance="my idea", confirmed_by_writer=True)
+    ks.create_node(title="Two", abstract="2.")
+    merged = ks.consolidate_nodes(["K1", "K2"], title="M", abstract="m.")
+    assert merged["ok"]
+    k1 = ks.node("K1")
+    assert k1.provenance.origin == Origin.WRITER_RECORD
+    assert k1.provenance.epistemic_status == "superseded"
+
+
+def test_decisions_view_and_audit_command_show_who_said_what(project):
+    cs = CommitmentsStore(project)
+    cs.record_decision("Keep Weber", writer_utterance="Keep Weber in", agent="peer")
+    with project.commitments_path.open("a") as fh:
+        fh.write(json.dumps({"entity": "decision", "event": "decide", "id": "D2",
+                             "text": "Old call"}) + "\n")
+    from rai.notes import read_notes
+
+    view = read_notes(project, "decisions")
+    assert 'writer said: "Keep Weber in"' in view and "recorded by: peer" in view
+    assert "recorded before authorship was tracked" in view
+
+    out = runner.invoke(app, ["--project", str(project.root), "audit"])
+    assert out.exit_code == 0
+    assert "decision D1: author=writer, recorded by peer" in out.output
+    assert "decision D2: author=writer, legacy" in out.output
+    assert "Decisions with no recording of the writer's own words" in out.output
+    assert "D2 (legacy): Old call" in out.output

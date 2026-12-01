@@ -407,9 +407,11 @@ def render_reading_list(project: Project) -> Path:
     return path
 
 
-def save_candidate(project: Project, entry: dict[str, Any]) -> dict[str, Any]:
+def save_candidate(
+    project: Project, entry: dict[str, Any], *, agent: str = ""
+) -> dict[str, Any]:
     """Record a proposed work (unless it's a duplicate) and refresh the list."""
-    result = CommitmentsStore(project).propose_candidate(entry)
+    result = CommitmentsStore(project).propose_candidate(entry, agent=agent)
     render_reading_list(project)
     result["list"] = project.rel(project.reading_list)
     return result
@@ -419,7 +421,7 @@ CANDIDATE_REQUIRED = ("url_or_doi", *CANDIDATE_FIELDS)
 
 
 def save_candidates(
-    project: Project, entries: list[dict[str, Any]]
+    project: Project, entries: list[dict[str, Any]], *, agent: str = ""
 ) -> dict[str, Any]:
     """Record several assessed works in one call, reporting each result."""
     if not entries:
@@ -446,7 +448,7 @@ def save_candidates(
             )
             errors += 1
             continue
-        result = CommitmentsStore(project).propose_candidate(entry)
+        result = CommitmentsStore(project).propose_candidate(entry, agent=agent)
         if result.get("ok"):
             saved += 1
         elif result.get("duplicate"):

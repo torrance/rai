@@ -368,11 +368,19 @@ def read_notes(
         items = commitments.list_decisions()
         if not items:
             return "No decisions recorded."
-        return "\n".join(
-            f"{d['id']} ({d['date']}): {d['text']}"
-            + (f" [{d['refs']}]" if d["refs"] else "")
-            for d in items
-        )
+        lines = []
+        for d in items:
+            line = f"{d['id']} ({d['date']}): {d['text']}"
+            if d["refs"]:
+                line += f" [{d['refs']}]"
+            if d.get("writer_utterance"):
+                line += f'\n    writer said: "{d["writer_utterance"]}"'
+            if d.get("recorded_by"):
+                line += f"\n    recorded by: {d['recorded_by']}"
+            if d.get("legacy"):
+                line += "\n    (recorded before authorship was tracked)"
+            lines.append(line)
+        return "\n".join(lines)
     if key == "reading":
         items = commitments.reading_statuses()
         if not items:

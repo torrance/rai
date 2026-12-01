@@ -857,6 +857,22 @@ def refresh(
 
 
 @app.command()
+def audit() -> None:
+    """List every record labelled as the writer's own, and who really wrote it.
+
+    Exits non-zero if any record carries the writer's label without the writer
+    as its author.
+    """
+    from .audit import audit as run_audit
+    from .audit import format_audit
+
+    report = run_audit(_project())
+    say(format_audit(report))
+    if not report.ok:
+        raise typer.Exit(1)
+
+
+@app.command()
 def tend(
     approve_all: Annotated[
         bool, typer.Option("--approve-all", "-y", help="Approve all pending proposals")

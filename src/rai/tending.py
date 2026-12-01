@@ -30,7 +30,7 @@ from .memory import (
     sync_knowledge_index,
     verify_citations_against_library,
 )
-from .provenance import Provenance, agent_memory_provenance, utc_now
+from .provenance import Author, Provenance, agent_memory_provenance, utc_now
 
 TEND_ACTIONS = (
     "create_node",
@@ -750,6 +750,8 @@ def apply_tend_plan(
                 sources=sources,
                 citations=citations,
                 links=links or None,
+                author=Author.TEND.value,
+                recorded_by=Author.TEND.value,
             )
         elif op.action == "revise_node" and op.target_id:
             current = ks.node(op.target_id)
@@ -796,6 +798,8 @@ def apply_tend_plan(
                 sources=new_sources,
                 citations=new_citations,
                 links=new_links,
+                author=Author.TEND.value,
+                recorded_by=Author.TEND.value,
             )
         elif op.action == "consolidate_nodes":
             res = ks.consolidate_nodes(
@@ -807,6 +811,8 @@ def apply_tend_plan(
                 sources=sources,
                 citations=citations,
                 links=links or None,
+                author=Author.TEND.value,
+                recorded_by=Author.TEND.value,
             )
         else:
             res = {"ok": False, "error": f"Unsupported action {op.action!r}"}

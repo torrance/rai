@@ -22,6 +22,7 @@ from .manuscript import DRAFT_SUFFIXES, build_manuscript
 from .memory import (
     CommitmentsStore,
     KnowledgeStore,
+    agent_author,
     draft_rel,
     search_knowledge,
     sync_knowledge_index,
@@ -272,15 +273,19 @@ def make_server(project: Project) -> FastMCP:
 
     @mcp.tool()
     def update_claim(
-        claim_id: str, status: str, evidence: list[dict[str, Any]]
+        claim_id: str,
+        status: str,
+        evidence: list[dict[str, Any]],
+        agent: str = "",
     ) -> dict[str, Any]:
         """Record a claim check in the commitments ledger (returns ToolResult).
 
         status: supported | partly supported | contradicted | unsupported |
         unchecked. evidence: list of {"citation": "[@key, p. 4]", "note": "..."}
-        drawn from passages you have read.
+        drawn from passages you have read. agent: your own name, "peer" or
+        "critic".
         """
-        res = commitments().update_claim(claim_id, status, evidence)
+        res = commitments().update_claim(claim_id, status, evidence, agent=agent)
         return _wrap_result(
             agent_memory_provenance(
                 warning="A claim check is the agent's reading of the library, "
@@ -360,6 +365,7 @@ def make_server(project: Project) -> FastMCP:
         evidence: list[dict] | None = None,
         links: dict | None = None,
         kind: str = "concept_note",
+        agent: str = "",
     ) -> dict[str, Any]:
         """Record one knowledge node. Only when the writer asks you to.
 
@@ -369,7 +375,8 @@ def make_server(project: Project) -> FastMCP:
         {"cite_key", "location", "quote"?}; quotations are checked against the
         library before they are stored. links: {"nodes": [...], "decisions":
         [...], "anchors": [...], "questions": [...]}. kind: concept_note |
-        tension | source_bridge | thread. Returns a ToolResult with the new id.
+        tension | source_bridge | thread. agent: your own name, "peer" or
+        "critic". Returns a ToolResult with the new id.
         """
         result = knowledge().create_node(
             title=title,
@@ -379,6 +386,8 @@ def make_server(project: Project) -> FastMCP:
             sources=sources,
             citations=evidence,
             links=links,
+            author=agent_author(agent),
+            recorded_by=agent,
         )
         if result.get("ok"):
             warning = reindex_notes()
@@ -416,10 +425,11 @@ def make_server(project: Project) -> FastMCP:
         return message
 
     @mcp.tool()
-    def save_notes(notes: list[dict]) -> dict[str, Any]:
+    def save_notes(notes: list[dict], agent: str = "") -> dict[str, Any]:
         """Record several knowledge nodes in one call (returns ToolResult).
 
-        Each entry has the same fields as save_note. Returns per-entry results
+        Each entry has the same fields as save_note; agent is your own name
+        ("peer" or "critic"). Returns per-entry results
         plus saved and errors counts inside data.
         """
         if not notes:
@@ -457,6 +467,8 @@ def make_server(project: Project) -> FastMCP:
                 sources=entry.get("sources"),
                 citations=entry.get("evidence") or entry.get("citations"),
                 links=entry.get("links"),
+                author=agent_author(agent),
+                recorded_by=agent,
             )
             if result.get("ok"):
                 saved += 1
@@ -488,12 +500,13 @@ def make_server(project: Project) -> FastMCP:
         evidence: list[dict] | None = None,
         links: dict | None = None,
         kind: str | None = None,
+        agent: str = "",
     ) -> dict[str, Any]:
         """Append a revised version of an active knowledge node, keeping history.
 
         Supply only the fields that change; the rest are kept. Archived or
         superseded nodes cannot be revised: create a new node and link the old
-        one. Returns a ToolResult.
+        one. agent: your own name, "peer" or "critic". Returns a ToolResult.
         """
         result = knowledge().revise_node(
             note_id,
@@ -504,6 +517,8 @@ def make_server(project: Project) -> FastMCP:
             sources=sources,
             citations=evidence,
             links=links,
+            author=agent_author(agent),
+            recorded_by=agent,
         )
         if result.get("ok"):
             warning = reindex_notes()
@@ -548,14 +563,15 @@ def make_server(project: Project) -> FastMCP:
 
     @mcp.tool()
     def raise_objections(
-        file: str, objections: list[dict[str, str]]
+        file: str, objections: list[dict[str, str]], agent: str = ""
     ) -> dict[str, Any]:
         """Register objections to a draft file and get an id (O1, O2...) for each.
 
         objections: a list of {"paras": "14-16", "summary": "one sentence"}.
-        Present them to the writer with these ids. Returns a ToolResult.
+        Present them to the writer with these ids. agent: your own name
+        ("critic" or "peer"). Returns a ToolResult.
         """
-        rows = commitments().raise_objections(file, objections)
+        rows = commitments().raise_objections(file, objections, agent=agent)
         return _wrap_result(
             agent_memory_provenance(
                 warning=(
@@ -568,43 +584,79 @@ def make_server(project: Project) -> FastMCP:
 
     @mcp.tool()
     def resolve_objection(
-        objection_id: str, status: str, note: str = ""
+        objection_id: str,
+        status: str,
+        note: str = "",
+        writer_utterance: str = "",
+        agent: str = "",
     ) -> dict[str, Any]:
         """Record what the writer decided about an objection (returns ToolResult).
 
         status: dismissed (never raise it again), will_address (still open, they
         plan to fix it), answered (they've dealt with it in the draft), or open
-        (reopen it).
+        (reopen it). writer_utterance: the writer's exact words. agent: your
+        own name ("peer" or "critic").
         """
-        res = commitments().resolve_objection(objection_id, status, note)
+        res = commitments().resolve_objection(
+            objection_id,
+            status,
+            note,
+            writer_utterance=writer_utterance,
+            agent=agent,
+        )
         return _wrap_result(writer_record_provenance(), res)
 
     @mcp.tool()
-    def record_decision(text: str, refs: str = "") -> dict[str, Any]:
-        """Record something the writer explicitly decided, in their own terms."""
-        result = commitments().record_decision(text, refs)
+    def record_decision(
+        text: str,
+        refs: str = "",
+        writer_utterance: str = "",
+        agent: str = "",
+    ) -> dict[str, Any]:
+        """Record something the writer explicitly decided, in their own terms.
+
+        Only call this when the writer said it. text: the decision.
+        writer_utterance: the writer's exact words. agent: your own name
+        ("peer" or "critic").
+        """
+        result = commitments().record_decision(
+            text, refs, writer_utterance=writer_utterance, agent=agent
+        )
         if result.get("ok"):
             build_brief(project)
-        return _wrap_result(writer_record_provenance(), result)
+        return _wrap_result(
+            writer_record_provenance(),
+            result,
+            warnings=list(result.get("warnings") or []),
+        )
 
     @mcp.tool()
-    def revoke_decision(decision_id: str) -> dict[str, Any]:
+    def revoke_decision(
+        decision_id: str, writer_utterance: str = "", agent: str = ""
+    ) -> dict[str, Any]:
         """Withdraw a recorded decision (D1, D2...) at the writer's request."""
-        result = commitments().revoke_decision(decision_id)
+        result = commitments().revoke_decision(
+            decision_id, writer_utterance=writer_utterance, agent=agent
+        )
         if result.get("ok"):
             build_brief(project)
         return _wrap_result(writer_record_provenance(), result)
 
     @mcp.tool()
     def set_reading_status(
-        cite_key: str, status: str, note: str = ""
+        cite_key: str,
+        status: str,
+        note: str = "",
+        writer_utterance: str = "",
+        agent: str = "",
     ) -> dict[str, Any]:
         """Record how much of a source the writer has read (returns ToolResult).
 
         Reading status belongs to the writer only. Never record your own
         reading here; neither peer nor critic has a reading status.
 
-        status: not read | skimmed | read | studied.
+        status: not read | skimmed | read | studied. writer_utterance: the
+        writer's exact words. agent: your own name ("peer" or "critic").
         """
         s = store()
         try:
@@ -621,7 +673,12 @@ def make_server(project: Project) -> FastMCP:
         finally:
             s.close()
         res = commitments().set_reading_status(
-            resolved_cite_key, status, note, source_key=source_key
+            resolved_cite_key,
+            status,
+            note,
+            source_key=source_key,
+            writer_utterance=writer_utterance,
+            agent=agent,
         )
         return _wrap_result(writer_record_provenance(source_key=source_key), res)
 
@@ -766,13 +823,25 @@ def make_server(project: Project) -> FastMCP:
 
     @mcp.tool()
     def decide_candidate(
-        candidate_id: str, decision: str, note: str = ""
+        candidate_id: str,
+        decision: str,
+        note: str = "",
+        writer_utterance: str = "",
+        agent: str = "",
     ) -> dict[str, Any]:
         """Record the writer's decision on a proposed work (C1, C2...).
 
         decision: shortlisted | dismissed | proposed (to undo).
+        writer_utterance: the writer's exact words. agent: your own name
+        ("peer" or "critic").
         """
-        result = commitments().decide_candidate(candidate_id, decision, note)
+        result = commitments().decide_candidate(
+            candidate_id,
+            decision,
+            note,
+            writer_utterance=writer_utterance,
+            agent=agent,
+        )
         if result.get("ok"):
             cand.render_reading_list(project)
         return _wrap_result(writer_record_provenance(), result)
@@ -811,12 +880,13 @@ def make_server(project: Project) -> FastMCP:
         read_depth: str,
         access: str,
         verdict: str,
+        agent: str = "",
     ) -> dict[str, Any]:
         """Propose an assessed candidate; it gets an id (C1, C2...) on the list.
 
         verdict: "read in full", "read sections: ...", or "skip", each with a
         one-line reason. Base it on what you actually read; say so in read_depth.
-        Returns a ToolResult envelope.
+        agent: your own name ("peer" or "critic"). Returns a ToolResult envelope.
         """
         entry = {
             "title": title,
@@ -830,18 +900,18 @@ def make_server(project: Project) -> FastMCP:
             "access": access,
             "verdict": verdict,
         }
-        res = cand.save_candidate(project, entry)
+        res = cand.save_candidate(project, entry, agent=agent)
         return _wrap_result(candidate_provenance(), res)
 
     @mcp.tool()
-    def save_candidates(candidates: list[dict]) -> dict[str, Any]:
+    def save_candidates(candidates: list[dict], agent: str = "") -> dict[str, Any]:
         """Propose several assessed candidates in one call (returns ToolResult).
 
         Each entry needs the same ten fields as save_candidate. Returns one
         result per entry in input order, plus saved, duplicate and error counts.
         Record one work per entry; never bundle several works into one id.
         """
-        res = cand.save_candidates(project, candidates)
+        res = cand.save_candidates(project, candidates, agent=agent)
         return _wrap_result(candidate_provenance(), res)
 
     @mcp.tool()

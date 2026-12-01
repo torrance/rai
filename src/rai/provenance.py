@@ -46,6 +46,18 @@ class VoiceOwner(StrEnum):
     EXTERNAL = "external"
 
 
+class Author(StrEnum):
+    """Who actually wrote a durable record (as opposed to who recorded it)."""
+
+    WRITER = "writer"
+    PEER = "peer"
+    CRITIC = "critic"
+    AGENT = "agent"  # an agent, unknown which (legacy, or not supplied)
+    PIPELINE = "pipeline"  # a pipeline stage; the stage goes in model_stage
+    TEND = "tend"  # the background tending planner
+    HARNESS = "harness"  # deterministic rai text
+
+
 class Provenance(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -206,6 +218,28 @@ def agent_memory_provenance(
         source_key=source_key,
         warning=warning,
     )
+
+
+def provenance_for(
+    author: str,
+    *,
+    confirmed_by_writer: bool,
+    stage: str | None = None,
+    source_key: str | None = None,
+) -> Provenance:
+    """Provenance of a record, derived from who authored it.
+
+    A record is the writer's only if the writer authored it and confirmed it.
+    Where a record happens to be stored, or which function wrote it, says
+    nothing about whose words it holds.
+    """
+    if author == Author.WRITER and confirmed_by_writer:
+        return writer_record_provenance(source_key=source_key)
+    if author == Author.PIPELINE:
+        return pipeline_summary_provenance(
+            stage=stage or "pipeline", source_key=source_key
+        )
+    return agent_memory_provenance(source_key=source_key)
 
 
 def candidate_provenance(*, warning: str | None = None) -> Provenance:
