@@ -739,7 +739,7 @@ def test_the_briefing_lists_every_open_question_with_its_id(project):
     assert "<open_questions " in text and 'origin="writer_prose"' in text
 
 
-def test_notes_are_ranked_tensions_first_then_linked_then_recent(project):
+def test_notes_are_ranked_by_a_combined_score(project):
     project.project_md.write_text(
         "# T\n\n## Open questions\n- [q-pay] How is pay set?\n"
     )
@@ -748,9 +748,62 @@ def test_notes_are_ranked_tensions_first_then_linked_then_recent(project):
     note(project, title="Plain newest", kind="concept_note")
     note(project, title="A tension", kind="tension")
     text = build_brief(project)
-    titles = ("A tension", "Linked", "Plain newest", "Plain old")
+    # Linked to a question (2) beats an open issue (1.5); then the newer plain note.
+    titles = ("Linked", "A tension", "Plain newest", "Plain old")
     order = [text.index(t) for t in titles]
     assert order == sorted(order)
+
+
+def test_a_fresh_note_is_not_crowded_out_by_open_threads(project):
+    for i in range(10):
+        note(project, title=f"Thread {i}", kind="thread")
+    note(project, title="Fresh concept note", kind="concept_note")
+    text = build_brief(project)
+    assert "Fresh concept note" in text
+    assert sum(1 for i in range(10) if f"Thread {i}" in text) <= 3
+    assert text.count("<note ") == 4  # the note, three threads, and nothing else
+
+
+def test_the_newest_note_shows_even_when_older_ones_score_higher(project):
+    project.project_md.write_text(
+        "# T\n\n## Open questions\n- [q-pay] How is pay set?\n"
+    )
+    for i in range(10):
+        note(project, title=f"Linked {i}", links={"questions": ["q-pay"]})
+    _episode(project, title="Session", left_off="Done.")
+    note(project, title="Saved this session")  # unlinked, so it scores lowest
+    text = build_brief(project)
+    assert "Saved this session" in text
+    assert text.count("<note ") == 8
+
+
+def test_a_note_citing_a_changed_draft_outranks_an_older_unlinked_note(
+    project, monkeypatch
+):
+    from rai.brief import ContextCompiler
+
+    note(project, title="Old plain", sources=[])
+    note(project, title="Cites smith", sources=["smith2020"])
+    note(project, title="Newer plain", sources=[])
+    note(project, title="Newest plain", sources=[])
+    monkeypatch.setattr(
+        ContextCompiler, "_changed_cite_keys", lambda self, since: {"smith2020"}
+    )
+    text = build_brief(project)
+    assert text.index("Cites smith") < text.index("Newest plain")
+    assert text.index("Cites smith") < text.index("Newer plain")
+    assert text.index("Cites smith") < text.index("Old plain")
+
+
+def test_a_rebuild_with_no_change_is_byte_identical(project):
+    project.project_md.write_text(
+        "# T\n\n## Open questions\n- [q-pay] How is pay set?\n"
+    )
+    for i in range(12):
+        kind = "thread" if i % 3 == 0 else "concept_note"
+        note(project, title=f"Note {i}", kind=kind)
+    _episode(project, title="Session", left_off="Done.")
+    assert build_brief(project) == build_brief(project)
 
 
 def test_a_large_memory_fits_the_budget_and_never_drops_the_questions(project):

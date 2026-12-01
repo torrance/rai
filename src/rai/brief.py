@@ -11,6 +11,7 @@ from __future__ import annotations
 import logging
 import re
 from collections import Counter
+from datetime import UTC, date, datetime
 from html import escape
 from pathlib import Path
 
@@ -30,6 +31,15 @@ from .status import Status, compute
 from .tending import pending_tend_plan
 
 BUDGET_TOKENS = 3000
+# The briefing shows at most this many open threads and tensions among its notes.
+MAX_OPEN_ISSUES = 3
+OPEN_ISSUES = (NodeKind.TENSION, NodeKind.THREAD)
+
+
+def _id_number(node_id: str) -> int:
+    return int(node_id[1:]) if node_id[1:].isdigit() else 0
+
+
 PLACEHOLDER_THESIS = "One paragraph: what you intend to argue"
 
 
@@ -261,8 +271,14 @@ class ContextCompiler:
             if isinstance(uses, dict) and changed_files & set(uses)
         }
 
-    def _ranked_notes(self) -> list:
-        """Durable notes most worth surfacing, most important first."""
+    def _scored_notes(self) -> list:
+        """Durable notes with their scores, best first.
+
+        A score, not fixed tiers: with tiers, eight open threads kept every other
+        kind of note out of the briefing for good. Deterministic for a given ledger
+        and date (recency counts whole days), so a rebuild that changes nothing
+        gives an identical briefing and keeps prompt caching intact.
+        """
         nodes = [
             n
             for n in self.knowledge.nodes_state().values()
@@ -271,6 +287,7 @@ class ContextCompiler:
         episodes = self.knowledge.episodes()
         touched = self._changed_cite_keys(episodes[0]["date"] if episodes else "")
         question_ids = {qid.lower() for qid, _ in open_questions(self.project)}
+        today = datetime.now(UTC).date()
 
         def linked(node) -> bool:
             return any(
@@ -278,18 +295,51 @@ class ContextCompiler:
                 for label in node.links.get("questions", [])
             )
 
-        nodes.sort(
-            key=lambda n: (n.revised, int(n.id[1:]) if n.id[1:].isdigit() else 0),
-            reverse=True,
-        )  # recency, which the stable sort below keeps within each rank
-        nodes.sort(
-            key=lambda n: (
-                0 if n.kind in (NodeKind.TENSION, NodeKind.THREAD) else 1,
-                0 if touched & set(n.sources) else 1,
-                0 if linked(n) else 1,
+        def recency(node) -> float:
+            try:
+                then = date.fromisoformat((node.revised or node.created)[:10])
+            except ValueError:
+                return 0.0
+            return 2 * 0.5 ** (max((today - then).days, 0) / 30)
+
+        def score(node) -> float:
+            return (
+                3.0 * (1 if touched & set(node.sources) else 0)  # a changed draft
+                + 2.0 * (1 if linked(node) else 0)  # an open question
+                + 1.5 * (1 if node.kind in (NodeKind.TENSION, NodeKind.THREAD) else 0)
+                + 1.0 * (1 if node.author == "writer" else 0)  # the writer's own
+                + recency(node)
             )
-        )
-        return nodes
+
+        # Ties: the newer note first.
+        return sorted(nodes, key=lambda n: (-score(n), -_id_number(n.id)))
+
+    def _pick_notes(self, ranked: list, limit: int) -> list:
+        """Choose the notes to show from a best-first list.
+
+        At most three tensions or threads (they are open issues, and there can be
+        many), and always the newest note if it was made since the last session
+        summary, so something saved this session appears on the next turn.
+        """
+        if limit <= 0 or not ranked:
+            return []
+        episodes = self.knowledge.episodes()
+        since = episodes[0]["created_at"] if episodes else ""
+        newest = max(ranked, key=lambda n: (n.created_at, _id_number(n.id)))
+        chosen = [newest] if (not since or newest.created_at >= since) else []
+        issues = sum(1 for n in chosen if n.kind in OPEN_ISSUES)
+        for node in ranked:
+            if len(chosen) >= limit:
+                break
+            if node in chosen:
+                continue
+            if node.kind in OPEN_ISSUES:
+                if issues >= MAX_OPEN_ISSUES:
+                    continue
+                issues += 1
+            chosen.append(node)
+        order = {n.id: i for i, n in enumerate(ranked)}
+        return sorted(chosen[:limit], key=lambda n: order[n.id])
 
     def _note_lines(self, notes: list, abstracts: bool) -> list[str]:
         lines = []
@@ -316,10 +366,10 @@ class ContextCompiler:
 
     def _writer_notes_block(self, limit: int = 8, abstracts: bool = True) -> str | None:
         """The writer's own notes, in their own block: they are not agent memory."""
-        mine = [n for n in self._ranked_notes() if n.provenance.voice == "writer"]
+        mine = [n for n in self._scored_notes() if n.provenance.voice == "writer"]
         if not mine:
             return None
-        lines = self._note_lines(mine[:limit], abstracts)
+        lines = self._note_lines(self._pick_notes(mine, limit), abstracts)
         if len(mine) > limit:
             lines.append(f"({len(mine) - limit} more of yours.)")
         return render_xml_block(
@@ -355,9 +405,9 @@ class ContextCompiler:
         if inactive:
             counts += f", {inactive} archived/superseded"
         lines = [counts]
-        shown = [n for n in self._ranked_notes() if n.provenance.voice != "writer"][
-            :limit
-        ]
+        shown = self._pick_notes(
+            [n for n in self._scored_notes() if n.provenance.voice != "writer"], limit
+        )
         lines.extend(self._note_lines(shown, abstracts))
         if durable > len(shown):
             lines.append(f"({durable - len(shown)} more.)")
