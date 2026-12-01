@@ -495,3 +495,53 @@ def test_an_explicit_location_keeps_the_single_read(project, fake_ollama, monkey
     assert res.data.read_depth.startswith("location:")
     assert not res.data.skipped_units
     assert not any("No card yet" in w for w in res.warnings)
+
+
+def test_units_are_read_together_not_one_after_another(
+    project, fake_ollama, monkeypatch
+):
+    import threading
+
+    _book(project, deep_read_max_units=2)
+    # Each reading waits for the other: if they ran one after the other, the first
+    # would time out waiting and the read would fail.
+    rendezvous = threading.Barrier(2, timeout=10)
+    inner = Reader()
+
+    def together(*args, **kwargs):
+        rendezvous.wait()
+        return inner(*args, **kwargs)
+
+    monkeypatch.setattr(dr, "chat_json", together)
+    res = dr.deep_read(
+        project,
+        target="book2024",
+        question="How does deactivation and customer ratings work?",
+    )
+    assert len(inner.users) == 2 and not res.data.error
+    assert [p.quote for p in res.data.passages if p.verified] == [
+        CHAPTERS[2][1],
+        CHAPTERS[3][1],
+    ]
+
+
+def test_units_the_question_does_not_point_at_do_not_fill_the_slots(
+    project, fake_ollama, monkeypatch
+):
+    _book(project, deep_read_max_units=5, deep_read_max_tokens=10**6)
+    monkeypatch.setattr(dr, "search", lambda *a, **k: [])  # only the summaries speak
+    reader = Reader()
+    monkeypatch.setattr(dr, "chat_json", reader)
+    res = dr.deep_read(project, target="book2024", question="deactivation")
+    assert len(reader.users) == 1 and "Chapter Three" in reader.users[0]
+    assert len(res.data.skipped_units) == 4
+
+    # With nothing pointing anywhere, only the first unit is read.
+    reader.users.clear()
+    res = dr.deep_read(project, target="book2024", question="zzzz qqqq")
+    assert len(reader.users) == 1 and res.data.read_depth.startswith("units 1 of")
+
+
+def test_the_default_token_budget_lets_several_long_units_fit(project):
+    limits = project.limits
+    assert limits.deep_read_max_tokens >= 2 * limits.unit_max_tokens

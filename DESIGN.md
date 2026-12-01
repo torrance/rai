@@ -244,3 +244,19 @@ If transcripts turn out to be readable, add `rai wrap --from-session <id|latest>
 that converts that format into the `{role, text}` turns above and calls
 `recover_session`, and have `rai status` report sessions newer than the last
 episode that have no wrap. Both need the format from (1), so they are not built.
+
+---
+
+## `deep_read` and OpenCode's tool timeout (unverified)
+
+A broad `deep_read` makes one reading-model call per chosen chapter (up to
+`[limits] deep_read_max_units`, default 3, each up to `unit_max_tokens`, with
+thinking on). The calls run concurrently, so the wall time is roughly that of the
+slowest one, not the sum, but a slow model on three 40,000-token chapters can still
+take minutes.
+
+OpenCode applies a timeout to MCP tool calls. Its default and the setting that
+changes it for the `rai` server were not checked against a real install, and rai's
+generated `opencode.jsonc` does not set one. If `deep_read` is cut off in practice,
+raise the timeout for the `rai` MCP server in `opencode.jsonc` (and `render.py`, so
+`rai sync` keeps it), or lower `deep_read_max_units` / `deep_read_max_tokens`.

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import re
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -350,6 +351,10 @@ def _select_units(
     for item in ranked:
         if len(chosen) >= limits.deep_read_max_units:
             break
+        # The best unit is always read. Others only if the question or a search
+        # actually points at them, so unrelated units do not fill the slots.
+        if chosen and item["score"] <= 0:
+            break
         cost = estimate_tokens(marked_text(item["unit"]["blocks"]))
         # The best unit is always read, however long; others must fit.
         if chosen and spent + cost > limits.deep_read_max_tokens:
@@ -382,7 +387,7 @@ def _deep_read_units(
     summaries: list[str] = []
     caveats: list[str] = []
     further: list[str] = []
-    for item in chosen:
+    def read_unit(item: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
         unit = item["unit"]
         excerpt_block = render_xml_block(
             "primary_source_excerpt",
@@ -407,6 +412,14 @@ def _deep_read_units(
             think=True,
             stage="reading",
         )
+        return item, raw
+
+    # The model calls are slow and independent, so make them together; checking
+    # what they return uses the database connection, so that stays in this thread.
+    with ThreadPoolExecutor(max_workers=max(1, len(chosen))) as pool:
+        readings = list(pool.map(read_unit, chosen))
+    for item, raw in readings:
+        unit = item["unit"]
         got_passages, got_claims = _digest_reading(store, source, raw, warnings)
         passages += got_passages
         claims += got_claims

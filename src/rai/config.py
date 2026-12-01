@@ -271,9 +271,11 @@ class Limits:
     search_results: int = 8
     corpus_single_pass_cards: int = 40
     # A broad deep_read reads at most this many of a book's chapters (units), and
-    # no more than this many tokens of them in total.
+    # no more than this many tokens of them in total. A unit can be as long as
+    # unit_max_tokens, so the total must be several times that for more than one
+    # unit to fit; the units are read concurrently.
     deep_read_max_units: int = 3
-    deep_read_max_tokens: int = 40000
+    deep_read_max_tokens: int = 100000
 
 
 @dataclass
