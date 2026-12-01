@@ -575,6 +575,23 @@ def render_project_note(note_data: dict[str, Any]) -> str:
 
 
 # Pipeline --------------------------------------------------------------------
+def raw_role(source: Any) -> str:
+    try:
+        return str(source["role"] or "")
+    except (KeyError, IndexError, TypeError):
+        return ""
+
+
+def has_card(source: Any) -> bool:
+    """Whether a source gets a card and a project note.
+
+    The writer's own notes do not: they are not literature, and a card would
+    summarise them with the secondary-literature prompt and count them towards
+    what the library covers. They stay searchable, in the writer's voice.
+    """
+    return raw_role(source) != "writer_notes"
+
+
 def card_role(source: Any) -> str:
     """How a source is read: `primary`, `theory` or (for everything else,
     including the writer's own notes) `secondary`."""
@@ -1004,6 +1021,8 @@ def stale_card_details(project: Project, store: Store) -> list[tuple[Any, list[s
     """Sources whose canonical card is stale, with the reasons."""
     out = []
     for source in store.sources():
+        if not has_card(source):
+            continue
         json_file = card_json_path(project, source["cite_key"])
         note = store.note(project.rel(json_file))
         if note is None:
@@ -1043,6 +1062,8 @@ def stale_project_note_details(
     accepted_hashes = {project_hash, legacy_project_hash(project)}
     out = []
     for source in store.sources():
+        if not has_card(source):
+            continue
         c_json = card_json_path(project, source["cite_key"])
         if not c_json.exists():
             continue

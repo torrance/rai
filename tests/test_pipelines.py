@@ -1188,9 +1188,52 @@ def test_theory_sources_get_the_concept_instruction(built, monkeypatch):
     assert not _stale_everything(built)["cards"]
 
 
-def test_the_writers_own_notes_are_read_like_secondary_sources(built):
+def test_the_writers_own_notes_get_no_card_and_no_relevance_note(built):
+    from typer.testing import CliRunner
+
+    from rai.cli import app
+    from rai.server import make_server
+
     _set_role(built, "writer_notes")
-    assert not _stale_everything(built)["cards"]  # no spurious rebuild
+    # Not stale, and not listed as needing a card, even though one was built
+    # when it was an ordinary source.
+    assert _stale_everything(built)["cards"] == []
+    assert cards.stale_project_notes(built.project, built.store) == []
+    assert cards.stale_card_details(built.project, built.store) == []
+    out = CliRunner().invoke(
+        app, ["--project", str(built.project.root), "cards", "writer2024"]
+    )
+    assert "your own notes get no card" in out.output
+    assert "0 card(s) built" in out.output
+    import anyio
+
+    reply = anyio.run(
+        lambda: make_server(built.project).call_tool(
+            "refresh_card", {"cite_key": "writer2024"}
+        )
+    )
+    assert "gets no card" in reply.content[0].text
+    # And it is not part of what the corpus map is built from.
+    assert corpus_map.map_hashes(built.project, built.store) == {}
+
+
+def test_hits_in_the_writers_own_notes_do_not_count_as_coverage(project, fake_ollama):
+    from rai.corpus_map import _coverage_hits
+
+    for name, role in (("book", ""), ("mine", "role: writer_notes\n")):
+        (project.sources_local_dir / f"{name}.md").write_text(SAMPLE)
+        (project.sources_local_dir / f"{name}.md.yaml").write_text(
+            f"cite_key: {name}2024\n{role}"
+        )
+    ingest_local(project, say=lambda _: None)
+    store = Store(project)
+    text = _coverage_hits(store, [("Q1", "flexibility riders platform")])
+    assert "book2024" in text and "mine2024" not in text
+    # They are still found by an ordinary passage search, in the writer's voice.
+    from rai.search import search
+
+    keys = {h["cite_key"] for h in search(store, "flexibility", kind="text", limit=10)}
+    assert "mine2024" in keys
 
 
 def test_optional_card_fields_are_checked_and_rendered(built):

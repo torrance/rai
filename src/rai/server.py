@@ -14,7 +14,7 @@ except ImportError:  # pragma: no cover - mcp 1.x
 from . import candidates as cand
 from . import notes as notes_view
 from .brief import build_brief
-from .cards import build_card
+from .cards import build_card, has_card
 from .cards import read_card as _read_card
 from .config import Project, load_project
 from .deep_read import deep_read as _deep_read
@@ -377,6 +377,11 @@ def make_server(project: Project) -> FastMCP:
             source = s.source(cite_key)
             if source is None:
                 return f"No source {cite_key!r}."
+            if not has_card(source):
+                return (
+                    f"{cite_key} is the writer's own writing, so it gets no card; "
+                    "search_passages and read_location read it directly."
+                )
             path = build_card(project, s, source, say=log.info)
             return f"Rebuilt {project.rel(path)}."
         finally:

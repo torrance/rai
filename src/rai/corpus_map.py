@@ -13,6 +13,7 @@ import numpy as np
 from .cards import (
     card_json_path,
     format_questions,
+    has_card,
     json_hash,
     legacy_project_hash,
     open_questions,
@@ -122,6 +123,8 @@ SYNTHESIS_SCHEMA: dict[str, Any] = {
 def _cards(project: Project, store: Store) -> list[dict[str, Any]]:
     out = []
     for source in store.sources():
+        if not has_card(source):
+            continue  # the writer's own notes are not part of the literature
         c_path = card_json_path(project, source["cite_key"])
         card_data = read_json(c_path)
         if not card_data:
@@ -285,11 +288,18 @@ def _groups(project: Project, store: Store, cards: list[dict]) -> list[dict]:
 
 def _coverage_hits(store: Store, questions: list[tuple[str, str]]) -> str:
     lines = []
+    # Hits in the writer's own notes say nothing about what the literature covers.
+    own = {
+        r["cite_key"]
+        for r in store.conn.execute(
+            "SELECT cite_key FROM sources WHERE role='writer_notes'"
+        )
+    }
     for qid, q in questions:
         keys: list[str] = []
         for kind in ("card", "text"):
             for hit in search(store, q, kind=kind, limit=6):
-                if hit["cite_key"] not in keys:
+                if hit["cite_key"] not in keys and hit["cite_key"] not in own:
                     keys.append(hit["cite_key"])
         lines.append(f"{qid}: {q}\n  search hits: {', '.join(keys) or 'none'}")
     return "\n".join(lines)

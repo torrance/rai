@@ -726,6 +726,7 @@ def cards(
         build_card,
         build_project_note,
         card_diff,
+        has_card,
         stale_project_notes,
         stale_sources,
     )
@@ -750,6 +751,9 @@ def cards(
         targets = store.sources()
     else:
         targets = stale_sources(project, store)
+    for source in [s for s in targets if not has_card(s)]:
+        say(f"{source['cite_key']}: your own notes get no card (skipped).")
+    targets = [s for s in targets if has_card(s)]
     for n, source in enumerate(targets, start=1):
         say(f"[{n}/{len(targets)}] {source['cite_key']}")
         build_card(project, store, source, say=say)
