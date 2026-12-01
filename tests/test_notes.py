@@ -602,3 +602,120 @@ def test_saving_a_note_refreshes_the_brief_count(project, fake_ollama):
     server = make_server(project)
     call(server, "save_note", title="One", abstract="First gist.")
     assert "- 1 active" in project.brief_path.read_text()
+
+
+# Episodes and durable notes ------------------------------------------------------
+def _episode(project, title="", when="", **kwargs):
+    ks = KnowledgeStore(project)
+    res = ks.record_episode(
+        kwargs.pop("discussed", "Talked."),
+        kwargs.pop("understandings", []),
+        kwargs.pop("left_off", "Stopped."),
+        title=title,
+        **kwargs,
+    )
+    if when:  # backdate by rewriting the event timestamp
+        lines = project.knowledge_path.read_text().splitlines()
+        import json as _json
+
+        last = _json.loads(lines[-1])
+        last["ts"] = f"{when}T09:00:00+00:00"
+        lines[-1] = _json.dumps(last)
+        project.knowledge_path.write_text("\n".join(lines) + "\n")
+    return res
+
+
+def test_the_notes_survey_shows_durable_notes_not_session_summaries(project):
+    from rai.notes import read_notes
+
+    note(project, title="Concept A")
+    note(project, title="Concept B")
+    for n in range(25):
+        _episode(project, left_off=f"Stopped {n}.")
+
+    survey = read_notes(project, "notes", limit=50)
+    assert "Concept A" in survey and "Concept B" in survey
+    assert "Session " not in survey
+    episodes = read_notes(project, "notes", kind="episode", limit=50)
+    assert "Concept A" not in episodes and "Session " in episodes
+    assert "Session " in read_notes(project, "notes", status="all", limit=50)
+    assert "Concept A" in read_notes(project, "notes", kind="concept_note")
+
+
+def test_only_session_summaries_point_to_the_sessions_view(project):
+    from rai.notes import read_notes
+
+    _episode(project)
+    text = read_notes(project, "notes")
+    assert "No durable notes yet. 1 session summary exist" in text
+    assert 'read_notes("sessions")' in text
+
+
+def test_a_session_can_be_given_a_title(project):
+    from rai.notes import read_notes
+
+    _episode(project, title="Deactivation and rider autonomy")
+    assert KnowledgeStore(project).episodes()[0]["title"] == (
+        "Deactivation and rider autonomy"
+    )
+    assert "Title: Deactivation and rider autonomy" in read_notes(project, "sessions")
+
+
+def test_old_sessions_roll_up_by_month_without_losing_anything(project):
+    from datetime import date
+
+    from rai.notes import read_notes
+
+    note(project, title="Concept A")
+    _episode(project, "Oct one", "2026-10-03", left_off="Left off alpha.",
+             understandings=["Insight one."], reports=["reports/a.md"])
+    _episode(project, "Oct two", "2026-10-20", left_off="Left off beta.",
+             understandings=["Insight two."], note_ids=["K1"])
+    _episode(project, "Oct three", "2026-10-28", left_off="Left off gamma.")
+    _episode(project, "Sept lone", "2026-09-05", left_off="Left off delta.")
+    _episode(project, "Recent one", "2026-11-28", left_off="Left off epsilon.")
+    _episode(project, "Recent two", "2026-11-29", left_off="Left off zeta.")
+
+    ks = KnowledgeStore(project)
+    rolled = ks.rollup_episodes(30, today=date(2026, 12, 1))
+    assert [(r["month"], r["superseded"]) for r in rolled] == [
+        ("October 2026", ["K2", "K3", "K4"])
+    ]
+    new = ks.node(rolled[0]["id"])
+    assert new.title == "Sessions in October 2026"
+    assert new.supersedes == ["K2", "K3", "K4"]
+    for text in ("Left off alpha.", "Left off beta.", "Left off gamma.",
+                 "Insight one.", "Insight two.", "Oct one", "Oct two", "2026-10-03"):
+        assert text in new.body, text
+    assert new.links["nodes"] == ["K1"]
+    # The lone September session, and recent ones, are untouched.
+    active = {e["id"] for e in ks.episodes()}
+    assert {"K5", "K6", "K7"} <= active and "K2" not in active
+    # The roll-up is never "the last session", and the originals stay readable.
+    assert ks.episodes()[0]["id"] == "K7"
+    assert ks.node("K2").lifecycle.value == "superseded"
+    assert "Left off alpha." in read_notes(project, "note", note_id="K2",
+                                           include_deleted=True)
+    assert "roll-up, 2026-10" in read_notes(project, "sessions", limit=10)
+    # Nothing left to roll up; and a later straggler folds into the same month.
+    assert ks.rollup_episodes(30, today=date(2026, 12, 1)) == []
+    _episode(project, "Oct late", "2026-10-30", left_off="Left off eta.")
+    again = ks.rollup_episodes(30, today=date(2026, 12, 1))
+    assert len(again) == 1
+    assert "Left off eta." in ks.node(again[0]["id"]).body
+    assert "Left off alpha." in ks.node(again[0]["id"]).body
+
+
+def test_rollup_command_reports_what_it_did(project):
+    from typer.testing import CliRunner
+
+    from rai.cli import app
+
+    runner = CliRunner()
+    args = ["--project", str(project.root), "tend", "--rollup-episodes"]
+    assert "No month has two or more" in runner.invoke(app, args).output
+    _episode(project, "One", "2026-01-03")
+    _episode(project, "Two", "2026-01-04")
+    out = runner.invoke(app, [*args, "--older-than", "30"])
+    assert out.exit_code == 0
+    assert "Rolled up 2 entries in January 2026 into K3." in out.output

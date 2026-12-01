@@ -10,6 +10,8 @@ We are ending this conversation. Follow these three steps:
 
 2. **Summarise the conversation** by calling `wrap_session` (strictly covering this
    session):
+   - `title`: 3-8 words naming the session's main topic (for example "Deactivation
+     and rider autonomy"), so sessions can be told apart later.
    - `discussed`: 3-8 plain sentences in chronological order, citing IDs (`O12`,
      `C3`, `D4`, `K5`) and report paths where applicable.
    - `understandings`: new insights, connections, or corrections that emerged

@@ -16,10 +16,12 @@ hybrid index in ``library.db``):
 
 from __future__ import annotations
 
+import calendar
 import hashlib
 import json
 import re
 from collections import Counter
+from datetime import date, timedelta
 from enum import StrEnum
 from pathlib import Path
 from typing import Any, Literal
@@ -1540,8 +1542,13 @@ class KnowledgeStore:
                 lifecycle="all" if include_superseded else "active",
             )
         ]
+        # Newest first, but a roll-up of old sessions is never "the last
+        # session": it sorts after every real one.
         items.sort(
-            key=lambda n: int(n.id[1:]) if n.id[1:].isdigit() else 0,
+            key=lambda n: (
+                not (n.episode or {}).get("rollup"),
+                int(n.id[1:]) if n.id[1:].isdigit() else 0,
+            ),
             reverse=True,
         )
         out: list[dict[str, Any]] = []
@@ -1550,6 +1557,9 @@ class KnowledgeStore:
             out.append(
                 {
                     "id": n.id,
+                    "rollup": bool(ep.get("rollup")),
+                    "month": str(ep.get("month", "")),
+                    "body": n.body,
                     "date": n.created,
                     "agent": ep.get("agent", ""),
                     "discussed": ep.get("discussed", ""),
@@ -1564,6 +1574,91 @@ class KnowledgeStore:
                 }
             )
         return out
+
+    def rollup_episodes(
+        self, older_than_days: int = 45, *, today: date | None = None
+    ) -> list[dict[str, Any]]:
+        """Fold old session summaries into one episode per calendar month.
+
+        No model is involved and nothing is lost: each month with at least two
+        old episodes gets one new episode whose body carries every original's
+        date, title, what was discussed, what was understood and where it left
+        off, and which supersedes them. The originals stay readable with
+        ``include_deleted``. A month's earlier roll-up is folded in again.
+        """
+        today = today or date.today()
+        cutoff = (today - timedelta(days=older_than_days)).isoformat()
+        by_month: dict[str, list[KnowledgeNode]] = {}
+        for node in self.list_nodes(kind=NodeKind.EPISODE.value, lifecycle="active"):
+            ep = node.episode or {}
+            if ep.get("rollup"):
+                by_month.setdefault(str(ep.get("month", "")), []).append(node)
+            elif node.created and node.created < cutoff:
+                by_month.setdefault(node.created[:7], []).append(node)
+
+        results: list[dict[str, Any]] = []
+        for month, nodes in sorted(by_month.items()):
+            if len(nodes) < 2 or not month:
+                continue
+            nodes.sort(
+                key=lambda n: (n.created, int(n.id[1:]) if n.id[1:].isdigit() else 0)
+            )
+            year, mon = month.split("-")
+            label = f"{calendar.month_name[int(mon)]} {year}"
+            sections: list[str] = []
+            understandings: list[Any] = []
+            reports: list[str] = []
+            linked: list[str] = []
+            count = 0
+            for node in nodes:
+                ep = node.episode or {}
+                if ep.get("rollup"):
+                    sections.append(node.body)
+                    count += int(ep.get("sessions", 1))
+                else:
+                    count += 1
+                    lines = [f"## {node.created} — {node.title} ({node.id})"]
+                    if ep.get("discussed"):
+                        lines.append(f"Discussed: {ep['discussed']}")
+                    if ep.get("understandings"):
+                        lines.append("Understandings:")
+                        lines += [f"- {u}" for u in ep["understandings"]]
+                    lines.append(f"Left off: {ep.get('left_off') or '-'}")
+                    sections.append("\n".join(lines))
+                for u in ep.get("understandings") or []:
+                    if u not in understandings:
+                        understandings.append(u)
+                for r in ep.get("reports") or []:
+                    if r not in reports:
+                        reports.append(r)
+                for nid in node.links.get("nodes") or []:
+                    if nid not in linked:
+                        linked.append(nid)
+            res = self.create_node(
+                title=f"Sessions in {label}",
+                abstract=f"{count} sessions in {label}, rolled up; originals kept.",
+                body="\n\n".join(sections),
+                kind=NodeKind.EPISODE,
+                links={"nodes": linked} if linked else None,
+                supersedes=[n.id for n in nodes],
+                episode={
+                    "agent": "",
+                    "discussed": f"Roll-up of {count} sessions in {label}.",
+                    "understandings": understandings,
+                    "left_off": "",
+                    "reports": reports,
+                    "replaces": "",
+                    "rollup": True,
+                    "month": month,
+                    "sessions": count,
+                },
+                author=Author.HARNESS.value,
+                recorded_by="rollup",
+            )
+            results.append(
+                {**res, "month": label, "superseded": [n.id for n in nodes]}
+            )
+        return results
 
     def create_node(
         self,

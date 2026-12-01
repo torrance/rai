@@ -15,6 +15,7 @@ from .memory import (
     CommitmentsStore,
     KnowledgeNode,
     KnowledgeStore,
+    NodeKind,
     NodeLifecycle,
     citation_needs_verification,
     draft_rel,
@@ -72,8 +73,17 @@ def _sessions(project: Project, limit: int) -> str:
     shown = items[: limit or 5]
     out = []
     for item in shown:
+        if item.get("rollup"):
+            out.append(
+                f"{item['id']} (roll-up, {item['month']}; originals are superseded "
+                "but readable)\n"
+                + "\n".join(f"  {line}" for line in item["body"].splitlines())
+            )
+            continue
         who = f", {item['agent']}" if item["agent"] else ""
         lines = [f"{item['id']} ({item['date']}{who})"]
+        if item["title"] and not item["title"].startswith("Session "):
+            lines.append(f"  Title: {item['title']}")
         lines.append(f"  Discussed: {item['discussed'] or '-'}")
         if item["understandings"]:
             lines.append("  New understandings:")
@@ -153,7 +163,7 @@ def _sources(project: Project) -> str:
 
 
 def _notes_survey(
-    project: Project, status: str, limit: int, source: str = ""
+    project: Project, status: str, limit: int, source: str = "", kind: str = ""
 ) -> str:
     lc = status.strip().lower()
     if lc == "deleted":
@@ -173,6 +183,22 @@ def _notes_survey(
         ]
     else:
         items = ks.list_nodes(lifecycle=lc_filter, source=source)
+
+    # Session summaries pile up, and would crowd durable notes out of the
+    # survey. They stay available as kind="episode", status="all", or via
+    # read_notes("sessions").
+    kind_filter = kind.strip().lower()
+    n_episodes = sum(1 for n in items if n.kind == NodeKind.EPISODE)
+    if kind_filter:
+        items = [n for n in items if n.kind.value == kind_filter]
+    elif lc != "all":
+        items = [n for n in items if n.kind != NodeKind.EPISODE]
+        if not items and n_episodes:
+            return (
+                f"No durable notes yet. {n_episodes} session summar"
+                f"{'y' if n_episodes == 1 else 'ies'} exist: "
+                'read_notes("sessions").'
+            )
 
     if not items:
         if lc in {"deleted", "archived", "superseded"}:
@@ -329,6 +355,7 @@ def read_notes(
     note_id: str = "",
     include_deleted: bool = False,
     source: str = "",
+    kind: str = "",
 ) -> str:
     key = what.strip().lower().replace("-", "_").replace(" ", "_")
     commitments = CommitmentsStore(project)
@@ -412,7 +439,7 @@ def read_notes(
     if key == "sessions":
         return _sessions(project, limit)
     if key == "notes":
-        return _notes_survey(project, status, limit, source)
+        return _notes_survey(project, status, limit, source, kind)
     if key == "note":
         target = (note_id or file).strip()
         if not target:

@@ -627,6 +627,7 @@ class TendEngine:
         replaces: str = "",
         note_ids: list[str] | None = None,
         run_tending: bool = True,
+        title: str = "",
     ) -> dict[str, Any]:
         ks = KnowledgeStore(self.project)
         result = ks.record_episode(
@@ -637,6 +638,7 @@ class TendEngine:
             reports=reports,
             replaces=replaces,
             note_ids=note_ids,
+            title=title,
         )
         if not result.get("ok"):
             return result

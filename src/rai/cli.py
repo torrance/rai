@@ -892,6 +892,17 @@ def tend(
         bool,
         typer.Option("--yes", help="With --approve-all: do not ask for confirmation"),
     ] = False,
+    rollup_episodes: Annotated[
+        bool,
+        typer.Option(
+            "--rollup-episodes",
+            help="Fold old session summaries into one episode per month (no model)",
+        ),
+    ] = False,
+    older_than: Annotated[
+        int,
+        typer.Option("--older-than", help="With --rollup-episodes: age in days"),
+    ] = 45,
 ) -> None:
     """Inspect, approve, or dismiss staged memory-tending proposals."""
     from .tending import (
@@ -902,6 +913,25 @@ def tend(
     )
 
     project = _project()
+    if rollup_episodes:
+        from .brief import build_brief
+        from .memory import KnowledgeStore, sync_knowledge_index
+
+        rolled = KnowledgeStore(project).rollup_episodes(older_than)
+        if not rolled:
+            say(f"No month has two or more sessions older than {older_than} days.")
+            return
+        for item in rolled:
+            if item.get("ok"):
+                say(
+                    f"Rolled up {len(item['superseded'])} entries in "
+                    f"{item['month']} into {item['id']}."
+                )
+            else:
+                typer.secho(f"{item['month']}: {item.get('error')}", fg="red")
+        sync_knowledge_index(project)
+        build_brief(project)
+        return
     if dismiss:
         res = dismiss_tend_plan(project)
         say(f"Dismissed {res['dismissed']} tending proposal(s).")

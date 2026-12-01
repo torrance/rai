@@ -303,6 +303,7 @@ def make_server(project: Project) -> FastMCP:
         note_id: str = "",
         include_deleted: bool = False,
         source: str = "",
+        kind: str = "",
     ) -> str:
         """Read one of the project's internal notes.
 
@@ -312,7 +313,9 @@ def make_server(project: Project) -> FastMCP:
         sources | candidates | sessions (summaries of past conversations, newest
         first; limit= how many, default 5) | pairings (library sources already
         cited together in notes, claims or reports) | notes (knowledge nodes;
-        status= active, superseded, archived or all; source= filters by cite key) |
+        status= active, superseded, archived or all; source= filters by cite key;
+        session summaries are left out unless status=all or kind=episode; kind=
+        concept_note, tension, source_bridge, thread or episode) |
         note (with note_id=, e.g. K7; include_deleted=True for an archived or
         superseded node) | pending_tend (staged memory-tending proposals).
         """
@@ -325,6 +328,7 @@ def make_server(project: Project) -> FastMCP:
             note_id,
             include_deleted,
             source,
+            kind,
         )
 
     @mcp.tool()
@@ -691,8 +695,11 @@ def make_server(project: Project) -> FastMCP:
         reports: list[str] | None = None,
         replaces: str = "",
         notes: list[str] | None = None,
+        title: str = "",
     ) -> dict[str, Any]:
         """Record a summary of this conversation (what /wrap asks for).
+
+        title: 3-8 words naming the session's main topic.
 
         Stores an episodic KnowledgeNode, runs sleep-time tending analysis when
         warranted to stage candidate memory consolidations, and rebuilds the
@@ -706,6 +713,7 @@ def make_server(project: Project) -> FastMCP:
             reports=reports,
             replaces=replaces,
             note_ids=notes,
+            title=title,
         )
         return _wrap_result(
             agent_memory_provenance(),
