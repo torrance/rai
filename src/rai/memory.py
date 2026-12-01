@@ -1744,18 +1744,28 @@ class KnowledgeStore:
         for month, nodes in sorted(by_month.items()):
             if len(nodes) < 2 or not month:
                 continue
+            # A roll-up stands for the month's earlier sessions, so it goes first.
             nodes.sort(
-                key=lambda n: (n.created, int(n.id[1:]) if n.id[1:].isdigit() else 0)
+                key=lambda n: (
+                    f"{month}-00" if (n.episode or {}).get("rollup") else n.created,
+                    int(n.id[1:]) if n.id[1:].isdigit() else 0,
+                )
             )
             year, mon = month.split("-")
             label = f"{calendar.month_name[int(mon)]} {year}"
             sections: list[str] = []
-            understandings: list[Any] = []
+            # (text, author) pairs: whose idea each understanding was survives a
+            # roll-up, and a roll-up of roll-ups.
+            understandings: list[tuple[str, str]] = []
             reports: list[str] = []
             linked: list[str] = []
             count = 0
             for node in nodes:
                 ep = node.episode or {}
+                texts = [str(u) for u in ep.get("understandings") or []]
+                authors = list(ep.get("understanding_authors") or [])
+                authors += ["unknown"] * (len(texts) - len(authors))
+                pairs = list(zip(texts, authors, strict=False))
                 if ep.get("rollup"):
                     sections.append(node.body)
                     count += int(ep.get("sessions", 1))
@@ -1764,14 +1774,17 @@ class KnowledgeStore:
                     lines = [f"## {node.created} — {node.title} ({node.id})"]
                     if ep.get("discussed"):
                         lines.append(f"Discussed: {ep['discussed']}")
-                    if ep.get("understandings"):
+                    if pairs:
                         lines.append("Understandings:")
-                        lines += [f"- {u}" for u in ep["understandings"]]
+                        lines += [
+                            f"- {text}" if who == "unknown" else f"- ({who}) {text}"
+                            for text, who in pairs
+                        ]
                     lines.append(f"Left off: {ep.get('left_off') or '-'}")
                     sections.append("\n".join(lines))
-                for u in ep.get("understandings") or []:
-                    if u not in understandings:
-                        understandings.append(u)
+                for pair in pairs:
+                    if pair not in understandings:
+                        understandings.append(pair)
                 for r in ep.get("reports") or []:
                     if r not in reports:
                         reports.append(r)
@@ -1788,7 +1801,8 @@ class KnowledgeStore:
                 episode={
                     "agent": "",
                     "discussed": f"Roll-up of {count} sessions in {label}.",
-                    "understandings": understandings,
+                    "understandings": [text for text, _ in understandings],
+                    "understanding_authors": [who for _, who in understandings],
                     "left_off": "",
                     "reports": reports,
                     "replaces": "",

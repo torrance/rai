@@ -944,3 +944,38 @@ def test_the_body_of_a_note_is_embedded_not_just_its_gist(project, fake_ollama):
     ).fetchone()[0]
     store.close()
     assert float(np.frombuffer(blob, dtype=np.float32) @ query) == 0.0
+
+
+def test_rolling_up_sessions_keeps_whose_idea_each_understanding_was(project):
+    from datetime import date
+
+    ks = KnowledgeStore(project)
+    _episode(project, "One", "2026-10-03", left_off="a",
+             understandings=[{"text": "Autonomy is rationed", "author": "writer"},
+                             {"text": "Deactivation is the stick", "author": "agent"}])
+    _episode(project, "Two", "2026-10-20", left_off="b",
+             understandings=[{"text": "Autonomy is rationed", "author": "writer"},
+                             "A plain string"])
+    rolled = ks.rollup_episodes(30, today=date(2026, 12, 1))[0]
+    ep = next(e for e in ks.episodes() if e["id"] == rolled["id"])
+    assert [(u["text"], u["author"]) for u in ep["understandings_by"]] == [
+        ("Autonomy is rationed", "writer"),  # the repeat is not duplicated
+        ("Deactivation is the stick", "agent"),
+        ("A plain string", "unknown"),
+    ]
+    body = ks.node(rolled["id"]).body
+    assert "- (writer) Autonomy is rationed" in body
+    assert "- (agent) Deactivation is the stick" in body
+    assert "- A plain string" in body
+
+    # A late session joins the same month, and the attribution survives again.
+    _episode(project, "Three", "2026-10-30", left_off="c",
+             understandings=[{"text": "Ratings gate shifts", "author": "writer"}])
+    again = ks.rollup_episodes(30, today=date(2026, 12, 1))[0]
+    ep = next(e for e in ks.episodes() if e["id"] == again["id"])
+    assert [(u["text"], u["author"]) for u in ep["understandings_by"]] == [
+        ("Autonomy is rationed", "writer"),
+        ("Deactivation is the stick", "agent"),
+        ("A plain string", "unknown"),
+        ("Ratings gate shifts", "writer"),
+    ]
