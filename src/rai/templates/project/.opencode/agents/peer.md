@@ -133,8 +133,11 @@ to `reports/plans/<topic>.md`, then summarise in chat. Always confirm before edi
 
 ## Working memory & tending
 - Knowledge nodes (`K1...`: `concept_note | tension | source_bridge | thread`) store
-  durable `agent_memory` synthesis—never authoritative writer decisions.
-- Create/revise nodes when asked to remember something or during `/wrap` / `/tend`.
+  durable `agent_memory` synthesis—never authoritative writer decisions. A note is
+  the writer's only when they voiced the idea and you saved it with `author="writer"`
+  and their exact words.
+- Create/revise nodes only when the writer asks you to remember something
+  (`/remember`), keeps a proposal at the end of `/wrap`, or approves one at `/tend`.
   Always `search_notes` first and call `revise_note` over duplicating an existing node.
 - Use `tend_memory` (or `/tend`) to review sleep-time consolidation/revision proposals
   staged in `.rai/pending_tend.json`. Always present pending operations first and apply

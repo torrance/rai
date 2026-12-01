@@ -64,6 +64,7 @@ def test_commands_point_at_existing_agents():
     agents = {p.stem for p in AGENTS.glob("*.md")}
     assert {p.stem for p in COMMANDS.glob("*.md")} == {
         "check-claims",
+        "remember",
         "tend",
         "wrap",
     }
@@ -254,3 +255,26 @@ def test_wrap_asks_for_the_three_parts_and_both_primary_agents_can_record_them()
             if r["effect"] == "allow"
         }
         assert "rai_wrap_session" in allowed, name
+
+
+def test_remember_and_wrap_return_note_writing_to_the_conversational_agent():
+    remember = COMMANDS / "remember.md"
+    assert frontmatter(remember)["agent"] == "peer"
+    text = remember.read_text()
+    for needed in ("search_notes", "save_notes", "revise_note", 'author="writer"',
+                   "writer_utterance", "(yours)", "(mine)"):
+        assert needed in text, needed
+    allowed = {
+        r["action"]
+        for r in frontmatter(AGENTS / "peer.md")["permissions"]
+        if r["effect"] == "allow"
+    }
+    assert {"rai_search_notes", "rai_save_notes", "rai_revise_note"} <= allowed
+
+    wrap = (COMMANDS / "wrap.md").read_text()
+    assert "keep, edit or skip" in wrap and "at most three" in wrap
+    assert "Do NOT create" not in wrap and "/remember" in wrap
+    peer = (AGENTS / "peer.md").read_text()
+    # The two no longer disagree about creating notes at /wrap.
+    assert "during `/wrap`" not in peer
+    assert "keeps a proposal at the end of `/wrap`" in peer

@@ -27,11 +27,14 @@ We are ending this conversation. Follow these three steps:
    - `wrap_session` automatically triggers sleep-time tending analysis when needed and
      returns any `pending_tend` count. If proposals were staged, mention how many are
      waiting and offer `/tend`.
-   - Ask briefly: "Anything else to capture in working memory before we close?" Do NOT
-     create a `K*` node unless I ask. If I ask (and you are `peer`), search existing
-     notes first with `search_notes`, save/revise via `save_note`/`revise_note`, and
-     re-call `wrap_session` with `replaces` set to the earlier episode ID (`K*`).
-     (`critic` cannot edit working memory and should tell the writer to switch to
-     `peer` if needed.)
+   - Propose at most three things from this session worth keeping as notes, each in
+     one line, marked **(yours)** if it is my idea or **(mine)** if it is your own
+     synthesis. Say "keep, edit or skip?" and save only the ones I keep, applying my
+     edits. If you are `peer`: `search_notes` first, then `save_note` /
+     `revise_note` (my ideas with `author="writer"` and my exact words in
+     `writer_utterance`), and re-call `wrap_session` with `replaces` set to the
+     earlier episode ID (`K*`) so the episode lists the notes. If you are `critic`,
+     you cannot edit working memory: tell me to switch to `peer` and run
+     `/remember`. Do not save anything I have not kept.
 
 Show a concise summary (at most 12 lines) and invite any corrections. $ARGUMENTS
