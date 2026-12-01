@@ -336,13 +336,20 @@ on what they leave open.
   environment; the server does not, and has no other session-identifying variable.
   The agent does not know its session id either (asked, it answers `UNKNOWN`). One
   server process can serve more than one session.
-- **Inference.** So rai infers the calling session: the most recently updated session
-  whose `directory` is this project. `wrap_session` uses it when no `session` is given
-  and records `session_inferred: true` on the episode. It is best effort and never
-  blocks a wrap (a failure gives no session; the lookup has a 20-second timeout).
-  **Known limitation:** two sessions open at once in the same project directory (Peer
-  and Critic in two terminals) can be confused, because the most recently updated one
-  wins. This is documented, not engineered around.
+- **Linking after the fact.** So rai cannot learn the calling session while a tool
+  runs, and `wrap_session` does not try: the lookup is **never made from inside an MCP
+  tool call**, because OpenCode's service may not answer `session list` while it waits
+  for that call to finish (observed on OpenCode 2.3.2 as a 20-second stall on every
+  `/wrap`). An episode is recorded with the `session` the caller gave, normally none.
+  The next time `rai status`, `rai open` or `rai wrap --from-session` runs, rai links
+  each recent unlinked episode to the OpenCode session whose window (from 60 s before
+  its creation to 120 s after its last update) holds the episode's creation time, the
+  most recently created if several do (`link_unrecorded_episodes`). The link is a
+  `link_session` ledger event, marked `session_inferred`; authorship is untouched. A
+  session already linked to another episode is not reused, unless that episode is
+  superseded by this one (a re-wrap). **Known limitation:** two sessions open at once in
+  the same project directory (Peer and Critic in two terminals) can overlap in time and
+  be confused, which is documented, not engineered around.
 - **First use.** On the first command after starting OpenCode, `opencode mcp list` may
   say "No MCP servers configured"; about 20 seconds later all servers show as
   connected. That is the background service starting, not a fault.

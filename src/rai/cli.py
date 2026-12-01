@@ -1068,6 +1068,17 @@ def note_archive(
     say(f"Archived {result['id']}.")
 
 
+def _link_sessions(project: Project) -> None:
+    """Link wrapped episodes to their OpenCode sessions. Quiet when OpenCode is
+    not available: this is a convenience, never a requirement."""
+    from .opencode_sessions import OpenCodeUnavailable, link_unrecorded_episodes
+
+    try:
+        link_unrecorded_episodes(project)
+    except (OpenCodeUnavailable, OSError):
+        pass
+
+
 @app.command()
 def wrap(
     from_file: Annotated[
@@ -1128,6 +1139,7 @@ def wrap(
                 raise typer.Exit(1)
 
     if from_session is not None:
+        _link_sessions(project)
         try:
             if from_session == "latest":
                 done = recorded_sessions(project)
@@ -1389,6 +1401,7 @@ def open_session() -> None:
         say(line)
     from .opencode_sessions import OpenCodeUnavailable, cached_unwrapped
 
+    _link_sessions(project)
     try:
         waiting = len(cached_unwrapped(project))  # the cache only: no exports
     except (OpenCodeUnavailable, OSError):

@@ -29,7 +29,6 @@ from .memory import (
     search_knowledge,
     sync_knowledge_index,
 )
-from .opencode_sessions import current_session_id
 from .provenance import (
     EpistemicStatus,
     Origin,
@@ -946,12 +945,10 @@ def make_server(project: Project) -> FastMCP:
         session briefing. Returns a ToolResult envelope.
         """
         # Neither the agent nor this server knows which OpenCode session is calling,
-        # so unless one is given, take this project's most recently updated one.
-        # Best effort: "" on any failure, and a wrap is never blocked by it.
-        inferred = False
-        if not session.strip():
-            session = current_session_id(project)
-            inferred = bool(session)
+        # and asking OpenCode from inside a tool call can stall: its service may not
+        # answer `session list` while it waits for this call to finish. So no lookup
+        # is made here. The session is linked to the episode afterwards, by time,
+        # the next time `rai status`, `rai open` or `rai wrap` runs.
         res = TendEngine(project).wrap_session(
             discussed=discussed,
             understandings=understandings,
@@ -961,8 +958,7 @@ def make_server(project: Project) -> FastMCP:
             replaces=replaces,
             note_ids=notes,
             title=title,
-            session=session,
-            session_inferred=inferred,
+            session=session.strip(),
         )
         return _wrap_result(
             agent_memory_provenance(),

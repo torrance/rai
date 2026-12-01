@@ -90,6 +90,9 @@ def _sessions(project: Project, limit: int) -> str:
         lines = [f"{item['id']} ({item['date']}{who})"]
         if item["title"] and not item["title"].startswith("Session "):
             lines.append(f"  Title: {item['title']}")
+        if item.get("session"):
+            inferred = " (inferred)" if item.get("session_inferred") else ""
+            lines.append(f"  Session: {item['session']}{inferred}")
         lines.append(f"  Discussed: {item['discussed'] or '-'}")
         if item["understandings"]:
             lines.append("  New understandings:")

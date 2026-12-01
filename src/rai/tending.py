@@ -626,7 +626,6 @@ class TendEngine:
         run_tending: bool = True,
         title: str = "",
         session: str = "",
-        session_inferred: bool = False,
     ) -> dict[str, Any]:
         ks = KnowledgeStore(self.project)
         result = ks.record_episode(
@@ -639,7 +638,6 @@ class TendEngine:
             note_ids=note_ids,
             title=title,
             session=session,
-            session_inferred=session_inferred,
         )
         if not result.get("ok"):
             return result

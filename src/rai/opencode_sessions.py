@@ -220,6 +220,65 @@ def called_wrap(data: dict) -> bool:
     return False
 
 
+# A session's calls can land a little before its recorded creation and after its
+# last update, so an episode is matched to a session by this window.
+LINK_BEFORE = timedelta(seconds=60)
+LINK_AFTER = timedelta(seconds=120)
+
+
+def link_unrecorded_episodes(project: Project) -> int:
+    """Give episodes recorded without a session the OpenCode session they came from,
+    matched by time. Returns how many were linked.
+
+    A wrap cannot know its session (see DESIGN.md), so the link is made afterwards,
+    from outside any tool call: the session whose window holds the episode's
+    creation time, the most recently created if several do. A session already
+    linked to another episode is not reused, unless that episode is superseded by
+    this one (a re-wrap). Raises OpenCodeUnavailable if the session list cannot be
+    had; with nothing to link it does not ask OpenCode at all.
+    """
+    from .memory import KnowledgeStore
+
+    ks = KnowledgeStore(project)
+    cutoff = datetime.now(UTC) - RECENT
+    episodes = ks.episodes(include_superseded=True)
+    owners: dict[str, set[str]] = {}
+    for e in episodes:
+        if e["session"]:
+            owners.setdefault(e["session"], set()).add(e["id"])
+    todo = []
+    for e in episodes:
+        made = _parse_time(e["created_at"])
+        if (
+            not e["session"]
+            and not e["rollup"]
+            and e["lifecycle"] != "archived"
+            and made is not None
+            and made >= cutoff
+        ):
+            todo.append((made, e))
+    if not todo:
+        return 0
+    sessions = [
+        s for s in project_sessions(project) if s.created is not None and s.updated
+    ]
+    linked = 0
+    for made, e in sorted(todo, key=lambda item: item[0]):
+        fits = [
+            s
+            for s in sessions
+            if s.created - LINK_BEFORE <= made <= s.updated + LINK_AFTER
+            and owners.get(s.id, set()) <= set(e["supersedes"])
+        ]
+        if not fits:
+            continue
+        best = max(fits, key=lambda s: s.created)
+        if ks.link_session(e["id"], best.id, inferred=True).get("ok"):
+            owners.setdefault(best.id, set()).add(e["id"])
+            linked += 1
+    return linked
+
+
 def _cache_path(project: Project) -> Path:
     return project.state_dir / CACHE_NAME
 
@@ -288,6 +347,11 @@ def unwrapped_sessions(
     OpenCodeUnavailable if the session list cannot be had; a session that cannot be
     exported is skipped.
     """
+    # A session that was wrapped is linked to its episode, so it is not reported.
+    try:
+        link_unrecorded_episodes(project)
+    except (OpenCodeUnavailable, OSError):
+        pass
     cache = _load_cache(project)
     out: list[SessionInfo] = []
     changed = False
@@ -335,6 +399,7 @@ __all__ = [
     "cached_unwrapped",
     "called_wrap",
     "current_session_id",
+    "link_unrecorded_episodes",
     "export_session",
     "export_turns",
     "list_sessions",

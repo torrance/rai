@@ -208,7 +208,7 @@ def test_a_timeout_or_garbage_output_is_an_error_not_a_crash(project, monkeypatc
     assert current_session_id(project) == ""
 
 
-# wrap_session records the session it is called from -----------------------------
+# wrap_session never asks OpenCode; the link is made afterwards -------------------
 def wrap(server, **extra):
     import anyio
 
@@ -222,64 +222,215 @@ def wrap(server, **extra):
     return json.loads(raw.content[0].text)
 
 
-def test_a_wrap_records_the_session_it_is_called_from(
-    project, fake_ollama, monkeypatch
-):
+def test_a_wrap_never_asks_opencode(project, fake_ollama, monkeypatch):
     from rai.memory import KnowledgeStore
     from rai.server import make_server
 
-    monkeypatch.setattr("rai.server.current_session_id", lambda p: "ses_b")
-    res = wrap(make_server(project))
-    assert res["data"]["ok"]
-    node = KnowledgeStore(project).node("K1")
-    assert node.session == "ses_b"
-    assert node.episode["session_inferred"] is True
-    episode = KnowledgeStore(project).episodes()[0]
-    assert episode["session"] == "ses_b" and episode["session_inferred"] is True
+    # OpenCode is "installed", but any call to it fails the test: a lookup inside a
+    # tool call can stall for as long as its timeout.
+    monkeypatch.setattr(oc, "_find_binary", lambda: "/usr/bin/opencode")
 
+    def never(*args, **kwargs):
+        raise AssertionError("wrap_session must not run opencode")
 
-def test_a_wrap_still_succeeds_when_the_session_cannot_be_found(
-    project, fake_ollama, monkeypatch
-):
-    from rai.memory import KnowledgeStore
-    from rai.server import make_server
-
-    monkeypatch.setattr("rai.server.current_session_id", lambda p: "")
+    monkeypatch.setattr(oc.subprocess, "run", never)
     assert wrap(make_server(project))["data"]["ok"]
     node = KnowledgeStore(project).node("K1")
     assert node.session == "" and "session_inferred" not in node.episode
+    import inspect
+
+    import rai.server as server_module
+
+    assert "current_session_id" not in inspect.getsource(server_module)
 
 
-def test_a_wrap_survives_opencode_being_missing_or_broken(
-    project, fake_ollama, monkeypatch
-):
+def test_an_explicit_session_is_kept_and_not_marked_inferred(project, fake_ollama):
     from rai.memory import KnowledgeStore
     from rai.server import make_server
 
-    # The real inference, with the binary missing, and then with it failing.
-    assert wrap(make_server(project))["data"]["ok"]
-    FakeOpenCode(monkeypatch, project, fail="database is locked")
-    assert wrap(make_server(project))["data"]["ok"]
-    assert [n.session for n in KnowledgeStore(project).nodes_state().values()] == [
-        "",
-        "",
-    ]
-
-
-def test_an_explicit_session_is_kept_and_not_marked_inferred(
-    project, fake_ollama, monkeypatch
-):
-    from rai.memory import KnowledgeStore
-    from rai.server import make_server
-
-    def never(p):
-        raise AssertionError("must not ask OpenCode when a session is given")
-
-    monkeypatch.setattr("rai.server.current_session_id", never)
     assert wrap(make_server(project), session="ses_given")["data"]["ok"]
     node = KnowledgeStore(project).node("K1")
     assert node.session == "ses_given"
     assert "session_inferred" not in node.episode
+
+
+def window_session(sid, minutes_ago_start, minutes_ago_end):
+    now = datetime.now(UTC)
+    return oc.SessionInfo(
+        sid, sid,
+        now - timedelta(minutes=minutes_ago_start),
+        now - timedelta(minutes=minutes_ago_end),
+        None,
+    )
+
+
+def fake_project_sessions(monkeypatch, sessions):
+    monkeypatch.setattr(oc, "project_sessions", lambda project: sessions)
+
+
+def test_an_episode_inside_a_session_window_is_linked_afterwards(
+    project, fake_ollama, monkeypatch
+):
+    from rai.memory import KnowledgeStore
+
+    ks = KnowledgeStore(project)
+    ks.record_episode("d", [], "l", agent="peer")
+    assert oc.recorded_sessions(project) == set()
+    # The session started 20 minutes ago and was last updated a minute ago: the
+    # episode (made just now) falls inside the window, plus its allowance.
+    fake_project_sessions(monkeypatch, [window_session("ses_b", 20, 1)])
+    assert oc.link_unrecorded_episodes(project) == 1
+    node = ks.node("K1")
+    assert node.session == "ses_b" and node.episode["session_inferred"] is True
+    assert (node.author, node.recorded_by) == ("peer", "peer")  # untouched
+    assert oc.recorded_sessions(project) == {"ses_b"}
+    ep = ks.episodes()[0]
+    assert ep["session"] == "ses_b" and ep["session_inferred"] is True
+    # A second call finds nothing to do, and need not ask OpenCode at all.
+    def not_asked(project):
+        raise AssertionError("nothing to link: should not ask")
+
+    monkeypatch.setattr(oc, "project_sessions", not_asked)
+    assert oc.link_unrecorded_episodes(project) == 0
+
+
+def test_an_episode_outside_every_window_stays_unlinked(
+    project, fake_ollama, monkeypatch
+):
+    from rai.memory import KnowledgeStore
+
+    ks = KnowledgeStore(project)
+    ks.record_episode("d", [], "l", agent="peer")
+    fake_project_sessions(
+        monkeypatch,
+        [window_session("ses_old", 600, 500), window_session("ses_later", -30, -60)],
+    )
+    assert oc.link_unrecorded_episodes(project) == 0
+    assert ks.node("K1").session == ""
+    # Just past the end of a session's window (120 s) is outside; just inside is in.
+    fake_project_sessions(monkeypatch, [window_session("ses_x", 60, 0.5)])
+    assert oc.link_unrecorded_episodes(project) == 1
+
+
+def test_the_latest_created_of_several_matching_sessions_wins(
+    project, fake_ollama, monkeypatch
+):
+    from rai.memory import KnowledgeStore
+
+    ks = KnowledgeStore(project)
+    ks.record_episode("d", [], "l", agent="peer")
+    fake_project_sessions(
+        monkeypatch,
+        [window_session("ses_early", 90, 0), window_session("ses_late", 30, 0)],
+    )
+    oc.link_unrecorded_episodes(project)
+    assert ks.node("K1").session == "ses_late"
+
+
+def test_a_session_is_not_given_to_a_second_episode_unless_it_is_a_rewrap(
+    project, fake_ollama, monkeypatch
+):
+    from rai.memory import KnowledgeStore
+
+    ks = KnowledgeStore(project)
+    ks.record_episode("first", [], "l", agent="peer")
+    fake_project_sessions(monkeypatch, [window_session("ses_b", 30, 0)])
+    assert oc.link_unrecorded_episodes(project) == 1  # K1 -> ses_b
+    # A different, unrelated episode in the same window does not take it.
+    ks.record_episode("another", [], "l", agent="critic")
+    assert oc.link_unrecorded_episodes(project) == 0
+    assert ks.node("K2").session == ""
+    # A re-wrap that supersedes K1 can: it is the same conversation, wrapped again.
+    ks.record_episode("again", [], "l", agent="peer", replaces="K1")
+    assert oc.link_unrecorded_episodes(project) == 1
+    assert ks.node("K3").session == "ses_b"
+    assert ks.node("K1").lifecycle.value == "superseded"
+
+
+def test_an_old_episode_is_not_linked(project, fake_ollama, monkeypatch):
+    from rai.memory import KnowledgeStore
+
+    ks = KnowledgeStore(project)
+    ks.record_episode("d", [], "l", agent="peer")
+    # An episode made 40 days ago is not looked at.
+    ledger = project.knowledge_path.read_text().splitlines()
+    old = json.loads(ledger[0])
+    old["ts"] = (datetime.now(UTC) - timedelta(days=40)).isoformat()
+    project.knowledge_path.write_text(json.dumps(old) + "\n")
+    fake_project_sessions(monkeypatch, [window_session("ses_b", 30, 0)])
+    assert oc.link_unrecorded_episodes(project) == 0
+
+
+def test_link_session_is_checked(project, fake_ollama):
+    from rai.memory import KnowledgeStore
+
+    ks = KnowledgeStore(project)
+    ks.create_node(title="A note", abstract="a.")
+    ks.record_episode("d", [], "l", agent="peer", session="ses_given")
+    ks.record_episode("e", [], "l", agent="peer")
+    assert "not an episode" in ks.link_session("K1", "ses_x")["error"]
+    assert "already linked to ses_given" in ks.link_session("K2", "ses_x")["error"]
+    assert not ks.link_session("K9", "ses_x")["ok"]
+    assert not ks.link_session("K3", "")["ok"]
+    assert ks.link_session("K3", "ses_x", inferred=False)["ok"]
+    assert ks.node("K3").episode["session_inferred"] is False
+    ks.archive_node("K3")
+    assert ks.link_session("K3", "ses_y")["ok"] is False
+
+
+def test_status_open_and_wrap_link_sessions_so_a_wrapped_one_is_not_reported(
+    project, fake_ollama, monkeypatch, tmp_path
+):
+    import rai.cli as cli
+    from rai.memory import KnowledgeStore
+
+    now_ms = int(datetime.now(UTC).timestamp() * 1000)
+    listing = [session(project, "ses_wrapped", now_ms - 60_000)]
+    listing[0]["created"] = now_ms - 20 * 60_000
+    exports = {"ses_wrapped": make_export("ses_wrapped", ["First.", "Second."])}
+    fake = FakeOpenCode(monkeypatch, project, listing=listing, exports=exports)
+    # The writer wrapped it, but the wrap could not record the session id.
+    KnowledgeStore(project).record_episode("d", [], "l", agent="peer")
+    out = runner.invoke(app, ["--project", str(project.root), "status"])
+    assert out.exit_code == 0, out.output
+    assert "ended without /wrap" not in out.output
+    assert KnowledgeStore(project).node("K1").session == "ses_wrapped"
+    assert "Session: ses_wrapped (inferred)" in runner.invoke(
+        app, ["--project", str(project.root), "show", "sessions"]
+    ).output
+
+    # `rai open` links too (and asks for no export).
+    KnowledgeStore(project).record_episode("d2", [], "l", agent="peer", replaces="K1")
+    fake.calls.clear()
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(cli, "_opencode_info", lambda: (True, 2, "2.3.2"))
+    monkeypatch.setattr(cli.shutil, "which", lambda name: "/bin/opencode")
+    monkeypatch.setattr(cli.os, "execv", lambda binary, args: None)
+    assert runner.invoke(app, ["--project", str(project.root), "open"]).exit_code == 0
+    assert KnowledgeStore(project).node("K2").session == "ses_wrapped"
+    assert exports_made(fake) == []
+
+    # So does recovering: a wrapped session is refused as already recorded.
+    KnowledgeStore(project).record_episode("d3", [], "l", agent="peer")
+    out = wrap_cli(project, "--from-session", "ses_wrapped")
+    assert out.exit_code == 1 and "already recorded as" in out.output
+
+
+def test_the_show_sessions_line_is_absent_for_an_unlinked_episode(
+    project, fake_ollama
+):
+    from rai.notes import read_notes
+
+    ks = KnowledgeStore(project)
+    ks.record_episode("d", [], "l", agent="peer", title="Untethered")
+    ks.record_episode("e", [], "l", agent="peer", title="Tethered", session="ses_1")
+    ks.link_session("K1", "ses_2")
+    shown = read_notes(project, "sessions")
+    assert "Session: ses_2 (inferred)" in shown
+    assert "Session: ses_1\n" in shown + "\n"  # given, not inferred
+    ks.record_episode("f", [], "l", agent="peer", title="Third")
+    # Only the two linked episodes show a session line; the third shows none.
+    assert read_notes(project, "sessions").count("Session:") == 2
 
 
 # Recovering a session by id, and reporting the ones that ended without /wrap -------
@@ -593,5 +744,5 @@ def test_none_of_this_runs_on_the_briefing_path():
     for module in (brief_module, status_module):
         assert "unwrapped_sessions" not in inspect.getsource(module)
         assert "cached_unwrapped" not in inspect.getsource(module)
-    # The server asks OpenCode in exactly one place: inferring a wrap's session.
-    assert inspect.getsource(server_module).count("current_session_id(") == 1
+    # The server never asks OpenCode: nothing on the MCP path may.
+    assert "opencode_sessions" not in inspect.getsource(server_module)

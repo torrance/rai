@@ -216,6 +216,7 @@ class KnowledgeNode(Authorship):
     # writer's, and this says who else has touched it.
     contributors: list[str] = Field(default_factory=list)
     created: str = ""
+    created_at: str = ""  # the full timestamp of the create event
     revised: str = ""
     archived_at: str = ""
     archive_note: str = ""
@@ -1581,6 +1582,7 @@ class KnowledgeStore:
                     links=links,
                     episode=event.get("episode"),
                     created=ts_date,
+                    created_at=str(event.get("ts", "")),
                     revised=ts_date,
                     provenance=provenance_for(
                         auth["author"],
@@ -1664,6 +1666,15 @@ class KnowledgeStore:
                 state[nid].superseded_by = str(event.get("by", "")).strip().upper()
                 state[nid].archive_note = str(event.get("note", "")).strip()
                 state[nid].provenance = _superseded(state[nid])
+            elif ev == "link_session" and nid in state:
+                # An episode recorded without a session, linked to the OpenCode
+                # session it came from afterwards. Authorship is untouched.
+                state[nid].session = str(event.get("session", "")).strip()
+                if state[nid].episode is not None:
+                    state[nid].episode = {
+                        **state[nid].episode,
+                        "session_inferred": bool(event.get("session_inferred")),
+                    }
             elif ev == "archive" and nid in state:
                 state[nid].lifecycle = NodeLifecycle.ARCHIVED
                 state[nid].archived_at = str(event.get("ts", ""))[:10]
@@ -1743,6 +1754,8 @@ class KnowledgeStore:
             out.append(
                 {
                     "id": n.id,
+                    "created_at": n.created_at,
+                    "supersedes": list(n.supersedes),
                     "session": n.session,
                     "session_inferred": bool(ep.get("session_inferred")),
                     "rollup": bool(ep.get("rollup")),
@@ -1966,7 +1979,6 @@ class KnowledgeStore:
         session: str = "",
         author: str | None = None,
         recorded_by: str | None = None,
-        session_inferred: bool = False,
     ) -> dict[str, Any]:
         discussed_clean = str(discussed or "").strip()
         left_off_clean = str(left_off or "").strip()
@@ -2039,8 +2051,6 @@ class KnowledgeStore:
                 "left_off": left_off_clean,
                 "reports": clean_reports,
                 "replaces": replaces_clean,
-                # The session was worked out by rai, not given by the caller.
-                **({"session_inferred": True} if session and session_inferred else {}),
             },
             author=author or agent_author(clean_agent),
             recorded_by=clean_agent if recorded_by is None else recorded_by,
@@ -2311,6 +2321,35 @@ class KnowledgeStore:
             }
         )
         return {"ok": True, "id": node_id, "lifecycle": "archived"}
+
+    def link_session(
+        self, node_id: str, session: str, *, inferred: bool = True
+    ) -> dict[str, Any]:
+        """Attach an OpenCode session id to an episode recorded without one."""
+        node_id = str(node_id or "").strip().upper()
+        session = str(session or "").strip()
+        if not session:
+            return {"ok": False, "error": "A session id is needed."}
+        with ledger_lock(self.path):
+            node = self.node(node_id)
+            if node is None or node.kind != NodeKind.EPISODE:
+                return {"ok": False, "error": f"{node_id} is not an episode."}
+            if node.lifecycle == NodeLifecycle.ARCHIVED:
+                return {"ok": False, "error": f"{node_id} is archived."}
+            if node.session:
+                return {
+                    "ok": False,
+                    "error": f"{node_id} is already linked to {node.session}.",
+                }
+            self._append(
+                {
+                    "event": "link_session",
+                    "id": node_id,
+                    "session": session,
+                    "session_inferred": bool(inferred),
+                }
+            )
+        return {"ok": True, "id": node_id, "session": session}
 
     def node_history(self, node_id: str) -> list[dict[str, Any]]:
         node_id = str(node_id or "").strip().upper()
