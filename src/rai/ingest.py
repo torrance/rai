@@ -38,6 +38,8 @@ class IngestReport:
     renamed: list[tuple[str, str]] = field(default_factory=list)
     generated_keys: list[str] = field(default_factory=list)
     placeholder_keys: list[str] = field(default_factory=list)
+    annotations: int = 0  # the writer's Zotero highlights and notes read
+    annotation_problems: list[str] = field(default_factory=list)
 
     @property
     def changed(self) -> bool:
@@ -230,6 +232,9 @@ def ingest_zotero(
         except Exception as exc:  # noqa: BLE001 - report and carry on
             log.exception("failed on %s", item.cite_key)
             report.skipped.append((item.cite_key, f"error: {exc}"))
+            continue
+        if project.zotero.annotations:
+            _ingest_annotations(store, zotero, item, meta["key"], report)
 
     if not overridden:
         for row in store.sources():
@@ -239,6 +244,101 @@ def ingest_zotero(
         store.conn.commit()
     store.close()
     return report
+
+
+def _html_text(html: str) -> str:
+    from bs4 import BeautifulSoup
+
+    text = BeautifulSoup(html or "", "html.parser").get_text("\n")
+    return "\n".join(line.strip() for line in text.splitlines() if line.strip())
+
+
+def _annotation_rows(
+    store: Store, source_id: int, annotations: list[dict], notes: list[dict]
+) -> list[dict[str, Any]]:
+    """The writer's annotations and notes as rows, with locations resolved."""
+    from .search import resolve_location
+    from .verify import verify_quote
+
+    rows: list[dict[str, Any]] = []
+    for a in annotations:
+        kind = str(a.get("annotationType", ""))
+        text = str(a.get("annotationText", "") or "").strip()
+        comment = str(a.get("annotationComment", "") or "").strip()
+        if not text and not comment:
+            continue  # an image or ink mark with nothing written
+        label = str(a.get("annotationPageLabel", "") or "").strip()
+        loc = f"p. {label}" if label else ""
+        block_seq = None
+        if text and kind in {"highlight", "underline"}:
+            found = verify_quote(store, source_id, text, label or None)
+            where = str(found.get("location") or "")
+            if found.get("status") in {"exact", "near", "elsewhere"} and where:
+                loc = where
+        if loc:
+            try:
+                span = resolve_location(store, source_id, loc)
+            except (ValueError, IndexError):
+                span = None
+            block_seq = span[0] if span else None
+        rows.append(
+            {
+                "zotero_key": a["key"],
+                "kind": kind or "highlight",
+                "text": text,
+                "comment": comment,
+                "page_label": label,
+                "color": str(a.get("annotationColor", "") or ""),
+                "tags": [t.get("tag", "") for t in a.get("tags", [])],
+                "modified": str(a.get("dateModified", "") or ""),
+                "loc": loc,
+                "block_seq": block_seq,
+            }
+        )
+    for n in notes:
+        text = _html_text(str(n.get("note", "")))
+        if not text:
+            continue
+        rows.append(
+            {
+                "zotero_key": n["key"],
+                "kind": "child_note",
+                "text": "",
+                "comment": text,
+                "tags": [t.get("tag", "") for t in n.get("tags", [])],
+                "modified": str(n.get("dateModified", "") or ""),
+            }
+        )
+    return rows
+
+
+def _ingest_annotations(
+    store: Store,
+    zotero: Zotero,
+    item: ZoteroItem,
+    source_key: str,
+    report: IngestReport,
+) -> None:
+    """Read the writer's highlights, margin comments and notes for one item.
+
+    Done for unchanged sources too, so new annotations appear without the file
+    changing, and annotations deleted in Zotero disappear here.
+    """
+    from .zotero import ZoteroError
+
+    source = store.source_by_key(source_key)
+    if source is None:
+        return
+    try:
+        annotations = (
+            zotero.annotations(item.attachment_key) if item.attachment_key else []
+        )
+        notes = zotero.child_notes(item.key)
+    except ZoteroError as exc:
+        report.annotation_problems.append(f"{item.cite_key}: {exc}")
+        return
+    rows = _annotation_rows(store, source["id"], annotations, notes)
+    report.annotations += store.replace_annotations(source["id"], rows)
 
 
 def _sidecar(path: Path) -> dict[str, Any]:

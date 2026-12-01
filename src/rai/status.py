@@ -74,6 +74,9 @@ class Status:
     note_index_problem: str = ""
     unknown_citations: list[str] = field(default_factory=list)
     question_warnings: list[str] = field(default_factory=list)
+    annotation_count: int = 0
+    annotated_sources: int = 0
+    annotated_unrecorded: int = 0  # annotated, but the writer set no reading status
 
     @property
     def stale_notes(self) -> list[str]:
@@ -167,6 +170,16 @@ def compute(project: Project) -> Status:
         s.deleted_notes = sum(
             1 for n in nodes.values() if n.lifecycle != NodeLifecycle.ACTIVE
         )
+
+        reading = commitments.reading_statuses(store)
+        annotated: dict[str, int] = {}
+        for row in store.annotations():
+            annotated[row["cite_key"]] = annotated.get(row["cite_key"], 0) + 1
+        s.annotation_count = sum(annotated.values())
+        s.annotated_sources = len(annotated)
+        # Annotations are evidence of reading, never a reading status: the writer
+        # alone declares that. Count the ones they have not yet declared.
+        s.annotated_unrecorded = sum(1 for key in annotated if key not in reading)
 
         plan = pending_tend_plan(project)
         if plan is not None:

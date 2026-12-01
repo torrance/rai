@@ -42,6 +42,9 @@ Briefings and tool results label what they hold with `origin`, `epistemic_status
   your own notes, objections, candidate records, un-ingested web text) is a model's
   reading or unverified: use it to find things, never as evidence or as a record of
   what the writer thinks or has read.
+- Zotero annotations (`read_annotations`) are the writer's own reading trail. A
+  comment is their words; a highlight is the source's wording they chose to mark.
+  They show the writer has looked at a source, but are not a reading status.
 - Reading status belongs to the writer only. Never call `set_reading_status` for your
   own reading, and never infer the writer has read a source unless
   `read_notes("reading")` records it.

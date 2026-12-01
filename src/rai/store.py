@@ -33,6 +33,24 @@ CREATE TABLE IF NOT EXISTS sources (
 );
 CREATE INDEX IF NOT EXISTS sources_cite_key ON sources(cite_key);
 
+-- The writer's own reading trail, read from Zotero: highlights, margin comments
+-- and notes. Derived and rebuildable, so it lives here and not in the ledger.
+CREATE TABLE IF NOT EXISTS writer_annotations (
+  id INTEGER PRIMARY KEY,
+  source_id INTEGER REFERENCES sources(id) ON DELETE CASCADE,
+  zotero_key TEXT UNIQUE,
+  kind TEXT,                -- highlight | underline | note | child_note
+  text TEXT, comment TEXT, page_label TEXT, color TEXT, tags TEXT,
+  modified TEXT,
+  loc TEXT,                 -- location in rai's blocks, when it could be resolved
+  block_seq INTEGER
+);
+CREATE INDEX IF NOT EXISTS writer_annotations_source
+  ON writer_annotations(source_id, block_seq);
+CREATE VIRTUAL TABLE IF NOT EXISTS writer_annotations_fts USING fts5(
+  text, comment, tokenize='porter unicode61'
+);
+
 CREATE TABLE IF NOT EXISTS blocks (
   id INTEGER PRIMARY KEY,
   source_id INTEGER REFERENCES sources(id) ON DELETE CASCADE,
@@ -272,7 +290,88 @@ class Store:
             ).fetchone()
         return None
 
+    # The writer's annotations -----------------------------------------------
+    def replace_annotations(
+        self, source_id: int, rows: Sequence[dict[str, Any]]
+    ) -> int:
+        """Make the stored annotations of a source exactly ``rows``."""
+        keep = {r["zotero_key"] for r in rows}
+        with self.conn:
+            for old in self.conn.execute(
+                "SELECT id, zotero_key FROM writer_annotations WHERE source_id=?",
+                (source_id,),
+            ).fetchall():
+                if old["zotero_key"] not in keep:
+                    self.conn.execute(
+                        "DELETE FROM writer_annotations_fts WHERE rowid=?", (old["id"],)
+                    )
+                    self.conn.execute(
+                        "DELETE FROM writer_annotations WHERE id=?", (old["id"],)
+                    )
+            for r in rows:
+                existing = self.conn.execute(
+                    "SELECT id FROM writer_annotations WHERE zotero_key=?",
+                    (r["zotero_key"],),
+                ).fetchone()
+                values = (
+                    source_id,
+                    r["kind"],
+                    r.get("text", ""),
+                    r.get("comment", ""),
+                    r.get("page_label", ""),
+                    r.get("color", ""),
+                    json.dumps(r.get("tags", [])),
+                    r.get("modified", ""),
+                    r.get("loc", ""),
+                    r.get("block_seq"),
+                )
+                if existing:
+                    rowid = existing["id"]
+                    self.conn.execute(
+                        "UPDATE writer_annotations SET source_id=?, kind=?, text=?, "
+                        "comment=?, page_label=?, color=?, tags=?, modified=?, loc=?, "
+                        "block_seq=? WHERE id=?",
+                        (*values, rowid),
+                    )
+                    self.conn.execute(
+                        "DELETE FROM writer_annotations_fts WHERE rowid=?", (rowid,)
+                    )
+                else:
+                    rowid = int(
+                        self.conn.execute(
+                            "INSERT INTO writer_annotations(source_id, kind, text, "
+                            "comment, page_label, color, tags, modified, loc, "
+                            "block_seq, zotero_key) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                            (*values, r["zotero_key"]),
+                        ).lastrowid
+                    )
+                self.conn.execute(
+                    "INSERT INTO writer_annotations_fts(rowid, text, comment) "
+                    "VALUES(?,?,?)",
+                    (rowid, r.get("text", ""), r.get("comment", "")),
+                )
+        return len(rows)
+
+    def annotations(self, source_id: int | None = None) -> list[sqlite3.Row]:
+        sql = (
+            "SELECT a.*, s.cite_key, s.key AS source_key FROM writer_annotations a "
+            "JOIN sources s ON s.id = a.source_id"
+        )
+        args: tuple[Any, ...] = ()
+        if source_id is not None:
+            sql += " WHERE a.source_id=?"
+            args = (source_id,)
+        return list(
+            self.conn.execute(sql + " ORDER BY a.source_id, a.block_seq, a.id", args)
+        )
+
     def delete_source(self, source_id: int, *, remove_notes: bool = True) -> None:
+        for row in self.conn.execute(
+            "SELECT id FROM writer_annotations WHERE source_id=?", (source_id,)
+        ).fetchall():
+            self.conn.execute(
+                "DELETE FROM writer_annotations_fts WHERE rowid=?", (row["id"],)
+            )
         source = self.source(source_id)
         chunk_ids = [
             r["id"]

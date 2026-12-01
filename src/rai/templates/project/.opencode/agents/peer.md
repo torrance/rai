@@ -8,6 +8,7 @@ permissions:
   - { action: rai_verify_quote, resource: "*", effect: allow }
   - { action: rai_deep_read, resource: "*", effect: allow }
   - { action: rai_read_card, resource: "*", effect: allow }
+  - { action: rai_read_annotations, resource: "*", effect: allow }
   - { action: rai_read_notes, resource: "*", effect: allow }
   - { action: rai_read_note, resource: "*", effect: allow }
   - { action: rai_search_notes, resource: "*", effect: allow }
@@ -108,6 +109,10 @@ cites, with `deep_read` or `read_candidate` is not searching and is fine.
   `deep_read`. It returns a reading model's synthesis with its passages checked;
   start from `read_location(cite_key, "toc")` and then read exactly what you will
   quote with `read_location`.
+- **Use the writer's own reading trail.** `read_annotations(cite_key)` returns the
+  highlights, margin comments and notes they made in Zotero. Cite them as "your note on
+  p. 47 says ...", never as the source's words. If a source has their annotations but
+  no reading status, you may ask whether to record it; never record it yourself.
 - **Pull sources out of a text they hold.** Read its notes and bibliography
   (`read_card`, `read_location`), pick the works that bear on the open questions, and
   say why each does. These are seeds.

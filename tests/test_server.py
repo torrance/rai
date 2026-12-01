@@ -21,6 +21,7 @@ def test_server_exposes_the_tools(project):
         "verify_quote",
         "deep_read",
         "read_card",
+        "read_annotations",
         "read_notes",
         "read_note",
         "search_notes",

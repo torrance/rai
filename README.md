@@ -244,6 +244,9 @@ rai tend --dismiss              # discard staged plan
 
 Or review interactively in chat with Peer using `/tend` (`tend_memory`).
 
+### Your Zotero reading trail
+With `[zotero] annotations = true` (the default), `rai ingest` and `rai refresh` also read your highlights, margin comments and notes from Zotero and keep them as yours (`read_annotations`, `read_notes("annotations")`). The agents cite them as "your note on p. 47 says ...". They count as evidence that you have looked at a source, but your reading status stays yours to declare.
+
 ---
 
 ## Writing your drafts

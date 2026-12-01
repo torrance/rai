@@ -8,6 +8,7 @@ permissions:
   - { action: rai_verify_quote, resource: "*", effect: allow }
   - { action: rai_deep_read, resource: "*", effect: allow }
   - { action: rai_read_card, resource: "*", effect: allow }
+  - { action: rai_read_annotations, resource: "*", effect: allow }
   - { action: rai_read_notes, resource: "*", effect: allow }
   - { action: rai_read_note, resource: "*", effect: allow }
   - { action: rai_search_notes, resource: "*", effect: allow }
@@ -42,7 +43,9 @@ suggest wording, never rewrite a sentence and never draft prose, even when asked
 3. Check settled state first: `read_notes("objections", file=...)` and
    `read_notes("decisions")`. Note any objection marked "the draft has changed since
    this was decided".
-4. Read the debates in `read_notes("corpus_map")` if the draft takes a side.
+4. Read the debates in `read_notes("corpus_map")` if the draft takes a side. The
+   writer's own highlights and comments on a source are in `read_annotations`; they
+   are the writer's words about a passage, not the source's.
 5. Search prior thinking with `search_notes` (`read_note` for detail) so you build on
    worked-out tensions without repeating settled discussions. You may read working
    notes (`K*`) but never create or revise them; that is the Peer's job.

@@ -123,3 +123,47 @@ def test_key_sources(tmp_path):
         },
     }
     assert Zotero._to_item(legacy_placeholder).key_source == "placeholder"
+
+
+def test_annotations_come_from_the_attachment_and_notes_from_the_item(tmp_path):
+    seen = []
+    z = make_client(tmp_path, seen)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path.endswith("/ATT1/children"):
+            return httpx.Response(
+                200,
+                json=[
+                    {
+                        "key": "AN1",
+                        "data": {
+                            "itemType": "annotation",
+                            "annotationType": "highlight",
+                            "annotationText": "flexibility is largely illusory",
+                            "annotationComment": "my doubt",
+                            "annotationPageLabel": "47",
+                        },
+                    }
+                ],
+            )
+        if path.endswith("/AAA/children"):
+            return httpx.Response(
+                200,
+                json=[
+                    {"key": "ATT1", "data": {"itemType": "attachment", "key": "ATT1",
+                     "linkMode": "imported_file", "contentType": "application/pdf",
+                     "filename": "paper.pdf"}},
+                    {"key": "NOTE1", "data": {"itemType": "note", "note": "<p>Hi</p>"}},
+                ],
+            )
+        return httpx.Response(200, json=[])
+
+    z.client = httpx.Client(transport=httpx.MockTransport(handler))
+    notes = z.annotations("ATT1")
+    assert notes[0]["key"] == "AN1" and notes[0]["annotationPageLabel"] == "47"
+    assert [n["key"] for n in z.child_notes("AAA")] == ["NOTE1"]
+    # The attachment that holds the annotations is remembered on each item.
+    z2 = make_client(tmp_path / "again", [])
+    items = z2.items(collection="Review")
+    assert items[0].attachment_key == "ATT1"

@@ -45,6 +45,7 @@ class ZoteroItem:
     key_source: str = "zotero"  # zotero | extra | generated | placeholder
     file: Path | None = None
     file_note: str = ""
+    attachment_key: str = ""  # the attachment whose annotations are the writer's
     raw: dict[str, Any] = field(default_factory=dict)
 
 
@@ -116,11 +117,32 @@ class Zotero:
             if raw["data"].get("itemType") in {"attachment", "note", "annotation"}:
                 continue
             item = self._to_item(raw)
-            item.file, item.file_note = self._best_file(raw["key"])
+            item.file, item.file_note, item.attachment_key = self._best_file(
+                raw["key"]
+            )
             items.append(item)
         return items
 
-    def _best_file(self, key: str) -> tuple[Path | None, str]:
+    def annotations(self, attachment_key: str) -> list[dict]:
+        """The writer's highlights, underlines and margin notes in a file.
+
+        Annotations are children of the *attachment*, not of the item.
+        """
+        return [
+            {**c["data"], "key": c["data"].get("key") or c.get("key", "")}
+            for c in self._get(f"/items/{attachment_key}/children")
+            if c["data"].get("itemType") == "annotation"
+        ]
+
+    def child_notes(self, item_key: str) -> list[dict]:
+        """Notes the writer attached to an item (HTML in ``note``)."""
+        return [
+            {**c["data"], "key": c["data"].get("key") or c.get("key", "")}
+            for c in self._get(f"/items/{item_key}/children")
+            if c["data"].get("itemType") == "note"
+        ]
+
+    def _best_file(self, key: str) -> tuple[Path | None, str, str]:
         children = self._get(f"/items/{key}/children")
         attachments = [
             c["data"] for c in children if c["data"].get("itemType") == "attachment"
@@ -137,10 +159,10 @@ class Zotero:
                 continue
             path = self._attachment_path(att)
             if path and path.exists():
-                return path, ""
+                return path, "", str(att.get("key", ""))
         if not attachments:
-            return None, "no attachment"
-        return None, "attachment file not found on disk"
+            return None, "no attachment", ""
+        return None, "attachment file not found on disk", ""
 
     def _attachment_path(self, att: dict) -> Path | None:
         mode = att.get("linkMode")

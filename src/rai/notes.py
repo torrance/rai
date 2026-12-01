@@ -37,6 +37,7 @@ WHAT = {
     "sessions": "past conversations: what was discussed, understood, where it stopped",
     "notes": "knowledge nodes: durable, revisable synthesis recorded over time",
     "note": "one knowledge node in full (note_id=), with evidence and links",
+    "annotations": "the writer's own Zotero highlights, comments and notes (source=)",
     "pairings": "library sources already cited together in notes, claims or reports",
     "pending_tend": "staged sleep-time tending proposals waiting for writer approval",
 }
@@ -338,6 +339,51 @@ def note_history_text(project: Project, note_id: str) -> str:
     return "\n".join(out)
 
 
+def annotation_dicts(store: Store, source_id: int | None = None) -> list[dict]:
+    return [
+        {
+            "cite_key": r["cite_key"],
+            "kind": r["kind"],
+            "loc": r["loc"] or "",
+            "text": r["text"] or "",
+            "comment": r["comment"] or "",
+            "tags": json.loads(r["tags"] or "[]"),
+        }
+        for r in store.annotations(source_id)
+    ]
+
+
+def _annotations(project: Project, source: str, limit: int) -> str:
+    if not project.db_path.exists():
+        return "No sources indexed yet. Run `rai ingest` or `rai refresh`."
+    store = Store(project)
+    try:
+        src = store.source(source) if source else None
+        if source and src is None:
+            return f"No source {source!r} in the library."
+        items = annotation_dicts(store, src["id"] if src else None)
+    finally:
+        store.close()
+    if not items:
+        return (
+            "No Zotero annotations or notes of the writer's have been read"
+            + (f" for {source}" if source else "")
+            + " (enable `[zotero] annotations` and run `rai refresh`)."
+        )
+    lines = ["The writer's own Zotero annotations (their reading trail):"]
+    for a in items[: limit or 30]:
+        head = f"{a['cite_key']} {a['loc'] or '-'} [{a['kind']}]"
+        if a["text"]:
+            lines.append(f'{head} highlighted: "{a["text"]}"')
+        else:
+            lines.append(head)
+        if a["comment"]:
+            lines.append(f"    their comment: {a['comment']}")
+    if len(items) > (limit or 30):
+        lines.append(f"({len(items) - (limit or 30)} more; pass limit=)")
+    return "\n".join(lines)
+
+
 def _pairings(project: Project, limit: int) -> str:
     if not project.db_path.exists():
         return "No sources indexed yet. Run `rai ingest` or `rai refresh`."
@@ -459,6 +505,8 @@ def read_notes(
         if not target:
             return "note needs note_id= (for example K7)."
         return read_note(project, target, include_deleted)
+    if key == "annotations":
+        return _annotations(project, source, limit)
     if key == "pairings":
         return _pairings(project, limit)
     if key == "pending_tend":

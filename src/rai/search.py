@@ -149,6 +149,7 @@ def search(
                 "year": source["year"],
                 "location": chunk["loc_label"],
                 "first_block": chunk["first_block"],
+                "last_block": chunk["last_block"],
                 "heading_path": chunk["heading_path"],
                 "snippet": snippet,
             }

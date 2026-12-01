@@ -199,6 +199,21 @@ def make_server(project: Project) -> FastMCP:
             # Whose words each hit holds. One response can mix a book and the
             # writer's own notes, so the label belongs to the hit.
             for hit in hits:
+                if kind != "card":
+                    marks = s.conn.execute(
+                        "SELECT comment FROM writer_annotations WHERE source_id=? "
+                        "AND block_seq BETWEEN ? AND ?",
+                        (
+                            hit["source_id"],
+                            hit["first_block"],
+                            hit.get("last_block", hit["first_block"]),
+                        ),
+                    ).fetchall()
+                    if marks:
+                        hit["writer_annotated"] = True
+                        comments = [m["comment"] for m in marks if m["comment"]]
+                        if comments:
+                            hit["writer_comments"] = comments[:3]
                 if kind == "card":
                     hit["voice"], hit["origin"] = "pipeline_model", "pipeline_summary"
                 elif roles.get(hit.get("cite_key")) == "writer_notes":
@@ -303,6 +318,45 @@ def make_server(project: Project) -> FastMCP:
             query=query,
             question=question,
         ).model_dump(mode="json")
+
+    @mcp.tool()
+    def read_annotations(cite_key: str, limit: int = 50) -> dict[str, Any]:
+        """The writer's own Zotero highlights, margin comments and notes on a source.
+
+        This is their reading trail, in their voice: a highlight is the source's
+        wording that they chose to mark, and a comment or note is their own words.
+        Cite it as "your note on p. 47 says ...", never as the source's. Having
+        annotations is evidence of reading but not a reading status: you may ask
+        whether to record one, never record it yourself. Returns a ToolResult.
+        """
+        s = store()
+        try:
+            src = s.source(cite_key)
+            if src is None:
+                err = f"No source {cite_key!r} in the library."
+                return _wrap_result(
+                    writer_record_provenance(), {"error": err}, warnings=[err]
+                )
+            rows = notes_view.annotation_dicts(s, src["id"])
+            return _wrap_result(
+                Provenance(
+                    origin=Origin.WRITER_RECORD,
+                    epistemic_status=EpistemicStatus.AUTHORITATIVE,
+                    voice=VoiceOwner.WRITER,
+                    source_key=str(src["key"] or ""),
+                    warning=(
+                        "The writer's own reading trail. A highlight's text is the "
+                        "source's wording; comments and notes are the writer's words."
+                    ),
+                ),
+                {
+                    "cite_key": str(src["cite_key"]),
+                    "total": len(rows),
+                    "annotations": rows[: max(1, min(limit, 200))],
+                },
+            )
+        finally:
+            s.close()
 
     @mcp.tool()
     def read_card(cite_key: str, part: str = "both") -> str:

@@ -31,6 +31,8 @@ tags = {{TAGS}}                      # list of Zotero tag names, e.g. ["key-text
 tag_match = "any"                    # "any" (has >=1 tag) | "all" (has every listed tag)
 data_dir = "~/Zotero"                # Zotero's data folder (holds storage/ PDFs/EPUBs)
 api = "http://127.0.0.1:23119/api"   # Zotero desktop read-only local API URL
+# annotations = true                 # also read your highlights, margin comments and
+#                                    # notes from Zotero (in your voice); false to skip
 
 # Shared defaults for [ollama], [models], [opencode], and [scout] come from
 # rai/config.toml or a `config.local.toml` in your writing directory.

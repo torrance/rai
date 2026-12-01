@@ -131,6 +131,8 @@ class ZoteroSettings:
     collection: str = ""
     tags: list[str] = field(default_factory=list)
     tag_match: str = "any"
+    # Read the writer's highlights, margin comments and child notes from Zotero.
+    annotations: bool = True
 
     @property
     def storage_dir(self) -> Path:

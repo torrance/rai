@@ -199,6 +199,12 @@ class ContextCompiler:
             )
         else:
             line = "Writer only: none recorded; every source counts as not read."
+        if status.annotation_count:
+            line += (
+                f" Zotero annotations (writer's own): {status.annotation_count} in "
+                f"{status.annotated_sources} sources; {status.annotated_unrecorded} "
+                "annotated sources have no declared reading status."
+            )
         return render_xml_block(
             "writer_reading_log",
             _esc(line),
