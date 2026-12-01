@@ -8,6 +8,7 @@ from datetime import UTC, datetime, timedelta
 import anyio
 from typer.testing import CliRunner
 
+import rai.opencode_sessions as oc
 import rai.usage as usage
 from rai.cli import app
 from rai.memory import CommitmentsStore
@@ -64,28 +65,147 @@ def write_log(project, rows):
     path.write_text("".join(json.dumps(r) + "\n" for r in rows) + "not json\n")
 
 
-def test_the_summary_counts_memory_reads_per_session_and_ignores_old_calls(project):
-    now = datetime(2026, 12, 1, tzinfo=UTC)
-    recent = (now - timedelta(days=2)).isoformat()
-    old = (now - timedelta(days=90)).isoformat()
+NOW = datetime(2026, 12, 1, tzinfo=UTC)
+
+
+def at(days_ago=0, hours=0, minutes=0, seconds=0):
+    """A timestamp, as the log writes it."""
+    when = NOW - timedelta(days=days_ago) + timedelta(
+        hours=hours, minutes=minutes, seconds=seconds
+    )
+    return when.replace(microsecond=0).isoformat()
+
+
+def info(sid, created, updated):
+    return oc.SessionInfo(sid, sid, created, updated, None)
+
+
+def fake_sessions(monkeypatch, sessions):
+    monkeypatch.setattr(usage, "project_sessions", lambda project: sessions)
+
+
+def refuse_sessions(monkeypatch):
+    def unavailable(project):
+        raise oc.OpenCodeUnavailable("no opencode")
+
+    monkeypatch.setattr(usage, "project_sessions", unavailable)
+
+
+def test_calls_are_attributed_to_the_opencode_session_whose_window_holds_them(
+    project, monkeypatch
+):
+    day = NOW - timedelta(days=2)
+    session_a = info("ses_a", day.replace(hour=10), day.replace(hour=10, minute=30))
+    session_b = info("ses_b", day.replace(hour=14), day.replace(hour=14, minute=20))
+    fake_sessions(monkeypatch, [session_b, session_a])
     write_log(
         project,
         [
-            {"ts": recent, "tool": "read_note", "process": "a"},
-            {"ts": recent, "tool": "search_notes", "process": "a"},
-            {"ts": recent, "tool": "read_notes", "process": "a", "what": "notes"},
-            {"ts": recent, "tool": "read_notes", "process": "a", "what": "claims"},
-            {"ts": recent, "tool": "search_passages", "process": "b"},
-            {"ts": recent, "tool": "read_note", "process": "c"},
-            {"ts": old, "tool": "read_note", "process": "old"},
+            # One server process made all of these, for two different sessions.
+            {"ts": at(2, hours=10, minutes=5), "tool": "read_note", "process": "p"},
+            {"ts": at(2, hours=10, minutes=6), "tool": "search_notes", "process": "p"},
+            {"ts": at(2, hours=10, minutes=31), "tool": "read_notes",
+             "process": "p", "what": "notes"},  # 1 min after A's last update
+            {"ts": at(2, hours=14, minutes=1), "tool": "search_passages",
+             "process": "p"},
+            {"ts": at(2, hours=14, minutes=2), "tool": "read_note", "process": "p"},
+            # Between the two sessions, and long before either.
+            {"ts": at(2, hours=12), "tool": "read_note", "process": "p"},
+            {"ts": at(5), "tool": "read_note", "process": "p"},
+            # Outside the 30 days: ignored altogether.
+            {"ts": at(90), "tool": "read_note", "process": "p"},
         ],
     )
-    s = usage.usage_summary(project, now=now)
-    assert s["calls"] == 6 and s["sessions"] == 3
-    assert s["memory_reads"] == 4 and s["sessions_that_read_memory"] == 2
+    s = usage.usage_summary(project, now=NOW)
+    assert s["sessions_estimated"] is False
+    assert s["calls"] == 7 and s["sessions"] == 2
+    assert s["unattributed_calls"] == 2
+    assert s["memory_reads"] == 6 and s["memory_reads_attributed"] == 4
+    assert s["sessions_that_read_memory"] == 2
     text = "\n".join(usage.format_usage(s))
-    assert "6 tool calls in 3 session(s)" in text
-    assert "notes read or searched 4 times (1.3 per session; 2 session(s)" in text
+    assert "7 tool calls in 2 session(s)" in text
+    assert "notes read or searched 6 times (2.0 per session; 2 session(s)" in text
+    assert "2 call(s) fall outside any OpenCode session" in text
+    assert "estimated" not in text
+
+
+def test_where_windows_overlap_the_latest_created_session_wins(project, monkeypatch):
+    start = NOW - timedelta(days=1)
+    fake_sessions(
+        monkeypatch,
+        [
+            info("early", start, start + timedelta(hours=2)),
+            info("late", start + timedelta(hours=1), start + timedelta(hours=3)),
+        ],
+    )
+    when = (start + timedelta(hours=1, minutes=30)).isoformat()
+    write_log(project, [{"ts": when, "tool": "read_note", "process": "p"}])
+    s = usage.usage_summary(project, now=NOW)
+    assert (s["sessions"], s["unattributed_calls"]) == (1, 0)
+    assert usage._attribute(project, [{"ts": when}])[0] == ["late"]
+
+
+def test_the_server_process_is_not_a_session(project, monkeypatch):
+    # Two processes, one session: still one session.
+    start = NOW - timedelta(hours=3)
+    fake_sessions(monkeypatch, [info("only", start, start + timedelta(hours=2))])
+    ts = (start + timedelta(minutes=10)).isoformat()
+    write_log(
+        project,
+        [{"ts": ts, "tool": "read_note", "process": "a"},
+         {"ts": ts, "tool": "read_note", "process": "b"}],
+    )
+    assert usage.usage_summary(project, now=NOW)["sessions"] == 1
+
+
+def test_without_opencode_a_long_gap_starts_a_new_estimated_session(
+    project, monkeypatch
+):
+    refuse_sessions(monkeypatch)
+    write_log(
+        project,
+        [
+            {"ts": at(1, minutes=0), "tool": "read_note", "process": "p"},
+            {"ts": at(1, minutes=20), "tool": "read_note", "process": "p"},
+            {"ts": at(1, minutes=50), "tool": "save_note", "process": "p"},  # 30 min
+            {"ts": at(1, minutes=82), "tool": "read_note", "process": "p"},  # 32 min
+            {"ts": at(1, minutes=83), "tool": "read_note", "process": "p"},
+        ],
+    )
+    s = usage.usage_summary(project, now=NOW)
+    assert s["sessions_estimated"] is True and s["sessions"] == 2
+    assert s["unattributed_calls"] == 0
+    assert s["memory_reads"] == 4 and s["sessions_that_read_memory"] == 2
+    assert "sessions estimated from gaps in activity" in "\n".join(
+        usage.format_usage(s)
+    )
+    labels = usage._attribute(
+        project, [{"ts": at(1, minutes=0)}, {"ts": at(1, minutes=31, seconds=1)}]
+    )
+    assert labels == (["estimated-1", "estimated-2"], True)
+    # A 31-minute gap starts one; exactly 30 does not.
+    assert usage._attribute(
+        project, [{"ts": at(1)}, {"ts": at(1, minutes=30)}]
+    )[0] == ["estimated-1", "estimated-1"]
+
+
+def test_an_unreadable_timestamp_is_unattributed_not_a_crash(project, monkeypatch):
+    refuse_sessions(monkeypatch)
+    labels, _ = usage._attribute(project, [{"ts": "garbage"}, {"ts": at(1)}])
+    assert labels == ["unattributed", "estimated-1"]
+
+
+def test_the_summary_is_never_built_on_the_briefing_path():
+    import inspect
+
+    import rai.brief as brief_module
+    import rai.status as status_module
+
+    for module in (brief_module, status_module):
+        assert "usage_summary" not in inspect.getsource(module)
+    import rai.cli as cli_module
+
+    assert inspect.getsource(cli_module).count("usage_summary(") == 1
 
 
 def test_the_summary_counts_notes_created_revised_and_consolidated_by_month(project):
@@ -134,8 +254,9 @@ def test_the_summary_says_how_well_checked_claims_are_backed(project):
 
 
 def test_status_shows_the_usage_summary_and_stays_quiet_with_nothing_to_say(
-    project, fake_ollama
+    project, fake_ollama, monkeypatch
 ):
+    refuse_sessions(monkeypatch)
     args = ["--project", str(project.root), "status"]
     quiet = runner.invoke(app, args).output
     assert "tool calls" not in quiet and "created," not in quiet

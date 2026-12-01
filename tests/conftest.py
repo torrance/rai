@@ -72,6 +72,9 @@ def _hermetic_config(request, monkeypatch, tmp_path):
     monkeypatch.setattr("rai.config.ENV_FILE", tmp_path / "absent.env")
     monkeypatch.setattr("rai.config._SEARCH_CEILING", tmp_path)
     monkeypatch.delenv("RAI_OLLAMA_HOST", raising=False)
+    # No fast test runs the real `opencode`, whatever is installed on this machine;
+    # a test that wants sessions fakes the binary (see test_opencode_sessions.py).
+    monkeypatch.setattr("rai.opencode_sessions._find_binary", lambda: None)
 
 
 @pytest.fixture

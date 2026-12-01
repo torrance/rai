@@ -40,8 +40,12 @@ class SessionInfo:
     directory: Path | None
 
 
+def _find_binary() -> str | None:
+    return shutil.which("opencode")
+
+
 def _run(project: Project, *args: str, timeout: float) -> str:
-    binary = shutil.which("opencode")
+    binary = _find_binary()
     if binary is None:
         raise OpenCodeUnavailable("`opencode` is not on PATH.")
     try:

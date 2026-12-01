@@ -63,7 +63,7 @@ class FakeOpenCode:
             "ses_b": export_fixture(project)
         }
         self.fail = fail
-        monkeypatch.setattr(oc.shutil, "which", lambda name: "/usr/bin/opencode")
+        monkeypatch.setattr(oc, "_find_binary", lambda: "/usr/bin/opencode")
         monkeypatch.setattr(oc.subprocess, "run", self.run)
 
     def run(self, argv, **kwargs):
@@ -165,7 +165,7 @@ def test_export_session_reads_the_object(project, monkeypatch):
 
 
 def test_a_missing_binary_or_a_failure_is_one_clear_error(project, monkeypatch):
-    monkeypatch.setattr(oc.shutil, "which", lambda name: None)
+    monkeypatch.setattr(oc, "_find_binary", lambda: None)
     with pytest.raises(OpenCodeUnavailable, match="not on PATH"):
         list_sessions(project)
     assert current_session_id(project) == ""
@@ -181,7 +181,7 @@ def test_a_missing_binary_or_a_failure_is_one_clear_error(project, monkeypatch):
 
 
 def test_a_timeout_or_garbage_output_is_an_error_not_a_crash(project, monkeypatch):
-    monkeypatch.setattr(oc.shutil, "which", lambda name: "/usr/bin/opencode")
+    monkeypatch.setattr(oc, "_find_binary", lambda: "/usr/bin/opencode")
 
     def slow(argv, **kwargs):
         raise subprocess.TimeoutExpired(argv, 20)
