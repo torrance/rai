@@ -16,7 +16,7 @@ from rai.store import Store
 runner = CliRunner()
 
 
-def seed(project, cite_key, title, year, *, doi="", blocks=None):
+def seed(project, cite_key, title, year, *, doi="", blocks=None, authors=None):
     store = Store(project)
     try:
         rows = blocks or [{"seq": 0, "text": "Opening paragraph.", "page_index": 0}]
@@ -26,7 +26,7 @@ def seed(project, cite_key, title, year, *, doi="", blocks=None):
                 "cite_key": cite_key,
                 "doi": doi,
                 "title": title,
-                "authors": ["A. Author"],
+                "authors": authors or ["A. Author"],
                 "year": year,
                 "kind": "book",
             },
@@ -320,6 +320,7 @@ def test_a_short_title_after_the_author_is_found_and_matches_a_subtitled_book(
         "foucault1977",
         "Discipline and Punish: The Birth of the Prison",
         "1977",
+        authors=["Michel Foucault"],
     )
     seed(
         project,
@@ -355,3 +356,103 @@ def test_an_unrelated_short_title_is_not_matched_by_accident(project, fake_ollam
     rebuild_references(project, store)
     store.close()
     assert local_graph(project, "book2024")["local_backward"][0]["in_library"] is None
+
+
+def _cites(project, text, *, library):
+    """Seed the library, then a book whose one footnote is `text`; what it matched."""
+    for cite_key, title, year, authors in library:
+        seed(project, cite_key, title, year, authors=authors)
+    seed(
+        project,
+        "book2024",
+        "A Book",
+        "2024",
+        blocks=[
+            {"seq": 0, "kind": "footnote", "page_index": 0, "page_label": "5",
+             "text": text},
+        ],
+    )
+    store = Store(project)
+    rebuild_references(project, store)
+    store.close()
+    entry = local_graph(project, "book2024")["local_backward"][0]
+    return entry["in_library"], entry["candidate"]
+
+
+GRAMSCI = "Gramsci, Antonio. Selected Writings. London, 1977."
+
+
+def test_a_short_generic_title_does_not_match_a_different_authors_work(
+    project, fake_ollama
+):
+    matched = _cites(
+        project,
+        GRAMSCI,
+        library=[("marx1977", "Selected Writings", "1977", ["Karl Marx"])],
+    )
+    assert matched == (None, None)
+
+
+def test_the_same_short_title_matches_when_the_author_is_named(project, fake_ollama):
+    matched = _cites(
+        project,
+        GRAMSCI,
+        library=[
+            ("marx1977", "Selected Writings", "1977", ["Karl Marx"]),
+            ("gramsci1977", "Selected Writings", "1977", ["Antonio Gramsci"]),
+        ],
+    )
+    assert matched == ("gramsci1977", None)
+
+
+def test_a_short_title_still_matches_its_subtitled_book_by_the_same_author(
+    project, fake_ollama
+):
+    matched = _cites(
+        project,
+        "Foucault, Michel. Discipline and Punish. New York: Vintage, 1977.",
+        library=[
+            (
+                "foucault1977",
+                "Discipline and Punish: The Birth of the Prison",
+                "1977",
+                ["Michel Foucault"],
+            )
+        ],
+    )
+    assert matched == ("foucault1977", None)
+
+
+def test_a_short_title_needs_an_author_on_both_sides(project, fake_ollama):
+    # A library source with no authors cannot be checked, so it is not matched.
+    seed(project, "anon1977", "Selected Writings", "1977")
+    store = Store(project)
+    store.conn.execute("UPDATE sources SET authors='[]' WHERE cite_key='anon1977'")
+    store.conn.commit()
+    store.close()
+    matched = _cites(project, GRAMSCI, library=[])
+    assert matched == (None, None)
+
+
+def test_candidates_never_match_on_a_short_title(project, fake_ollama):
+    # A candidate has no author on record to check the reference against.
+    CommitmentsStore(project).propose_candidate(
+        {"url_or_doi": "https://example.org/sw", "title": "Selected Writings"}
+    )
+    assert _cites(project, GRAMSCI, library=[]) == (None, None)
+    # (Longer titles do match candidates: see test_candidates_are_matched_too.)
+
+
+def test_authors_are_compared_without_accents_or_name_order(project, fake_ollama):
+    from rai.references import author_surnames
+
+    assert author_surnames(["Anna Lundström", "Foucault, Michel", "Third Author"]) == [
+        "lundstrom",
+        "foucault",
+    ]
+    matched = _cites(
+        project,
+        "Lundstrom, Anna. Riders and Ratings. Oslo, 2021.",
+        library=[("lundstrom2021", "Riders and Ratings", "2021", ["Anna Lundström"])],
+    )
+    assert matched == ("lundstrom2021", None)

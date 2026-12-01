@@ -12,6 +12,7 @@ year. Nothing here is a model's reading.
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass
 from typing import Any
 
@@ -19,7 +20,7 @@ from rapidfuzz import fuzz, process
 
 from .config import Project
 from .memory import CommitmentsStore
-from .store import Store, loc_label
+from .store import Store, authors_list, loc_label
 
 REFERENCE_HEADING = re.compile(
     r"^(bibliography|references|works cited|notes|endnotes|sources)$", re.IGNORECASE
@@ -33,6 +34,9 @@ MIN_TITLE_WORDS = 5  # for the fallback guess only; see parse_entry
 MATCH_SCORE = 90
 # How alike in length two titles must be for one to count as inside the other.
 MIN_LENGTH_RATIO = 0.6
+# A title this short ("Selected Writings", "Introduction", "The State") names many
+# works, so the title alone is not evidence. The reference must also name an author.
+SHORT_TITLE_WORDS = 3
 LEADING_SIGNPOST = re.compile(
     r"^(see( also)?|cf\.?|compare|e\.g\.,?)\s+", re.IGNORECASE
 )
@@ -48,6 +52,24 @@ class Entry:
     year: str
     doi: str
     title: str
+
+
+def _fold(text: str) -> str:
+    """Lower-case and strip accents, so "Lundström" finds "Lundstrom"."""
+    decomposed = unicodedata.normalize("NFKD", text)
+    return "".join(c for c in decomposed if not unicodedata.combining(c)).casefold()
+
+
+def author_surnames(authors: list[str]) -> list[str]:
+    """Surnames of a source's first two authors, folded, from "First Last" or
+    "Last, First" forms."""
+    out = []
+    for name in authors[:2]:
+        words = name.split(",")[0].split() if "," in name else name.split()
+        surname = _fold(words[-1].strip(".,;")) if words else ""
+        if surname:
+            out.append(surname)
+    return out
 
 
 def _norm_doi(value: str) -> str:
@@ -159,9 +181,18 @@ def rebuild_references(project: Project, store: Store) -> int:
         if DOI.search(str(c.get("ref", "")))
     }
 
-    def best(pool: dict[Any, str], entry: Entry, year_of: dict[Any, str]) -> tuple:
+    surnames = {s["id"]: author_surnames(authors_list(s)) for s in sources}
+
+    def best(
+        pool: dict[Any, str],
+        entry: Entry,
+        year_of: dict[Any, str],
+        names_of: dict[Any, list[str]] | None,
+    ) -> tuple:
         if not entry.title or not pool:
             return None, 0.0
+        short = len(entry.title.split()) <= SHORT_TITLE_WORDS
+        raw = _fold(entry.raw)
         # Several works can share a title (editions, reprints): take the best
         # one whose year does not contradict the reference's.
         hits = process.extract(
@@ -175,6 +206,12 @@ def rebuild_references(project: Project, store: Store) -> int:
             theirs = year_of.get(key, "")
             if entry.year and theirs and entry.year[:4] != theirs[:4]:
                 continue
+            if short:
+                # Without an author to go on, a short title is not a match: candidates
+                # have none, and a source with no authors cannot be checked.
+                names = (names_of or {}).get(key, [])
+                if not any(n in raw for n in names):
+                    continue
             return key, float(score)
         return None, 0.0
 
@@ -188,9 +225,9 @@ def rebuild_references(project: Project, store: Store) -> int:
             elif e.doi and e.doi in cand_doi:
                 matched_candidate, score = cand_doi[e.doi], 100.0
             else:
-                matched_source, score = best(titles, e, years)
+                matched_source, score = best(titles, e, years, surnames)
                 if matched_source is None:
-                    matched_candidate, score = best(cand_titles, e, {})
+                    matched_candidate, score = best(cand_titles, e, {}, None)
             if matched_source == source["id"]:
                 matched_source, score = None, 0.0  # a book is not its own citation
             rows.append(
