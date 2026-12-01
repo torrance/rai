@@ -979,3 +979,20 @@ def test_rolling_up_sessions_keeps_whose_idea_each_understanding_was(project):
         ("A plain string", "unknown"),
         ("Ratings gate shifts", "writer"),
     ]
+
+
+def test_the_briefing_is_identical_when_nothing_changed(project, fake_ollama):
+    """OpenCode re-reads it every turn, so a rebuild that changes nothing must leave
+    the prompt byte-for-byte the same, or prompt caching is lost on every turn: it
+    may hold nothing time-dependent or per-call."""
+    import time
+
+    ks = KnowledgeStore(project)
+    ks.create_node(title="A note", abstract="A gist.")
+    ks.record_episode("We talked.", [{"text": "An idea", "author": "writer"}], "Left.")
+    CommitmentsStore(project).record_decision("Keep it", writer_utterance="keep it")
+    first = build_brief(project)
+    time.sleep(1.2)  # long enough for any timestamp or "N seconds ago" to differ
+    second = build_brief(project)
+    assert first == second
+    assert project.brief_path.read_text() == second

@@ -191,72 +191,140 @@ Three focused OpenCode commands ship in `.opencode/commands/`:
 | `check.py` | CLI quote-verification auditor over cards, reports, and active `K*` nodes |
 | `render.py` | Project template renderer (`opencode.jsonc`, agent frontmatter, hook) and three-way `rai sync` |
 | `status.py` | Project health diagnostics (staleness, OCR flags, unverified evidence, tend backlog) |
+| `opencode_sessions.py` | OpenCode's session list and export through its CLI (never its database): the calling session, recovery turns, sessions that ended without `/wrap` |
+| `usage.py` | The tool-usage log and its per-session summary for `rai status` |
 | `jsonc.py` | JSON-with-comments parser for `opencode.jsonc` |
 
 ---
 
-## Open item: does OpenCode re-read the briefing mid-session? (unverified)
+## Briefing and prompt caching
 
 The briefing is loaded through OpenCode's `instructions` setting, and rai rebuilds
-`.rai/brief.md` after tools such as `save_note`, `record_decision` and
-`wrap_session`. Whether OpenCode re-reads an instruction file during a session has
-not been verified. If it does not, those rebuilds are invisible until the next
-session; if it does, each rebuild invalidates prompt caching.
+`.rai/brief.md` after `save_note`, `save_notes`, `revise_note`, `set_note_status`,
+`record_decision`, `revoke_decision`, `wrap_session` and `apply_tend_plan`.
 
-To find out: start a session, call `save_note` with a distinctive title, then ask
-the agent to quote the line of its briefing that lists that note. If it cannot,
-stop rebuilding the briefing from the MCP tools (keep it in `rai open`, which
-always rebuilds) and rely on `read_notes("brief")`; record the finding here.
+OpenCode re-reads instruction files every turn, not only at the start of a session
+(checked on OpenCode 2.3.2: a note saved in one turn was quoted from the briefing by
+the agent in the next turn of the same session). So those rebuilds reach the agent
+within the session, which is the intent, and they stay.
+
+The cost is that a changed briefing invalidates prompt caching for the next turn.
+That is accepted: memory writes are a handful per session, so each costs one
+uncached turn. A rebuild that changes nothing leaves the prompt identical and costs
+nothing, because the briefing is deterministic. This only holds while it stays so:
+**the briefing must contain nothing time-dependent or per-call** (timestamps, usage
+counts, "N minutes ago", anything that asks OpenCode or the clock), or every turn
+would lose the cache. For the same reason nothing that asks OpenCode for its sessions
+(the usage summary, the unwrapped-session report) may run inside `status.compute` or
+`brief.py`, which run in the MCP server; they belong to `rai status` and `rai open`.
 
 ---
 
 ## Recovering sessions that ended without `/wrap`
 
 Nothing from a session survives if the writer closes the terminal without `/wrap`.
-`rai wrap --from-file transcript.json [--session ID]` recovers one from a
-transcript: JSON (a list, or `{"messages": [...]}`) or JSON lines of
-`{"role": "user" | "assistant", "text" | "content": ...}`. The summarising model
-drafts the title, what was discussed, the understandings (each attributed to the
-writer or the agent) and where it stopped (`prompts/wrap_recover.md`); the episode
-is recorded with `author=pipeline`, `recorded_by=wrap_recover` and the session id,
-so it is never labelled as the writer's or the agent's own account.
+`rai wrap --from-session <id|latest>` recovers one straight from OpenCode, and
+`rai wrap --from-file transcript.json [--session ID]` from a file: JSON (a list, or
+`{"messages": [...]}`), JSON lines of `{"role": "user" | "assistant", "text" |
+"content": ...}`, or the output of `opencode session export <id>`. The summarising
+model drafts the title, what was discussed, the understandings (each attributed to
+the writer or the agent) and where it stopped (`prompts/wrap_recover.md`); the
+episode is recorded with `author=pipeline`, `recorded_by=wrap_recover` and the session
+id, so it is never labelled as the writer's or the agent's own account. A
+session already recorded on an episode (active or superseded), or one that ran
+`/wrap`, is refused (`--force` overrides the second).
 
 Apparent commitments are never recorded. Each one the model points at must be
 quoted verbatim from a *writer* turn (a quote that is not found there, or that
 comes from an agent turn, is discarded), and becomes a pending `ask_writer`
-question in the tend plan that quotes the writer's own words. The writer answers in
-conversation, and only then is anything recorded.
+question in the tend plan that quotes the writer's own words. An understanding
+attributed to the writer needs a verbatim quote too, or it is recorded as of unknown
+authorship. The writer answers in conversation, and only then is anything recorded.
 
-### Spike: how OpenCode stores sessions (not done)
+`rai status` lists recent sessions (30 days, the 10 most recent not already recorded)
+that ended without `/wrap` and were not slight (at least two writer turns or 200
+characters), and `rai open` mentions how many from the cache alone. Each export's
+verdict is cached in `.rai/opencode_sessions.json` and redone only when the session's
+`updated` time changes.
 
-The review asks three things to be checked against a real OpenCode 2 install, which
-was not available when this was written, so none of it has been verified and nothing
-here depends on the answers:
+## How OpenCode stores sessions
 
-1. Where OpenCode stores session transcripts locally, and in what format. Look under
-   `~/.local/share/opencode/` and the OpenCode documentation.
-2. Whether the agent can obtain its own session id (ask it in a session; check
-   whether it is in the environment of MCP server processes). If it can, `/wrap`
-   should pass it as `session` to `wrap_session`, which already stores it.
-3. Whether there is a command such as `opencode export` that dumps a session.
+Established on OpenCode 2.3.2 (Debian 13); do not re-derive these, and do not depend
+on what they leave open.
 
-If transcripts turn out to be readable, add `rai wrap --from-session <id|latest>`
-that converts that format into the `{role, text}` turns above and calls
-`recover_session`, and have `rai status` report sessions newer than the last
-episode that have no wrap. Both need the format from (1), so they are not built.
+- **Storage.** All sessions of all projects live in one SQLite database,
+  `~/.local/share/opencode/opencode.db` (WAL mode), with internal, versioned tables
+  (`session_v2`, `session_message`, `session_part`). There are no per-session files.
+  rai **never reads this database**, and nothing in rai may shell out to `sqlite3`
+  (it is not installed on the writer's machine). Sessions are read only through
+  `opencode session list --format json` and `opencode session export <id>`
+  (`opencode_sessions.py`).
+- **`session list --format json`** gives objects with `id`, `title`, `updated`,
+  `created`, `projectId` and `directory`. **`session export <id>`** prints one object
+  with `info` and `messages`: a `user` message has `text`; an `assistant` message has
+  `content`, a list of text items (a string `text`) and tool-call items (a `name`;
+  rai's tools carry the `rai_` prefix); other types (`agent-switched`, `idle`,
+  `system`) are ignored. Still open, and handled defensively: whether times are epoch
+  seconds, milliseconds or ISO strings (all three are accepted), the exact `type` of
+  text and tool items (told apart by their keys), and whether `export` ever prints
+  anything but the JSON object (JSON is read from the first `{` or `[`).
+- **Process model.** The rai MCP server is spawned by OpenCode's *background service*,
+  not by the interactive client. The client has `OPENCODE_SESSION_ID` in its
+  environment; the server does not, and has no other session-identifying variable.
+  The agent does not know its session id either (asked, it answers `UNKNOWN`). One
+  server process can serve more than one session.
+- **Inference.** So rai infers the calling session: the most recently updated session
+  whose `directory` is this project. `wrap_session` uses it when no `session` is given
+  and records `session_inferred: true` on the episode. It is best effort and never
+  blocks a wrap (a failure gives no session; the lookup has a 20-second timeout).
+  **Known limitation:** two sessions open at once in the same project directory (Peer
+  and Critic in two terminals) can be confused, because the most recently updated one
+  wins. This is documented, not engineered around.
+- **First use.** On the first command after starting OpenCode, `opencode mcp list` may
+  say "No MCP servers configured"; about 20 seconds later all servers show as
+  connected. That is the background service starting, not a fault.
+
+## Tool-usage log
+
+Every MCP tool call appends a line to `.rai/logs/tools.jsonl`: the tool's name, the
+time, the server process id and, for `read_notes`, which view; never arguments or
+results. `rai status` summarises it with the memory ledger.
+
+The process id is **not** a session (see above: one server serves several sessions),
+so it is logged but never counted as one. `usage_summary` instead asks OpenCode for
+this project's sessions once and attributes each call to the session whose window
+(from 60 s before its creation to 120 s after its last update) holds it, the most
+recently created if windows overlap; calls outside every window are `unattributed`
+and left out of per-session figures. If OpenCode cannot be asked, sessions are
+estimated: a gap of more than 30 minutes in the log starts a new one, and the output
+says "sessions estimated from gaps in activity". Because it asks OpenCode, the summary
+runs only in `rai status`.
 
 ---
 
-## `deep_read` and OpenCode's tool timeout (unverified)
+## MCP timeouts
 
 A broad `deep_read` makes one reading-model call per chosen chapter (up to
-`[limits] deep_read_max_units`, default 3, each up to `unit_max_tokens`, with
-thinking on). The calls run concurrently, so the wall time is roughly that of the
-slowest one, not the sum, but a slow model on three 40,000-token chapters can still
-take minutes.
+`[limits] deep_read_max_units`, default 3, each up to `unit_max_tokens`, with thinking
+on), run concurrently. Observed on a six-unit book: **63 s** called directly and
+**95 s** through OpenCode, and it succeeded, so OpenCode's effective execution limit
+with no setting is at least 95 s; its true default is not stated anywhere we found.
 
-OpenCode applies a timeout to MCP tool calls. Its default and the setting that
-changes it for the `rai` server were not checked against a real install, and rai's
-generated `opencode.jsonc` does not set one. If `deep_read` is cut off in practice,
-raise the timeout for the `rai` MCP server in `opencode.jsonc` (and `render.py`, so
-`rai sync` keeps it), or lower `deep_read_max_units` / `deep_read_max_tokens`.
+OpenCode's config schema has a global `mcp.timeout.{startup,catalog,execution}` and a
+per-server `mcp.servers.<name>.timeout.{startup,catalog,execution}`, all integers in
+milliseconds. The older integer forms (`mcp.servers.<name>.timeout`,
+`experimental.mcp_timeout`) are deprecated. The generated `opencode.jsonc` now sets,
+for the `rai` server only:
+
+```jsonc
+"timeout": { "startup": 120000, "execution": 900000 }
+```
+
+Fifteen minutes of `execution` covers `deep_read` and most `refresh_card` calls; if one
+still times out no work is lost, since `build_card` commits each unit reading as it
+goes and a rerun resumes. Two minutes of `startup` allows for `uv run` resolving the
+environment on a cold start. `zotero` and `papers` are unchanged. `rai sync` delivers
+this to projects whose file is as rai last wrote it; a hand-edited `opencode.jsonc`
+gets `opencode.jsonc.rai-new` beside it. This exact file was not loaded by OpenCode
+when it was written: `rai selftest --agents` is the acceptance check, and if OpenCode
+rejects the per-server object the same object can move to the global `mcp.timeout`.
