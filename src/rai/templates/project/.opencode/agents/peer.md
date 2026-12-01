@@ -106,9 +106,11 @@ cites, with `deep_read` or `read_candidate` is not searching and is fine.
   for their questions.
 - **Read long texts without flooding your context.** For a broad question over a long
   book, a chapter or a long external candidate (`C*`, a DOI or a URL), call
-  `deep_read`. It returns a reading model's synthesis with its passages checked;
-  start from `read_location(cite_key, "toc")` and then read exactly what you will
-  quote with `read_location`.
+  `deep_read`. It reads the chapters your question and the book's cached readings
+  point to (not just two snippets), says which it read in `read_depth`, and lists the
+  next-best chapters it skipped in `skipped_units`: ask again with `location_or_section`
+  to read one of those. It returns a reading model's synthesis with its passages
+  checked; read exactly what you will quote with `read_location`.
 - **Use the writer's own reading trail.** `read_annotations(cite_key)` returns the
   highlights, margin comments and notes they made in Zotero. Cite them as "your note on
   p. 47 says ...", never as the source's words. If a source has their annotations but

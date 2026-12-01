@@ -15,12 +15,14 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field
 
 from . import candidates as cand
-from .config import Project
+from .chunk import make_units, marked_text
+from .config import Project, estimate_tokens
 from .llm import chat_json, load_prompt
 from .memory import CommitmentsStore, source_notes
 from .provenance import (
     EpistemicStatus,
     Origin,
+    Provenance,
     ToolResult,
     VoiceOwner,
     candidate_provenance,
@@ -110,6 +112,9 @@ class DeepReadPayload(BaseModel):
     # Working notes that already discuss this source (K* ids, agent synthesis
     # unless the note is the writer's).
     related_notes: list[str] = Field(default_factory=list)
+    # Units of a long book the question pointed to but that were not read, best
+    # first, so the agent can ask for more.
+    skipped_units: list[dict[str, Any]] = Field(default_factory=list)
     error: str = ""
 
 
@@ -199,6 +204,273 @@ def _gather_library_context(
     )
 
 
+def _toc(store: Store, cite_key: str) -> list[dict[str, Any]]:
+    res = _read_location(store, cite_key, "toc", radius=0, max_tokens=4000)
+    return list(res.get("sections", [])) if "error" not in res else []
+
+
+def _digest_reading(
+    store: Store,
+    source: Any,
+    raw: dict[str, Any],
+    warnings: list[str],
+) -> tuple[list[DeepReadPassage], list[DeepReadClaim]]:
+    """Check one reading's quotations and claim locations against the source."""
+    cite_key = str(source["cite_key"] or source["key"])
+    passages: list[DeepReadPassage] = []
+    for item in raw.get("passages", []):
+        loc = str(item.get("location", "")).strip()
+        quote = str(item.get("quote", "")).strip()
+        rel = str(item.get("relevance", "")).strip()
+        if not quote:
+            if loc:
+                passages.append(
+                    DeepReadPassage(
+                        location=loc,
+                        quote="",
+                        relevance=rel,
+                        verified=False,
+                        match_note="location_only",
+                    )
+                )
+            continue
+        vq = verify_quote(store, cite_key, quote, loc or None)
+        status = vq.get("status", "not_found")
+        if status in {"exact", "near", "elsewhere"}:
+            passages.append(
+                DeepReadPassage(
+                    location=str(vq.get("location") or loc),
+                    quote=str(vq.get("actual_wording") or quote),
+                    relevance=rel,
+                    verified=True,
+                    match_note=status,
+                )
+            )
+        else:
+            warnings.append(
+                f"Dropped unverified quotation from deep_read output at {loc!r}."
+            )
+    claims = [
+        DeepReadClaim(
+            claim=str(c.get("claim", "")).strip(),
+            evidence=str(c.get("evidence", "")).strip(),
+            location=str(c.get("location", "")).strip(),
+            location_ok=_location_resolves(
+                store, source["id"], str(c.get("location", ""))
+            ),
+        )
+        for c in raw.get("claims", [])
+        if str(c.get("claim", "")).strip()
+    ]
+    return passages, claims
+
+
+def _strings_of(raw: dict[str, Any], key: str) -> list[str]:
+    return [str(x).strip() for x in raw.get(key, []) if str(x).strip()]
+
+
+_STOPWORDS = {"what", "when", "where", "which", "about", "does", "this", "that", "with"}
+
+
+def _select_units(
+    project: Project, store: Store, source: Any, query_text: str
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], int] | None:
+    """Choose which units of a book to read for a question.
+
+    Returns (chosen, skipped, total_units), each unit as {"n", "unit", "score"},
+    or None when the book has no cached unit readings (no card built yet).
+    Units are scored by search hits that land inside them and by how much of the
+    question their cached summary and claims share.
+    """
+    limits = project.limits
+    units = make_units(
+        store.blocks(source["id"]),
+        limits.unit_min_tokens,
+        limits.unit_max_tokens,
+        limits.single_unit_tokens,
+    )
+    rows = {
+        r["unit_no"]: r
+        for r in store.conn.execute(
+            "SELECT unit_no, first_block, last_block, output_json FROM units "
+            "WHERE source_id=?",
+            (source["id"],),
+        )
+    }
+    cached: dict[int, dict[str, Any]] = {}
+    for n, unit in enumerate(units):
+        row = rows.get(n)
+        if (
+            row
+            and row["first_block"] == unit["first_block"]
+            and row["last_block"] == unit["last_block"]
+        ):
+            cached[n] = json.loads(row["output_json"])
+    if not cached:
+        return None
+
+    hits: list[dict[str, Any]] = []
+    if query_text:
+        try:
+            hits = search(
+                store,
+                query_text,
+                kind="text",
+                sources=[str(source["cite_key"] or source["key"])],
+                limit=15,
+            )
+        except (ValueError, RuntimeError):
+            hits = []  # embeddings unavailable: rely on the cached summaries
+    words = {
+        w
+        for w in re.findall(r"[a-z0-9]{4,}", query_text.lower())
+        if w not in _STOPWORDS
+    }
+    scored = []
+    for n, unit in enumerate(units):
+        in_unit = sum(
+            1
+            for h in hits
+            if unit["first_block"] <= h["first_block"] <= unit["last_block"]
+        )
+        reading = cached.get(n, {})
+        text = " ".join(
+            [
+                unit["title"],
+                str(reading.get("summary", "")),
+                " ".join(str(c.get("claim", "")) for c in reading.get("claims", [])),
+            ]
+        ).lower()
+        overlap = sum(1 for w in words if w in text)
+        scored.append({"n": n, "unit": unit, "score": 3 * in_unit + overlap})
+    ranked = sorted(scored, key=lambda s: (-s["score"], s["n"]))
+
+    chosen: list[dict[str, Any]] = []
+    spent = 0
+    for item in ranked:
+        if len(chosen) >= limits.deep_read_max_units:
+            break
+        cost = estimate_tokens(marked_text(item["unit"]["blocks"]))
+        # The best unit is always read, however long; others must fit.
+        if chosen and spent + cost > limits.deep_read_max_tokens:
+            continue
+        chosen.append(item)
+        spent += cost
+    chosen.sort(key=lambda s: s["n"])
+    chosen_ns = {c["n"] for c in chosen}
+    skipped = [s for s in ranked if s["n"] not in chosen_ns][:5]
+    return chosen, skipped, len(units)
+
+
+def _deep_read_units(
+    project: Project,
+    store: Store,
+    source: Any,
+    target: str,
+    question: str,
+    chosen: list[dict[str, Any]],
+    skipped: list[dict[str, Any]],
+    total: int,
+    warnings: list[str],
+) -> ToolResult[DeepReadPayload]:
+    """Read each chosen unit in full, then combine the readings in code."""
+    cite_key = str(source["cite_key"] or target)
+    source_key = str(source["key"] or "")
+    title = str(source["title"] or cite_key)
+    passages: list[DeepReadPassage] = []
+    claims: list[DeepReadClaim] = []
+    summaries: list[str] = []
+    caveats: list[str] = []
+    further: list[str] = []
+    for item in chosen:
+        unit = item["unit"]
+        excerpt_block = render_xml_block(
+            "primary_source_excerpt",
+            marked_text(unit["blocks"]),
+            origin=Origin.PRIMARY_SOURCE_EXCERPT.value,
+            epistemic_status=EpistemicStatus.VERIFIED_QUOTE.value,
+            voice=VoiceOwner.SOURCE_AUTHOR.value,
+            source_key=source_key,
+            loc=unit["loc_label"],
+        )
+        user_msg = (
+            f"Target source: {title} (cite_key={cite_key}, source_key={source_key})\n"
+            f"Question: {question or 'Summarize the argument and key passages.'}\n"
+            f"Unit {item['n'] + 1} of {total}: {unit['title']} "
+            f"({unit['loc_label']})\n\n{excerpt_block}"
+        )
+        raw = chat_json(
+            project,
+            load_prompt("deep_read"),
+            user_msg,
+            DEEP_READ_SCHEMA,
+            think=True,
+            stage="reading",
+        )
+        got_passages, got_claims = _digest_reading(store, source, raw, warnings)
+        passages += got_passages
+        claims += got_claims
+        summary = str(raw.get("summary", "")).strip()
+        if summary:
+            summaries.append(
+                summary
+                if len(chosen) == 1
+                else f"{unit['title']} ({unit['loc_label']}): {summary}"
+            )
+        for text in _strings_of(raw, "caveats"):
+            if text not in caveats:
+                caveats.append(text)
+        for text in _strings_of(raw, "further_reading"):
+            if text not in further:
+                further.append(text)
+    claims.sort(key=lambda c: not c.location_ok)
+    read = "; ".join(f"{c['unit']['title']} ({c['unit']['loc_label']})" for c in chosen)
+    payload = DeepReadPayload(
+        target=target,
+        target_kind="library",
+        cite_key=cite_key,
+        source_key=source_key,
+        title=title,
+        read_depth=(
+            f"units {', '.join(str(c['n'] + 1) for c in chosen)} of {total}: {read}"
+        ),
+        summary="\n".join(summaries),
+        claims=claims,
+        passages=passages,
+        caveats=caveats,
+        further_reading=further,
+        table_of_contents=_toc(store, cite_key),
+        skipped_units=[
+            {
+                "unit_no": s["n"] + 1,
+                "title": s["unit"]["title"],
+                "loc": s["unit"]["loc_label"],
+            }
+            for s in skipped
+        ],
+        related_notes=[n.id for n in source_notes(project, cite_key)][:5],
+    )
+    return ToolResult(
+        provenance=_library_provenance(source_key),
+        data=payload,
+        warnings=warnings,
+    )
+
+
+def _library_provenance(source_key: str) -> Provenance:
+    # The summary and claims are the reading model's words, so the result as a
+    # whole is a pipeline summary, whatever its passages are.
+    return pipeline_summary_provenance(
+        stage="reading",
+        source_key=source_key,
+        warning=(
+            "Reading-model synthesis of the passages listed. Only passages with "
+            "verified=True are the source's own words; the summary and claims "
+            "are the model's reading."
+        ),
+    )
+
+
 def _deep_read_library(
     project: Project,
     store: Store,
@@ -212,9 +484,25 @@ def _deep_read_library(
     source_key = str(source["key"] or "")
     title = str(source["title"] or cite_key)
 
-    context_text, depth, toc, warnings = _gather_library_context(
+    warnings: list[str] = []
+    wanted = location_or_section.strip().lower()
+    if not wanted or wanted == "toc":
+        # A broad question: read the chapters the cached readings and a search
+        # point to, rather than two snippets.
+        picked = _select_units(project, store, source, (query or question).strip())
+        if picked is not None:
+            chosen, skipped, total = picked
+            return _deep_read_units(
+                project, store, source, target, question, chosen, skipped, total, []
+            )
+        warnings.append(
+            "No card yet; read only search hits. Run refresh_card for a fuller read."
+        )
+
+    context_text, depth, toc, gather_warnings = _gather_library_context(
         store, source, location_or_section, query, question
     )
+    warnings += gather_warnings
     if not context_text.strip():
         payload = DeepReadPayload(
             target=target,
@@ -262,53 +550,7 @@ def _deep_read_library(
         think=True,
         stage="reading",
     )
-
-    verified_passages: list[DeepReadPassage] = []
-    for item in raw.get("passages", []):
-        loc = str(item.get("location", "")).strip()
-        quote = str(item.get("quote", "")).strip()
-        rel = str(item.get("relevance", "")).strip()
-        if not quote:
-            if loc:
-                verified_passages.append(
-                    DeepReadPassage(
-                        location=loc,
-                        quote="",
-                        relevance=rel,
-                        verified=False,
-                        match_note="location_only",
-                    )
-                )
-            continue
-        vq = verify_quote(store, cite_key, quote, loc or None)
-        status = vq.get("status", "not_found")
-        if status in {"exact", "near", "elsewhere"}:
-            verified_passages.append(
-                DeepReadPassage(
-                    location=str(vq.get("location") or loc),
-                    quote=str(vq.get("actual_wording") or quote),
-                    relevance=rel,
-                    verified=True,
-                    match_note=status,
-                )
-            )
-        else:
-            warnings.append(
-                f"Dropped unverified quotation from deep_read output at {loc!r}."
-            )
-
-    claims = [
-        DeepReadClaim(
-            claim=str(c.get("claim", "")).strip(),
-            evidence=str(c.get("evidence", "")).strip(),
-            location=str(c.get("location", "")).strip(),
-            location_ok=_location_resolves(
-                store, source["id"], str(c.get("location", ""))
-            ),
-        )
-        for c in raw.get("claims", [])
-        if str(c.get("claim", "")).strip()
-    ]
+    verified_passages, claims = _digest_reading(store, source, raw, warnings)
     # Claims whose location checks out come first; none are dropped.
     claims.sort(key=lambda c: not c.location_ok)
     payload = DeepReadPayload(
@@ -321,25 +563,14 @@ def _deep_read_library(
         summary=str(raw.get("summary", "")).strip(),
         claims=claims,
         passages=verified_passages,
-        caveats=[str(x).strip() for x in raw.get("caveats", []) if str(x).strip()],
-        further_reading=[
-            str(x).strip() for x in raw.get("further_reading", []) if str(x).strip()
-        ],
+        caveats=_strings_of(raw, "caveats"),
+        further_reading=_strings_of(raw, "further_reading"),
         table_of_contents=toc,
         related_notes=[n.id for n in source_notes(project, cite_key)][:5],
     )
-    # The summary and claims are the reading model's words, so the result as a
-    # whole is a pipeline summary, whatever its passages are.
-    prov = pipeline_summary_provenance(
-        stage="reading",
-        source_key=source_key,
-        warning=(
-            "Reading-model synthesis of the passages listed. Only passages with "
-            "verified=True are the source's own words; the summary and claims "
-            "are the model's reading."
-        ),
+    return ToolResult(
+        provenance=_library_provenance(source_key), data=payload, warnings=warnings
     )
-    return ToolResult(provenance=prov, data=payload, warnings=warnings)
 
 
 def _pick_candidate_sections(

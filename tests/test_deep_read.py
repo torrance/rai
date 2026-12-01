@@ -7,10 +7,12 @@ import json
 import anyio
 
 import rai.deep_read as dr
+from rai.chunk import make_units
 from rai.ingest import ingest_local
 from rai.memory import CommitmentsStore
 from rai.provenance import EpistemicStatus, Origin, VoiceOwner
 from rai.server import make_server
+from rai.store import Store
 
 from .conftest import SAMPLE
 
@@ -296,3 +298,200 @@ def test_deep_read_with_nothing_to_read_does_not_claim_source_voice(
     assert res.data.error
     assert res.provenance.origin == Origin.PIPELINE_SUMMARY
     assert res.provenance.voice != VoiceOwner.SOURCE_AUTHOR
+
+
+# Broad questions read the right chapters ---------------------------------------
+CHAPTERS = {
+    1: ("Chapter One", "Platforms recruit riders with promises of flexible hours."),
+    2: (
+        "Chapter Two",
+        "Customer ratings determine which riders receive the best shifts.",
+    ),
+    3: (
+        "Chapter Three",
+        "Deactivation without appeal is the central disciplinary tool.",
+    ),
+    4: ("Chapter Four", "Collective organising remains rare among delivery riders."),
+    5: ("Chapter Five", "Regulators have begun to classify riders as employees."),
+}
+SUMMARIES = {
+    1: "Recruitment and the language of flexibility.",
+    2: "How customer ratings gate access to shifts.",
+    3: "Deactivation as the main disciplinary mechanism.",
+    4: "Why collective organising is hard.",
+    5: "Regulatory change and employee status.",
+}
+
+
+TITLE_TO_NUMBER = {title: k for k, (title, _) in CHAPTERS.items()}
+# The book's own title is a tiny section that merges into the first chapter.
+TITLE_TO_NUMBER["A book on riders"] = 1
+
+
+def _book(project, *, cache=True, **limits):
+    project.limits.chunk_min_tokens = 5
+    project.limits.chunk_max_tokens = 30  # small passages, so hits fall in one chapter
+    text = "# A book on riders\n\n" + "\n\n".join(
+        f"# {title}\n\n{sentence}\n\nSome further discussion follows here to give the "
+        "chapter a little body for the reader."
+        for title, sentence in CHAPTERS.values()
+    )
+    (project.sources_local_dir / "book.md").write_text(text)
+    (project.sources_local_dir / "book.md.yaml").write_text(
+        "title: Riders\nauthors: [A. Writer]\nyear: 2024\ncite_key: book2024\n"
+    )
+    ingest_local(project, say=lambda _: None)
+    project.limits.single_unit_tokens = 20
+    project.limits.unit_min_tokens = 5
+    for key, value in limits.items():
+        setattr(project.limits, key, value)
+    store = Store(project)
+    source = store.source("book2024")
+    units = make_units(
+        store.blocks(source["id"]),
+        project.limits.unit_min_tokens,
+        project.limits.unit_max_tokens,
+        project.limits.single_unit_tokens,
+    )
+    assert len(units) >= 5, [u["title"] for u in units]
+    if cache:
+        for n, unit in enumerate(units):
+            number = TITLE_TO_NUMBER.get(unit["title"], 0)
+            output = {
+                "summary": SUMMARIES.get(number, "Front matter."),
+                "claims": [{"claim": SUMMARIES.get(number, ""), "location": ""}],
+            }
+            store.conn.execute(
+                "INSERT INTO units(source_id, unit_no, first_block, last_block, title, "
+                "output_json, prompt_version, model) VALUES(?,?,?,?,?,?,?,?)",
+                (
+                    source["id"],
+                    n,
+                    unit["first_block"],
+                    unit["last_block"],
+                    unit["title"],
+                    json.dumps(output),
+                    "x",
+                    "m",
+                ),
+            )
+        store.conn.commit()
+    store.close()
+    return units
+
+
+class Reader:
+    """A stand-in reading model that answers for whichever unit it is shown."""
+
+    def __init__(self):
+        self.users: list[str] = []
+
+    def __call__(self, proj, system, user, schema, *, think=True, stage="reading"):
+        self.users.append(user)
+        number = next(
+            (k for k, (title, _) in CHAPTERS.items() if title in user), 0
+        )
+        quote = CHAPTERS.get(number, ("", ""))[1]
+        return {
+            "summary": f"Reading of chapter {number}.",
+            "claims": [
+                {"claim": f"Claim {number} (invented place)", "evidence": "e",
+                 "location": "p. 999"},
+                {"claim": f"Claim {number}", "evidence": "e", "location": "seq:1"},
+            ],
+            "passages": [
+                {"location": "", "quote": quote, "relevance": f"Chapter {number}."},
+                {"location": "", "quote": "an invented quotation", "relevance": "x"},
+            ],
+            "caveats": ["Single case study."],
+            "further_reading": [f"Read on from chapter {number}."],
+        }
+
+
+def test_a_broad_question_reads_the_chapters_it_points_to(
+    project, fake_ollama, monkeypatch
+):
+    _book(project, deep_read_max_units=2)
+    reader = Reader()
+    monkeypatch.setattr(dr, "chat_json", reader)
+    res = dr.deep_read(
+        project,
+        target="book2024",
+        question="How does deactivation and customer ratings work?",
+    )
+    data = res.data
+    assert len(reader.users) == 2
+    assert "Chapter Three" in reader.users[1] or "Chapter Three" in reader.users[0]
+    assert all("Chapter One" not in u and "Chapter Four" not in u for u in reader.users)
+    assert data.read_depth.startswith("units ") and "Chapter Two" in data.read_depth
+    assert "Chapter Three" in data.read_depth and " of " in data.read_depth
+    assert 1 <= len(data.skipped_units) <= 5
+    assert {s["title"] for s in data.skipped_units}.isdisjoint(
+        {"Chapter Two", "Chapter Three"}
+    )
+    assert all({"unit_no", "title", "loc"} <= set(s) for s in data.skipped_units)
+    # Combined in unit order, with the checked passages of each chapter.
+    assert [p.quote for p in data.passages if p.verified] == [
+        CHAPTERS[2][1],
+        CHAPTERS[3][1],
+    ]
+    assert data.caveats == ["Single case study."]  # de-duplicated across units
+    assert "Chapter Two" in data.summary and "Chapter Three" in data.summary
+    assert "Reading of chapter 2." in data.summary
+    # Claims whose location resolves come first.
+    assert data.claims[0].location_ok and not data.claims[-1].location_ok
+    assert res.provenance.origin == "pipeline_summary"
+    assert any("Dropped unverified quotation" in w for w in res.warnings)
+
+
+def test_the_token_budget_limits_how_much_is_read(project, fake_ollama, monkeypatch):
+    _book(project, deep_read_max_units=5, deep_read_max_tokens=1)
+    reader = Reader()
+    monkeypatch.setattr(dr, "chat_json", reader)
+    res = dr.deep_read(project, target="book2024", question="deactivation")
+    # The best unit is always read; nothing else fits the budget.
+    assert len(reader.users) == 1 and "Chapter Three" in reader.users[0]
+    assert res.data.read_depth.startswith("units 3 of")
+    assert len(res.data.skipped_units) == 4  # five units, one read
+
+
+def test_a_book_without_cached_readings_falls_back_with_a_warning(
+    project, fake_ollama, monkeypatch
+):
+    _book(project, cache=False)
+    reader = Reader()
+    monkeypatch.setattr(dr, "chat_json", reader)
+    res = dr.deep_read(project, target="book2024", question="deactivation")
+    assert any("No card yet" in w for w in res.warnings)
+    assert len(reader.users) == 1
+    assert not res.data.skipped_units
+    assert "units" not in res.data.read_depth.split(":")[0]
+
+
+def test_readings_cached_for_different_blocks_are_not_trusted(
+    project, fake_ollama, monkeypatch
+):
+    _book(project)
+    store = Store(project)
+    store.conn.execute("UPDATE units SET last_block = last_block + 1000")
+    store.conn.commit()
+    store.close()
+    monkeypatch.setattr(dr, "chat_json", Reader())
+    res = dr.deep_read(project, target="book2024", question="deactivation")
+    assert any("No card yet" in w for w in res.warnings)
+
+
+def test_an_explicit_location_keeps_the_single_read(project, fake_ollama, monkeypatch):
+    _book(project)
+    reader = Reader()
+    monkeypatch.setattr(dr, "chat_json", reader)
+    res = dr.deep_read(
+        project,
+        target="book2024",
+        location_or_section="Chapter Two",
+        question="ratings",
+    )
+    assert len(reader.users) == 1 and "Chapter Two" in reader.users[0]
+    assert res.data.read_depth.startswith("location:")
+    assert not res.data.skipped_units
+    assert not any("No card yet" in w for w in res.warnings)
