@@ -1590,6 +1590,16 @@ class KnowledgeStore:
                         node.provenance = provenance_for(
                             auth["author"], confirmed_by_writer=True
                         )
+                    elif auth["confirmed_by_writer"]:
+                        # The writer reviewed an agent's revision and agreed with
+                        # it. That endorses the note; it does not make the writer
+                        # its author.
+                        node.confirmed_by_writer = True
+                        node.writer_utterance = auth["writer_utterance"]
+                        node.recorded_by = auth["recorded_by"] or node.recorded_by
+                        node.provenance = provenance_for(
+                            node.author, confirmed_by_writer=True
+                        )
                     elif node.author == Author.WRITER and node.confirmed_by_writer:
                         # An agent tidying the writer's note: it stays theirs,
                         # and we record who touched it.

@@ -275,6 +275,14 @@ def _node_author_line(node: KnowledgeNode) -> str:
         if node.contributors:
             line += f"; added to by {', '.join(node.contributors)}"
         return line
+    if node.confirmed_by_writer:
+        said = ""
+        if node.writer_utterance:
+            said = f'; they said: "{node.writer_utterance}"'
+        return (
+            f"Author: {node.author} (agent synthesis, reviewed by the writer, "
+            f"not their words{said})"
+        )
     return f"Author: {node.author} (agent synthesis, not the writer's words)"
 
 

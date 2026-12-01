@@ -991,6 +991,12 @@ def note_edit(note_id: str) -> None:
         say("No changes.")
         return
     meta, body = _parse_note(after)
+    # Editing a note is not claiming it. Only say it is yours if it is.
+    mine = node.author == "writer" and node.confirmed_by_writer
+    if not mine:
+        mine = typer.confirm(
+            "Make this note yours (your idea, not the agent's)?", default=False
+        )
     result = ks.revise_node(
         node.id,
         kind=str(meta.get("kind") or node.kind.value),
@@ -999,7 +1005,8 @@ def note_edit(note_id: str) -> None:
         body=body,
         sources=list(meta.get("sources") or []),
         links=meta.get("links") or None,
-        author="writer",
+        # If it stays an agent's note, the edit is the writer's endorsement.
+        author="writer" if mine else node.author,
         recorded_by="cli",
         writer_utterance=body if body != node.body else "",
         confirmed_by_writer=True,

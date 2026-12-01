@@ -651,17 +651,53 @@ def make_server(project: Project) -> FastMCP:
         kind: str | None = None,
         agent: str = "",
         writer_utterance: str = "",
+        make_writer_note: bool = False,
     ) -> dict[str, Any]:
         """Append a revised version of an active knowledge node, keeping history.
 
-        A note the writer authored keeps the writer as its author when you
-        revise it, and its abstract changes only when the writer says so: pass
-        their words as writer_utterance.
+        A note the writer authored stays theirs: you may add to its body (send
+        the existing body followed by your addition) but not retitle it or change
+        its abstract unless they tell you to (writer_utterance, their words).
+        For a note you wrote, writer_utterance records that the writer reviewed
+        and agreed with your change; the note stays yours. Only
+        make_writer_note=True, which needs their words in writer_utterance and is
+        for when the writer says the idea is theirs, makes it the writer's.
 
         Supply only the fields that change; the rest are kept. Archived or
         superseded nodes cannot be revised: create a new node and link the old
         one. agent: your own name, "peer" or "critic". Returns a ToolResult.
         """
+        said = writer_utterance.strip()
+        if make_writer_note and not said:
+            err = "make_writer_note needs the writer's exact words in writer_utterance."
+            return _wrap_result(
+                agent_memory_provenance(),
+                {"ok": False, "error": err},
+                warnings=[err],
+            )
+        current = knowledge().node(note_id)
+        theirs = (
+            current is not None
+            and current.author == "writer"
+            and current.confirmed_by_writer
+        )
+        if said and (make_writer_note or theirs):
+            stamp: dict[str, Any] = {
+                "author": "writer",
+                "recorded_by": agent,
+                "writer_utterance": writer_utterance,
+                "confirmed_by_writer": True,
+            }
+        elif said and current is not None:
+            # They agreed with the agent's note or change: endorsed, not authored.
+            stamp = {
+                "author": current.author,
+                "recorded_by": agent,
+                "writer_utterance": writer_utterance,
+                "confirmed_by_writer": True,
+            }
+        else:
+            stamp = {"author": agent_author(agent), "recorded_by": agent}
         result = knowledge().revise_node(
             note_id,
             kind=kind,
@@ -671,16 +707,7 @@ def make_server(project: Project) -> FastMCP:
             sources=sources,
             citations=evidence,
             links=links,
-            **(
-                {
-                    "author": "writer",
-                    "recorded_by": agent,
-                    "writer_utterance": writer_utterance,
-                    "confirmed_by_writer": True,
-                }
-                if writer_utterance.strip()
-                else {"author": agent_author(agent), "recorded_by": agent}
-            ),
+            **stamp,
         )
         if result.get("ok"):
             warning = reindex_notes()

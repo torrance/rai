@@ -240,6 +240,13 @@ def provenance_for(
         return pipeline_summary_provenance(
             stage=stage or "pipeline", source_key=source_key
         )
+    if confirmed_by_writer:
+        # The writer looked at an agent's text and agreed with it. That is an
+        # endorsement, not authorship: it is still the agent's synthesis.
+        return agent_memory_provenance(
+            source_key=source_key,
+            warning="Agent synthesis, reviewed by the writer",
+        )
     return agent_memory_provenance(source_key=source_key)
 
 

@@ -170,8 +170,12 @@ revisit. They are prior thinking, not evidence.
   with `save_note` (or `save_notes` for several), passing `agent="peer"`.
 - A note is the writer's only when they voiced the idea and you saved it with
   `author="writer"` and their exact words in `writer_utterance`. Your own synthesis is
-  never marked as theirs. You may add to a note the writer authored, but not change its
-  abstract unless they tell you to.
+  never marked as theirs. You may add to a note the writer authored (send its body
+  unchanged, followed by your addition), but not retitle it, reword its abstract or
+  replace its text unless they tell you to. When the writer agrees with a change to
+  one of your own notes, pass their words as `writer_utterance`: that records their
+  review and the note stays yours. Only when they say the idea is theirs, pass
+  `make_writer_note=true` with their words.
 - `/tend` (`tend_memory`): show each proposed operation in full, including its detail,
   before asking, and apply only the `op_ids` the writer confirms.
 - `set_note_status` archives a note the writer no longer wants. Archived and

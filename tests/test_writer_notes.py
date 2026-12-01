@@ -251,7 +251,15 @@ def test_rai_note_add_edit_and_archive(project, fake_ollama, tmp_path, monkeypat
     monkeypatch.setenv(
         "EDITOR", _editor(tmp_path, "text = text.replace('Old gist.', 'My gist.')")
     )
-    assert runner.invoke(app, [*args, "edit", agent_note]).exit_code == 0
+    declined = runner.invoke(app, [*args, "edit", agent_note], input="n\n")
+    assert declined.exit_code == 0 and "Make this note yours" in declined.output
+    kept = KnowledgeStore(project).node(agent_note)
+    assert kept.author == "peer" and kept.provenance.voice == "research_agent"
+    assert kept.confirmed_by_writer  # their edit endorses it; it is not theirs
+    monkeypatch.setenv(
+        "EDITOR", _editor(tmp_path, "text = text.replace('My gist.', 'My gist!')")
+    )
+    assert runner.invoke(app, [*args, "edit", agent_note], input="y\n").exit_code == 0
     edited = KnowledgeStore(project).node(agent_note)
     assert edited.author == "writer" and edited.provenance.voice == "writer"
 
@@ -337,3 +345,47 @@ def test_the_writer_can_still_rewrite_their_own_note(project, fake_ollama):
     assert done["ok"]
     node = KnowledgeStore(project).node(made)
     assert node.title == "Retitled" and node.body == "Rewritten by me."
+
+
+def _agents_note(server):
+    return call(server, "save_note", title="Agentic", abstract="Old gist.",
+                body="Agent text.", agent="peer")["data"]["id"]
+
+
+def test_a_thin_yes_endorses_an_agents_note_without_making_it_theirs(
+    project, fake_ollama
+):
+    server = make_server(project)
+    made = _agents_note(server)
+    done = call(server, "revise_note", note_id=made, abstract="Tighter gist.",
+                writer_utterance="yes, update it", agent="peer")["data"]
+    assert done["ok"]
+    node = KnowledgeStore(project).node(made)
+    assert node.author == "peer" and node.confirmed_by_writer
+    assert node.writer_utterance == "yes, update it"
+    assert node.provenance.origin == "agent_memory"
+    assert node.provenance.voice == "research_agent"
+    assert node.provenance.warning == "Agent synthesis, reviewed by the writer"
+    text = read_note(project, made)
+    assert "agent synthesis, reviewed by the writer, not their words" in text
+    assert 'they said: "yes, update it"' in text
+    # A later agent change is not covered by that endorsement.
+    call(server, "revise_note", note_id=made, body="Agent text, changed.", agent="peer")
+    assert not KnowledgeStore(project).node(made).confirmed_by_writer
+
+
+def test_ownership_moves_only_on_an_explicit_request_with_their_words(
+    project, fake_ollama
+):
+    server = make_server(project)
+    made = _agents_note(server)
+    refused = call(server, "revise_note", note_id=made, make_writer_note=True,
+                   agent="peer")["data"]
+    assert refused["ok"] is False and "writer_utterance" in refused["error"]
+    assert KnowledgeStore(project).node(made).author == "peer"
+    done = call(server, "revise_note", note_id=made, make_writer_note=True,
+                writer_utterance="that's my idea, keep it as mine", agent="peer")
+    assert done["data"]["ok"]
+    node = KnowledgeStore(project).node(made)
+    assert (node.author, node.provenance.voice) == ("writer", "writer")
+    assert node.writer_utterance == "that's my idea, keep it as mine"
