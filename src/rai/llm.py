@@ -106,17 +106,26 @@ def artefact_prompt_version(kind: str) -> str:
 
 
 def prompt_current(stored: str | None, kind: str) -> bool:
-    """Whether an artefact stored with version ``stored`` is up to date."""
+    """Whether an artefact stored with version ``stored`` is up to date.
+
+    Bumping the global PROMPT_VERSION is the lever that forces everything to be
+    rebuilt, so compatible and legacy versions count only while they belong to the
+    current global version: a compatible version is "<global>:<hash>", and the
+    legacy bare stamps ("5") are honoured only while PROMPT_VERSION is that value.
+    """
     if stored is None:
         return False
-    acceptable = {
-        artefact_prompt_version(kind),
-        *COMPATIBLE_PROMPT_VERSIONS.get(kind, ()),
+    prefix = f"{PROMPT_VERSION}:"
+    compatible = {
+        v for v in COMPATIBLE_PROMPT_VERSIONS.get(kind, ()) if v.startswith(prefix)
     }
+    acceptable = {artefact_prompt_version(kind), *compatible}
     if stored in acceptable:
         return True
-    legacy = LEGACY_PROMPT_VERSIONS.get(stored)
-    return legacy is not None and legacy.get(kind) in acceptable
+    if stored == PROMPT_VERSION:
+        legacy = LEGACY_PROMPT_VERSIONS.get(stored)
+        return legacy is not None and legacy.get(kind) in acceptable
+    return False
 
 
 def stage_ref(project: Project, stage: str) -> ModelRef:

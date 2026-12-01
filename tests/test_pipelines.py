@@ -1316,3 +1316,21 @@ def test_a_tag_that_looks_like_a_position_is_not_a_tag(project):
     assert cards.open_questions(project) == [("q-one", "Fine?")]
     after = compute(project).question_warnings
     assert not any("looks like a position" in w for w in after)
+
+
+def test_bumping_the_global_prompt_version_forces_a_rebuild_of_everything(
+    built, monkeypatch
+):
+    from rai import llm
+
+    built.store.conn.execute("UPDATE notes SET prompt_version='5'")
+    built.store.conn.execute("UPDATE units SET prompt_version='5'")
+    built.store.conn.commit()
+    assert _stale_everything(built)["cards"] == []  # the upgrade keeps the readings
+    monkeypatch.setattr(llm, "PROMPT_VERSION", "6")
+    stale = _stale_everything(built)
+    assert stale["cards"] == ["writer2024"]  # the lever works again
+    STAGES.clear()
+    cards.build_card(built.project, built.store, built.source, say=lambda _: None)
+    assert "reading" in STAGES  # the unit readings were redone, not reused
+    assert _stale_everything(built)["cards"] == []

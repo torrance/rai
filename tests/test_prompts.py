@@ -176,3 +176,28 @@ def test_the_tending_prompt_gives_one_rule_about_citations():
     # One rule, not two that overlap: the planner writes no citations at all.
     assert "Do not write citations or quotations at all" in text
     assert "Cite only" not in text
+
+
+def test_bumping_the_global_version_rebuilds_even_what_is_compatible(monkeypatch):
+    # Today: a library read at 4e95988 is accepted.
+    assert llm.prompt_current("5:49afbdd85a", "unit")
+    assert llm.prompt_current("5", "card")
+    assert llm.prompt_current("5:79d6fb2019", "card")
+
+    # Bump the lever: nothing built under version 5 is current any more, however
+    # compatible its prompts were, and nothing is accepted through the legacy table.
+    monkeypatch.setattr(llm, "PROMPT_VERSION", "6")
+    assert not llm.prompt_current("5:49afbdd85a", "unit")
+    assert not llm.prompt_current("5:79d6fb2019", "card")
+    assert not llm.prompt_current("5", "card")
+    assert not llm.prompt_current("5", "unit")
+    assert not llm.prompt_current("5", "project_note")
+    # What is built after the bump is current, and compatible versions of the new
+    # global version would be honoured.
+    assert llm.prompt_current(llm.artefact_prompt_version("unit"), "unit")
+    assert llm.artefact_prompt_version("unit").startswith("6:")
+    monkeypatch.setitem(
+        llm.COMPATIBLE_PROMPT_VERSIONS, "unit", {"6:abc", "5:49afbdd85a"}
+    )
+    assert llm.prompt_current("6:abc", "unit")
+    assert not llm.prompt_current("5:49afbdd85a", "unit")
