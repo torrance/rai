@@ -347,3 +347,256 @@ def test_legacy_propose_decision_plan_loads_as_a_question(project):
         "Should I record: Centre chapter 2 on deactivation?"
     )
     assert CommitmentsStore(project).list_decisions() == []
+
+
+# Cumulative plans ----------------------------------------------------------
+def _planner(monkeypatch, *replies):
+    """Fake the planner model: each call returns the next reply."""
+    queue = list(replies)
+
+    def chat(*args, **kwargs):
+        assert queue, "planner called more often than scripted"
+        return {"operations": queue.pop(0)}
+
+    monkeypatch.setattr("rai.tending.chat_json", chat)
+
+
+def _create(title, **extra):
+    return {
+        "action": "create_node",
+        "rationale": "r",
+        "title": title,
+        "abstract": f"About {title}.",
+        **extra,
+    }
+
+
+def _wrap(project, tag="x"):
+    return TendEngine(project).wrap_session(
+        discussed=f"Session {tag}.", understandings=[f"Insight {tag}."], left_off="l"
+    )
+
+
+def test_second_wrap_adds_to_the_plan_instead_of_replacing_it(
+    project, fake_ollama, monkeypatch
+):
+    KnowledgeStore(project).create_node(title="Seed", abstract="Existing.")
+    _planner(monkeypatch, [_create("Alpha")], [_create("Beta")])
+    first = _wrap(project, "1")
+    second = _wrap(project, "2")
+    assert first["pending_tend"] == 1 and second["pending_tend"] == 2
+
+    plan = pending_tend_plan(project)
+    assert [(op.op_id, op.title) for op in plan.operations] == [
+        ("T1", "Alpha"),
+        ("T2", "Beta"),
+    ]
+    assert {op.trigger for op in plan.operations} == {"wrap"}
+    assert all(op.created for op in plan.operations)
+    assert not project.pending_tend_path.with_name("pending_tend.json.tmp").exists()
+
+
+def test_op_ids_are_never_reused_after_ops_are_resolved(
+    project, fake_ollama, monkeypatch
+):
+    KnowledgeStore(project).create_node(title="Seed", abstract="Existing.")
+    _planner(monkeypatch, [_create("Alpha")], [_create("Beta")])
+    _wrap(project, "1")
+    assert apply_tend_plan(project, decisions={"T1": {"action": "approve"}})["ok"]
+    assert pending_tend_plan(project) is None
+
+    _wrap(project, "2")
+    assert [op.op_id for op in pending_tend_plan(project).operations] == ["T2"]
+
+    dismiss_tend_plan(project)
+    _planner(monkeypatch, [_create("Gamma")])
+    _wrap(project, "3")
+    assert [op.op_id for op in pending_tend_plan(project).operations] == ["T3"]
+
+
+def test_a_newer_proposal_about_the_same_notes_replaces_the_older(
+    project, fake_ollama, monkeypatch
+):
+    ks = KnowledgeStore(project)
+    ks.create_node(title="One", abstract="First.")
+    ks.create_node(title="Two", abstract="Second.")
+
+    def merge(title):
+        return {
+            "action": "consolidate_nodes",
+            "rationale": "r",
+            "source_node_ids": ["K1", "K2"],
+            "title": title,
+            "abstract": "Merged.",
+        }
+
+    _planner(monkeypatch, [merge("Older"), _create("Unrelated")], [merge("Newer")])
+    _wrap(project, "1")
+    _wrap(project, "2")
+    plan = pending_tend_plan(project)
+    assert [(op.op_id, op.title) for op in plan.operations] == [
+        ("T2", "Unrelated"),
+        ("T3", "Newer"),
+    ]
+    assert plan.next_op == 4
+
+
+def test_unreviewed_wrap_proposals_survive_a_refresh(
+    project, fake_ollama, monkeypatch
+):
+    from rai import cards
+
+    (project.sources_local_dir / "riders.md").write_text(SAMPLE)
+    (project.sources_local_dir / "riders.md.yaml").write_text(
+        "title: Riders\nauthors: [A. Writer]\nyear: 2024\ncite_key: writer2024\n"
+    )
+    ingest_local(project, say=lambda _: None)
+    cards.write_json(
+        cards.card_json_path(project, "writer2024"),
+        {"cite_key": "writer2024", "card": {"thesis": "New thesis."}},
+    )
+    KnowledgeStore(project).create_node(
+        title="Riders note", abstract="Old.", sources=["writer2024"]
+    )
+    _planner(
+        monkeypatch,
+        [_create("From the wrap")],
+        [
+            {
+                "action": "revise_node",
+                "rationale": "r",
+                "target_id": "K1",
+                "abstract": "Newer.",
+            }
+        ],
+    )
+    _wrap(project)
+    TendEngine(project).tend_after_refresh(
+        updated_keys=["writer2024"], say=lambda _: None
+    )
+    plan = pending_tend_plan(project)
+    assert [(op.op_id, op.trigger) for op in plan.operations] == [
+        ("T1", "wrap"),
+        ("T2", "refresh"),
+    ]
+    text = format_tend_plan(plan)
+    assert "T1 [create_node] (wrap," in text and "T2 [revise_node]" in text
+
+
+def test_a_proposal_is_not_applied_after_its_note_changed(
+    project, fake_ollama, monkeypatch
+):
+    ks = KnowledgeStore(project)
+    ks.create_node(title="One", abstract="First.", body="Original body.")
+    _planner(
+        monkeypatch,
+        [
+            {
+                "action": "revise_node",
+                "rationale": "r",
+                "target_id": "K1",
+                "abstract": "Planner's rewrite.",
+            },
+            _create("Independent"),
+        ],
+    )
+    _wrap(project)
+    plan = pending_tend_plan(project)
+    assert plan.operations[0].basis.keys() == {"K1"}
+
+    # The writer revises K1 before reviewing the proposal.
+    ks.revise_node("K1", body="Rewritten by the writer after the plan was staged.")
+
+    res = apply_tend_plan(project, approve_all=True)
+    assert not res["ok"]
+    assert any("T1: K1 changed since this was proposed" in e for e in res["errors"])
+    assert "run /tend analyze again" in res["errors"][0]
+    assert res["applied"] == 1  # the independent create_node still goes through
+    node = KnowledgeStore(project).node("K1")
+    assert node.abstract == "First." and "Rewritten by the writer" in node.body
+
+    left = pending_tend_plan(project)
+    assert [(op.op_id, op.status) for op in left.operations] == [("T1", "stale")]
+    assert "Stale proposals (1)" in format_tend_plan(left)
+    # A stale proposal can still be cleared.
+    cleared = apply_tend_plan(project, decisions={"T1": {"action": "skip"}})
+    assert cleared["skipped"] == 1 and pending_tend_plan(project) is None
+
+
+def test_a_consolidation_goes_stale_when_a_source_note_was_superseded(
+    project, fake_ollama, monkeypatch
+):
+    ks = KnowledgeStore(project)
+    ks.create_node(title="One", abstract="First.")
+    ks.create_node(title="Two", abstract="Second.")
+    _planner(
+        monkeypatch,
+        [
+            {
+                "action": "consolidate_nodes",
+                "rationale": "r",
+                "source_node_ids": ["K1", "K2"],
+                "title": "Merged",
+                "abstract": "Both.",
+            },
+            {
+                "action": "revise_node",
+                "rationale": "r",
+                "target_id": "K1",
+                "abstract": "Tweaked.",
+            },
+        ],
+    )
+    _wrap(project)
+    res = apply_tend_plan(project, approve_all=True)
+    # T1 supersedes K1, so the later revision of K1 is no longer safe.
+    assert res["applied"] == 1
+    assert any("T2: K1 is no longer active" in e for e in res["errors"])
+    assert KnowledgeStore(project).node("K1").abstract == "First."
+
+
+def test_plan_files_without_next_op_get_one_past_the_highest_id(project):
+    project.pending_tend_path.parent.mkdir(parents=True, exist_ok=True)
+    project.pending_tend_path.write_text(
+        json.dumps(
+            {
+                "plan_id": "TP-old",
+                "trigger": "wrap",
+                "operations": [
+                    {"op_id": "T1", "action": "ask_writer", "rationale": "r",
+                     "question": "q1?"},
+                    {"op_id": "T4", "action": "ask_writer", "rationale": "r",
+                     "question": "q2?"},
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert pending_tend_plan(project).next_op == 5
+
+
+def test_refresh_tending_needs_a_changed_card_that_a_note_cites(
+    project, fake_ollama, monkeypatch
+):
+    ks = KnowledgeStore(project)
+    ks.create_node(title="One", abstract="First.", sources=["other2020"])
+    ks.create_node(title="Two", abstract="Second.")
+
+    def must_not_be_called(*args, **kwargs):
+        raise AssertionError("no model call expected")
+
+    monkeypatch.setattr("rai.tending.chat_json", must_not_be_called)
+    engine = TendEngine(project)
+    assert engine.tend_after_refresh(updated_keys=None, say=lambda _: None) is None
+    assert engine.tend_after_refresh(updated_keys=[], say=lambda _: None) is None
+    # Nothing cards-wise exists to fall back on, however many cards are on disk.
+    from rai import cards
+
+    cards.write_json(
+        cards.card_json_path(project, "aaa2000"), {"cite_key": "aaa2000", "card": {}}
+    )
+    assert engine.tend_after_refresh(updated_keys=None, say=lambda _: None) is None
+    # A refreshed source that no note cites has nothing to update either.
+    assert (
+        engine.tend_after_refresh(updated_keys=["aaa2000"], say=lambda _: None) is None
+    )

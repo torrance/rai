@@ -3,7 +3,12 @@ import json
 import anyio
 
 from rai.server import make_server
-from rai.tending import TendOperation, TendPlan, save_pending_tend_plan
+from rai.tending import (
+    TendOperation,
+    TendPlan,
+    pending_tend_plan,
+    save_pending_tend_plan,
+)
 
 
 def test_server_exposes_the_tools(project):
@@ -346,7 +351,10 @@ def test_tend_memory_tool_inspects_approves_and_dismisses(project, fake_ollama):
 
     dismissed = payload(call(server, "tend_memory", action="dismiss"))
     assert dismissed["data"]["dismissed"] == 1
-    assert not project.pending_tend_path.exists()
+    assert pending_tend_plan(project) is None
+    # The file stays so that op ids are never reused.
+    kept = json.loads(project.pending_tend_path.read_text(encoding="utf-8"))
+    assert kept["operations"] == [] and kept["next_op"] == 3
 
 
 def test_tend_memory_approve_requires_explicit_op_ids(project):

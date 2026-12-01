@@ -9,10 +9,12 @@ them only after explicit writer approval (``approve`` / ``skip`` / ``edit``).
 from __future__ import annotations
 
 import json
+import os
+import re
 from collections.abc import Callable
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .cards import read_card_data, read_project_note_data
 from .config import ConfigError, Project
@@ -22,6 +24,7 @@ from .memory import (
     KnowledgeStore,
     NodeKind,
     NodeLifecycle,
+    node_content_hash,
     search_knowledge,
     sync_knowledge_index,
     verify_citations_against_library,
@@ -99,18 +102,48 @@ class TendOperation(BaseModel):
     citations: list[dict[str, Any]] = Field(default_factory=list)
     links: dict[str, list[str]] = Field(default_factory=dict)
     question: str = ""
-    status: Literal["pending", "approved", "skipped"] = "pending"
+    status: Literal["pending", "approved", "skipped", "stale"] = "pending"
+    # When and why the op was proposed, and the content hash of every node it
+    # reads or changes at that moment, so an approval can tell that a note was
+    # revised or superseded in the meantime.
+    created: str = ""
+    trigger: str = ""
+    basis: dict[str, str] = Field(default_factory=dict)
+
+
+# Statuses an op can still be acted on (approved/skipped ops are finished).
+OPEN_STATUSES = ("pending", "stale")
+
+
+def _op_number(op_id: str) -> int:
+    match = re.fullmatch(r"T(\d+)", op_id.strip().upper())
+    return int(match.group(1)) if match else 0
 
 
 class TendPlan(BaseModel):
+    """The staged proposals. One plan accumulates across runs.
+
+    Op ids come from ``next_op`` and are never reused, so an id the writer has
+    seen always refers to the same proposal.
+    """
+
     model_config = ConfigDict(extra="forbid")
 
     plan_id: str
     trigger: Literal["wrap", "refresh", "manual"]
     created: str = Field(default_factory=utc_now)
     episode_id: str | None = None
+    next_op: int = 1
     operations: list[TendOperation] = Field(default_factory=list)
     provenance: Provenance = Field(default_factory=agent_memory_provenance)
+
+    @model_validator(mode="after")
+    def _next_op_follows_existing_ops(self) -> TendPlan:
+        # A plan file from before ids were allocated here has no next_op.
+        highest = max((_op_number(op.op_id) for op in self.operations), default=0)
+        if self.next_op <= highest:
+            self.next_op = highest + 1
+        return self
 
 
 def _migrate_legacy_plan(raw: Any) -> Any:
@@ -142,7 +175,8 @@ def _migrate_legacy_plan(raw: Any) -> Any:
     return {**raw, "operations": ops}
 
 
-def pending_tend_plan(project: Project) -> TendPlan | None:
+def load_tend_plan(project: Project) -> TendPlan | None:
+    """The plan file as stored, which may hold no open operations."""
     path = project.pending_tend_path
     if not path.exists():
         return None
@@ -153,27 +187,73 @@ def pending_tend_plan(project: Project) -> TendPlan | None:
         return None
 
 
+def pending_tend_plan(project: Project) -> TendPlan | None:
+    """The plan if anything in it still needs the writer's attention."""
+    plan = load_tend_plan(project)
+    if plan is None or not any(op.status in OPEN_STATUSES for op in plan.operations):
+        return None
+    return plan
+
+
 def save_pending_tend_plan(project: Project, plan: TendPlan | None) -> None:
+    """Write the plan atomically, keeping only operations still open.
+
+    The file is kept even when nothing is open, so that ``next_op`` survives and
+    op ids are never reused.
+    """
     path = project.pending_tend_path
-    if plan is None or not any(op.status == "pending" for op in plan.operations):
+    if plan is None:
         path.unlink(missing_ok=True)
         return
+    open_ops = [op for op in plan.operations if op.status in OPEN_STATUSES]
+    kept = plan.model_copy(update={"operations": open_ops})
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(plan.model_dump_json(indent=2) + "\n", encoding="utf-8")
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(kept.model_dump_json(indent=2) + "\n", encoding="utf-8")
+    os.replace(tmp, path)
 
 
 def dismiss_tend_plan(project: Project) -> dict[str, Any]:
-    plan = pending_tend_plan(project)
+    plan = load_tend_plan(project)
     if plan is None:
         return {"ok": True, "dismissed": 0}
-    count = sum(1 for op in plan.operations if op.status == "pending")
-    project.pending_tend_path.unlink(missing_ok=True)
+    count = sum(1 for op in plan.operations if op.status in OPEN_STATUSES)
+    plan.operations = []
+    save_pending_tend_plan(project, plan)
     return {"ok": True, "dismissed": count}
+
+
+def _norm_text(text: str) -> str:
+    return " ".join(text.casefold().split())
+
+
+def _op_key(op: TendOperation) -> tuple[str, frozenset[str], str]:
+    """What a proposal is about: a newer one with the same key replaces it."""
+    ids = {op.target_id} if op.target_id else set()
+    ids.update(op.source_node_ids)
+    extra = ""
+    if op.action == "create_node":
+        extra = _norm_text(op.title)
+    elif op.action == "ask_writer":
+        extra = _norm_text(op.question)
+    return (op.action, frozenset(i for i in ids if i), extra)
+
+
+def _stale_reason(ks: KnowledgeStore, op: TendOperation) -> str | None:
+    """Why an op can no longer be applied as proposed, or None if it can."""
+    for node_id, expected in op.basis.items():
+        node = ks.node(node_id)
+        if node is None:
+            return f"{node_id} no longer exists"
+        if node.lifecycle != NodeLifecycle.ACTIVE:
+            return f"{node_id} is no longer active"
+        if node_content_hash(node) != expected:
+            return f"{node_id} changed since this was proposed"
+    return None
 
 
 def _normalise_operation(
     project: Project,
-    index: int,
     raw: dict[str, Any],
     *,
     active_ids: set[str],
@@ -231,7 +311,7 @@ def _normalise_operation(
                     links[str(k)] = cleaned
 
     return TendOperation(
-        op_id=f"T{index}",
+        op_id="",  # allocated when the op is merged into the plan
         action=action,  # type: ignore[arg-type]
         rationale=rationale,
         target_id=target_id,
@@ -253,10 +333,17 @@ def _build_plan(
     trigger: Literal["wrap", "refresh", "manual"],
     user_payload: str,
     episode_id: str | None = None,
-) -> TendPlan | None:
+) -> tuple[TendPlan, int] | None:
+    """Ask the planner for proposals and merge them into the pending plan.
+
+    Returns the whole accumulated plan and how many proposals this run added,
+    or None when it added nothing. Earlier unreviewed proposals are kept.
+    """
     ks = KnowledgeStore(project)
     active_nodes = ks.list_nodes(lifecycle=NodeLifecycle.ACTIVE.value)
     active_ids = {n.id for n in active_nodes}
+    # What the planner is about to be shown, for spotting later changes.
+    hashes = {n.id: node_content_hash(n) for n in active_nodes}
 
     reply = chat_json(
         project,
@@ -273,21 +360,39 @@ def _build_plan(
     for raw in raw_ops:
         if not isinstance(raw, dict):
             continue
-        op = _normalise_operation(
-            project, len(ops) + 1, raw, active_ids=active_ids
-        )
+        op = _normalise_operation(project, raw, active_ids=active_ids)
         if op is not None:
             ops.append(op)
     if not ops:
         return None
-    plan = TendPlan(
-        plan_id=f"TP-{utc_now()[:10]}",
-        trigger=trigger,
-        episode_id=episode_id,
-        operations=ops,
+
+    # Load the existing plan only now: the model call above is slow, and
+    # anything staged or resolved while it ran must not be overwritten.
+    plan = load_tend_plan(project) or TendPlan(
+        plan_id=f"TP-{utc_now()[:10]}", trigger=trigger
     )
+    stamp = utc_now()
+    for op in ops:
+        op.op_id = f"T{plan.next_op}"
+        plan.next_op += 1
+        op.created = stamp
+        op.trigger = trigger
+        node_ids = [op.target_id, *op.source_node_ids]
+        op.basis = {nid: hashes[nid] for nid in node_ids if nid and nid in hashes}
+        # A newer proposal about the same thing replaces the older one: it was
+        # made with more context.
+        key = _op_key(op)
+        plan.operations = [
+            old
+            for old in plan.operations
+            if not (old.status in OPEN_STATUSES and _op_key(old) == key)
+        ]
+        plan.operations.append(op)
+    plan.trigger = trigger
+    if episode_id:
+        plan.episode_id = episode_id
     save_pending_tend_plan(project, plan)
-    return plan
+    return plan, len(ops)
 
 
 class TendEngine:
@@ -345,12 +450,13 @@ class TendEngine:
             ][:10],
             "active_decisions": commitments.list_decisions(),
         }
-        return _build_plan(
+        built = _build_plan(
             self.project,
             trigger="wrap",
             user_payload=json.dumps(payload, indent=2, ensure_ascii=False),
             episode_id=episode_id,
         )
+        return built[0] if built else None
 
     def tend_after_refresh(
         self,
@@ -358,22 +464,25 @@ class TendEngine:
         updated_keys: list[str] | None = None,
         say: Callable[[str], None] = print,
     ) -> TendPlan | None:
+        # Only sources whose cards actually changed can make a note out of
+        # date. With nothing refreshed there is nothing to relate to the notes,
+        # and a model call over arbitrary cards would only add noise.
+        refreshed = [k for k in (updated_keys or []) if k]
+        if not refreshed:
+            return None
         ks = KnowledgeStore(self.project)
-        non_episodes = [
+        refreshed_set = {k.casefold() for k in refreshed}
+        # Only the notes that cite a refreshed source.
+        related = [
             n
             for n in ks.list_nodes(lifecycle=NodeLifecycle.ACTIVE.value)
             if n.kind != NodeKind.EPISODE
+            and refreshed_set & {s.casefold() for s in n.sources}
         ]
-        if not non_episodes:
+        if not related:
             return None
-
-        candidate_keys = list(updated_keys or [])
-        if not candidate_keys and self.project.cards_dir.exists():
-            for path in sorted(self.project.cards_dir.glob("*.json")):
-                if not path.name.endswith(".prev.json"):
-                    candidate_keys.append(path.stem)
-        if not candidate_keys:
-            return None
+        cited = {s.casefold() for n in related for s in n.sources}
+        candidate_keys = [k for k in refreshed if k.casefold() in cited]
 
         source_summaries = []
         for cite_key in candidate_keys[:8]:
@@ -388,7 +497,7 @@ class TendEngine:
                     "overall_relevance": pnote.get("overall", ""),
                 }
             )
-        if not source_summaries and len(non_episodes) < 2:
+        if not source_summaries:
             return None
 
         payload = {
@@ -403,11 +512,11 @@ class TendEngine:
                     "sources": n.sources,
                     "links": n.links,
                 }
-                for n in non_episodes[:20]
+                for n in related[:20]
             ],
         }
         try:
-            plan = _build_plan(
+            built = _build_plan(
                 self.project,
                 trigger="refresh",
                 user_payload=json.dumps(payload, indent=2, ensure_ascii=False),
@@ -415,11 +524,10 @@ class TendEngine:
         except (LLMError, ConfigError, OSError, RuntimeError) as exc:
             say(f"Sleep-time tending skipped ({exc}).")
             return None
-        if plan is not None:
-            say(
-                f"Staged {len(plan.operations)} tending proposal(s); "
-                "review with `rai tend`."
-            )
+        if built is None:
+            return None
+        plan, added = built
+        say(f"Staged {added} tending proposal(s); review with `rai tend`.")
         return plan
 
     def plan_manual(self, episode_id: str = "") -> TendPlan | None:
@@ -456,12 +564,13 @@ class TendEngine:
             ],
             "active_decisions": commitments.list_decisions(),
         }
-        return _build_plan(
+        built = _build_plan(
             self.project,
             trigger="manual",
             user_payload=json.dumps(payload, indent=2, ensure_ascii=False),
             episode_id=target_ep or None,
         )
+        return built[0] if built else None
 
     def wrap_session(
         self,
@@ -500,7 +609,9 @@ class TendEngine:
             try:
                 plan = self.plan_after_wrap(episode_id)
                 if plan is not None:
-                    result["pending_tend"] = len(plan.operations)
+                    result["pending_tend"] = sum(
+                        1 for op in plan.operations if op.status == "pending"
+                    )
             except (LLMError, ConfigError, OSError, RuntimeError) as exc:
                 result.setdefault("warnings", []).append(
                     f"Sleep-time tending skipped ({exc})."
@@ -526,9 +637,16 @@ def apply_tend_plan(
     one by id marks it answered; it never writes anything to the ledger. Only
     the writer, via ``record_decision``, creates a decision.
     """
-    plan = pending_tend_plan(project)
+    plan = load_tend_plan(project)
     if plan is None:
-        return {"ok": True, "applied": 0, "skipped": 0, "answered": 0, "errors": []}
+        return {
+            "ok": True,
+            "applied": 0,
+            "skipped": 0,
+            "answered": 0,
+            "errors": [],
+            "remaining": 0,
+        }
 
     ks = KnowledgeStore(project)
     applied = skipped = answered = 0
@@ -536,7 +654,7 @@ def apply_tend_plan(
     created_ids: list[str] = []
 
     for op in plan.operations:
-        if op.status != "pending":
+        if op.status not in OPEN_STATUSES:
             continue
         decision = (decisions or {}).get(op.op_id)
         if decision is None:
@@ -555,6 +673,15 @@ def apply_tend_plan(
             continue
         if choice not in {"approve", "edit"}:
             errors.append(f"{op.op_id}: unknown decision {choice!r}")
+            continue
+
+        # Proposals are made against the notes as they were. If a note has
+        # been revised, superseded or archived since, applying the op could
+        # overwrite or duplicate newer work.
+        why = _stale_reason(ks, op)
+        if why:
+            op.status = "stale"
+            errors.append(f"{op.op_id}: {why}; run /tend analyze again.")
             continue
 
         if op.action == "ask_writer":
@@ -629,32 +756,48 @@ def apply_tend_plan(
         "answered": answered,
         "created_or_updated": created_ids,
         "errors": errors,
-        "remaining": sum(1 for op in plan.operations if op.status == "pending"),
+        "remaining": sum(1 for op in plan.operations if op.status in OPEN_STATUSES),
     }
+
+
+def _format_op(op: TendOperation) -> list[str]:
+    head = f"  {op.op_id} [{op.action}]"
+    if op.target_id:
+        head += f" target={op.target_id}"
+    if op.source_node_ids:
+        head += f" supersedes={','.join(op.source_node_ids)}"
+    origin = ", ".join(x for x in (op.trigger, op.created[:10]) if x)
+    if origin:
+        head += f" ({origin})"
+    lines = [head, f"      rationale: {op.rationale}"]
+    if op.title:
+        lines.append(f"      title ({op.kind.value}): {op.title}")
+    if op.abstract:
+        lines.append(f"      abstract: {op.abstract}")
+    if op.question:
+        lines.append(f"      question for the writer: {op.question}")
+    return lines
 
 
 def format_tend_plan(plan: TendPlan | None) -> str:
     if plan is None:
         return "No pending tending proposals."
     pending = [op for op in plan.operations if op.status == "pending"]
-    if not pending:
+    stale = [op for op in plan.operations if op.status == "stale"]
+    if not pending and not stale:
         return "No pending tending proposals."
-    lines = [
-        f"Pending tend plan {plan.plan_id} "
-        f"(trigger: {plan.trigger}, {len(pending)} proposal(s)):",
-    ]
-    for op in pending:
-        head = f"  {op.op_id} [{op.action}]"
-        if op.target_id:
-            head += f" target={op.target_id}"
-        if op.source_node_ids:
-            head += f" supersedes={','.join(op.source_node_ids)}"
-        lines.append(head)
-        lines.append(f"      rationale: {op.rationale}")
-        if op.title:
-            lines.append(f"      title ({op.kind.value}): {op.title}")
-        if op.abstract:
-            lines.append(f"      abstract: {op.abstract}")
-        if op.question:
-            lines.append(f"      question for the writer: {op.question}")
+    lines: list[str] = []
+    if pending:
+        lines.append(
+            f"Pending tend plan {plan.plan_id} ({len(pending)} proposal(s)):"
+        )
+        for op in pending:
+            lines.extend(_format_op(op))
+    if stale:
+        lines.append(
+            f"Stale proposals ({len(stale)}): a note they depend on has changed "
+            "since they were made. Skip them, or run /tend analyze again:"
+        )
+        for op in stale:
+            lines.extend(_format_op(op))
     return "\n".join(lines)

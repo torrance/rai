@@ -1642,7 +1642,8 @@ def _node_embed_text(node: KnowledgeNode) -> str:
     return f"{node.title}\n\n{node.abstract}"
 
 
-def _node_content_hash(node: KnowledgeNode) -> str:
+def node_content_hash(node: KnowledgeNode) -> str:
+    """Short hash of everything about a node that a proposal could depend on."""
     payload = {
         "kind": node.kind.value,
         "title": node.title,
@@ -1657,6 +1658,9 @@ def _node_content_hash(node: KnowledgeNode) -> str:
     }
     raw = json.dumps(payload, sort_keys=True, ensure_ascii=False)
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+
+
+_node_content_hash = node_content_hash  # private alias for existing callers
 
 
 def _node_embed_hash(node: KnowledgeNode) -> str:
