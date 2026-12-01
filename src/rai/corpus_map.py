@@ -19,8 +19,8 @@ from .cards import (
     text_hash,
     write_json,
 )
-from .config import PROMPT_VERSION, Project, model_identity, same_model
-from .llm import chat_json, load_prompt
+from .config import Project, model_identity, same_model
+from .llm import artefact_prompt_version, chat_json, load_prompt
 from .provenance import (
     EpistemicStatus,
     Origin,
@@ -195,7 +195,7 @@ def corpus_map_stale_reasons(project: Project, store: Store) -> list[str]:
             reasons.append("inputs changed")
     if not same_model(note["model"], project.models.summarising):
         reasons.append("map model changed")
-    if not store.note_prompt_current(project.rel(path)):
+    if not store.note_prompt_current(project.rel(path), "corpus_map"):
         reasons.append("prompt version changed")
     return list(dict.fromkeys(reasons))
 
@@ -350,7 +350,9 @@ def build_map(
         map_note is not None
         and not same_model(map_note["model"], project.models.summarising)
     )
-    prompt_changed = not store.note_prompt_current(project.rel(json_path))
+    prompt_changed = not store.note_prompt_current(
+        project.rel(json_path), "corpus_map"
+    )
     theme_cache: dict[str, Any] = (
         {}
         if rebuild or model_changed or prompt_changed
@@ -446,7 +448,7 @@ def build_map(
         "corpus_map",
         input_hashes,
         model_identity(project.models.summarising),
-        PROMPT_VERSION,
+        artefact_prompt_version("corpus_map"),
     )
     store.close()
     return markdown

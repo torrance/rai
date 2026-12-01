@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import shutil
 import xml.etree.ElementTree as ET
 
+from rai import llm
 from rai.brief import ContextCompiler, build_brief
 from rai.config import PROMPT_DIR, PROMPT_VERSION
 from rai.tending import TendOperation, TendPlan, save_pending_tend_plan
@@ -22,8 +24,55 @@ EXPECTED_PROMPTS = {
 }
 
 
-def test_prompt_version_is_bumped():
-    assert PROMPT_VERSION == "5"
+def test_every_artefact_prompt_exists_and_none_is_forgotten():
+    named = {name for names in llm.ARTEFACT_PROMPTS.values() for name in names}
+    assert named <= EXPECTED_PROMPTS
+    # Prompts no stored artefact is built from: editing them invalidates nothing.
+    assert EXPECTED_PROMPTS - named == {"deep_read", "tend_plan"}
+
+
+def test_legacy_table_covers_every_artefact():
+    assert set(llm.LEGACY_PROMPT_VERSIONS) == {PROMPT_VERSION}
+    assert set(llm.LEGACY_PROMPT_VERSIONS[PROMPT_VERSION]) == set(llm.ARTEFACT_PROMPTS)
+
+
+def test_prompt_version_depends_only_on_the_named_prompts(tmp_path, monkeypatch):
+    copy = tmp_path / "prompts"
+    shutil.copytree(PROMPT_DIR, copy)
+    monkeypatch.setattr(llm, "PROMPT_DIR", copy)
+    before = {kind: llm.artefact_prompt_version(kind) for kind in llm.ARTEFACT_PROMPTS}
+    assert all(v.startswith(f"{PROMPT_VERSION}:") for v in before.values())
+
+    with (copy / "tend_plan.md").open("a", encoding="utf-8") as fh:
+        fh.write("\nA tuning edit.\n")
+    assert {k: llm.artefact_prompt_version(k) for k in before} == before
+
+    with (copy / "card_merge.md").open("a", encoding="utf-8") as fh:
+        fh.write("\nA tuning edit.\n")
+    after = {k: llm.artefact_prompt_version(k) for k in before}
+    assert {k for k in before if after[k] != before[k]} == {"card"}
+
+
+def test_prompt_current_accepts_legacy_only_while_prompts_are_unchanged(
+    tmp_path, monkeypatch
+):
+    copy = tmp_path / "prompts"
+    shutil.copytree(PROMPT_DIR, copy)
+    monkeypatch.setattr(llm, "PROMPT_DIR", copy)
+    monkeypatch.setattr(
+        llm,
+        "LEGACY_PROMPT_VERSIONS",
+        {"5": {k: llm.artefact_prompt_version(k) for k in llm.ARTEFACT_PROMPTS}},
+    )
+    assert llm.prompt_current("5", "card")
+    assert not llm.prompt_current(None, "card")
+    assert not llm.prompt_current("old", "card")
+    assert llm.prompt_current(llm.artefact_prompt_version("card"), "card")
+
+    (copy / "card_unit.md").write_text("changed\n", encoding="utf-8")
+    assert not llm.prompt_current("5", "card")
+    assert not llm.prompt_current("5", "unit")
+    assert llm.prompt_current("5", "project_note")
 
 
 def test_every_prompt_follows_context_first_contract():

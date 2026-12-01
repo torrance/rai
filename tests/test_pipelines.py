@@ -512,6 +512,133 @@ def test_stale_summary_keeps_items_whole_and_counts_the_rest():
     assert _stale_summary(huge).endswith("...")
 
 
+@pytest.fixture
+def built(project, scripted, tmp_path, monkeypatch):
+    """A project with every kind of generated note, and an editable prompt copy."""
+    from rai import llm
+    from rai.config import PROMPT_DIR
+
+    project.project_md.write_text("# T\n\n## Open questions\n- Is it flexible?\n")
+    (project.sources_local_dir / "r.md").write_text(SAMPLE)
+    (project.sources_local_dir / "r.md.yaml").write_text("cite_key: writer2024\n")
+    ingest_local(project, say=lambda _: None)
+    draft = project.drafts_dir / "intro.md"
+    draft.write_text("Riders depend on one platform [@writer2024].\n")
+    manuscript.build_manuscript(project, say=lambda _: None)
+    store = Store(project)
+    source = store.source("writer2024")
+    cards.build_card(project, store, source, say=lambda _: None)
+    corpus_map.build_map(project, say=lambda _: None)
+
+    prompts = tmp_path / "prompts"
+    shutil.copytree(PROMPT_DIR, prompts)
+    monkeypatch.setattr(llm, "PROMPT_DIR", prompts)
+
+    class Built:
+        pass
+
+    b = Built()
+    b.project, b.store, b.source, b.draft, b.prompts = (
+        project,
+        store,
+        source,
+        draft,
+        prompts,
+    )
+    return b
+
+
+def _stale_everything(b):
+    status = compute(b.project)
+    return {
+        "cards": [s["cite_key"] for s in cards.stale_sources(b.project, b.store)],
+        "project_notes": [
+            s["cite_key"] for s in cards.stale_project_notes(b.project, b.store)
+        ],
+        "chapters": manuscript.stale_chapters(b.project, b.store),
+        "book_map": manuscript.manuscript_map_stale(b.project, b.store),
+        "corpus_map": status.corpus_map_stale,
+    }
+
+
+def _edit(b, name):
+    with (b.prompts / f"{name}.md").open("a", encoding="utf-8") as fh:
+        fh.write("\nA tuning edit.\n")
+
+
+def test_editing_prompts_no_artefact_uses_invalidates_nothing(built):
+    assert not any(_stale_everything(built).values())
+    _edit(built, "tend_plan")
+    _edit(built, "deep_read")
+    assert not any(_stale_everything(built).values())
+    assert compute(built.project).stale_reasons == {}
+
+
+def test_editing_card_unit_stales_cards_and_misses_the_unit_cache(built):
+    _edit(built, "card_unit")
+    stale = _stale_everything(built)
+    assert stale["cards"] == ["writer2024"]
+    assert not stale["project_notes"] and not stale["chapters"]
+    assert not stale["book_map"] and not stale["corpus_map"]
+    assert compute(built.project).stale_reasons["card:writer2024"] == [
+        "prompt version changed"
+    ]
+    STAGES.clear()
+    cards.build_card(built.project, built.store, built.source, say=lambda _: None)
+    assert "reading" in STAGES
+    assert _stale_everything(built)["cards"] == []
+
+
+def test_editing_a_combine_prompt_keeps_the_unit_readings(built):
+    _edit(built, "card_combine")
+    assert _stale_everything(built)["cards"] == ["writer2024"]
+    STAGES.clear()
+    cards.build_card(built.project, built.store, built.source, say=lambda _: None)
+    assert "reading" not in STAGES
+    assert _stale_everything(built)["cards"] == []
+
+
+def test_editing_the_relevance_prompt_stales_only_project_notes(built):
+    _edit(built, "card_relevance")
+    stale = _stale_everything(built)
+    assert stale["project_notes"] == ["writer2024"]
+    assert stale["cards"] == [] and stale["chapters"] == []
+    assert not stale["book_map"] and not stale["corpus_map"]
+
+
+def test_each_map_and_chapter_prompt_stales_only_its_own_artefact(built):
+    _edit(built, "chapter_note")
+    stale = _stale_everything(built)
+    assert stale["chapters"] == [built.draft]
+    assert stale["cards"] == [] and stale["project_notes"] == []
+    assert not stale["corpus_map"]
+
+    _edit(built, "corpus_theme")
+    assert _stale_everything(built)["corpus_map"]
+
+
+def test_version_5_records_stay_current_until_their_prompts_change(built, monkeypatch):
+    from rai import llm
+
+    monkeypatch.setattr(
+        llm,
+        "LEGACY_PROMPT_VERSIONS",
+        {"5": {k: llm.artefact_prompt_version(k) for k in llm.ARTEFACT_PROMPTS}},
+    )
+    built.store.conn.execute("UPDATE notes SET prompt_version='5'")
+    built.store.conn.execute("UPDATE units SET prompt_version='5'")
+    built.store.conn.commit()
+    assert not any(_stale_everything(built).values())
+
+    _edit(built, "card_unit")
+    stale = _stale_everything(built)
+    assert stale["cards"] == ["writer2024"]
+    assert stale["project_notes"] == [] and stale["chapters"] == []
+    STAGES.clear()
+    cards.build_card(built.project, built.store, built.source, say=lambda _: None)
+    assert "reading" in STAGES
+
+
 def test_prompt_version_invalidates_every_generated_note(project, scripted):
     project.project_md.write_text("# T\n\n## Open questions\n- Is it flexible?\n")
     (project.sources_local_dir / "r.md").write_text(SAMPLE)

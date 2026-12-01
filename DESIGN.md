@@ -61,7 +61,7 @@ Because projects live outside the harness folder (`Path.cwd() / name` or `--path
 v2 eliminates Markdown-as-database round-tripping:
 
 - **Canonical truth** lives in `.rai/cards/<cite_key>.json`, `.rai/sources/<cite_key>.json`, `.rai/corpus/map.json`, `.rai/manuscript/<chapter>.json`, `.rai/manuscript/map.json`, `.rai/claims.json`, `.rai/pending_tend.json`, and SQLite `library.db`.
-- **`staleness`** compares source hashes, stage model identifiers, prompt version (`PROMPT_VERSION`), and upstream JSON hashes directly.
+- **`staleness`** compares source hashes, stage model identifiers, per-artefact prompt version (a hash of just the prompts that artefact is built from, `llm.ARTEFACT_PROMPTS`; the global `PROMPT_VERSION` is a manual "rebuild everything" epoch), and upstream JSON hashes directly.
 - **Markdown renders** (`.rai/cards/<cite_key>.md`, `.rai/sources/<cite_key>.md`, `.rai/corpus/map.md`, `reports/reading-list.md`, etc.) are strictly derived views for human reading or MCP string display—never parsed back into state.
 
 ---

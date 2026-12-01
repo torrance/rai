@@ -26,8 +26,8 @@ from .cards import (
     write_json,
     write_with_frontmatter,
 )
-from .config import PROMPT_VERSION, Project, model_identity, same_model
-from .llm import chat_json, load_prompt
+from .config import Project, model_identity, same_model
+from .llm import artefact_prompt_version, chat_json, load_prompt
 from .memory import CommitmentsStore
 from .provenance import (
     EpistemicStatus,
@@ -372,7 +372,7 @@ def map_chapter(
         "chapter",
         {"file": file_hash},
         model_identity(project.models.summarising),
-        PROMPT_VERSION,
+        artefact_prompt_version("chapter"),
     )
     return out
 
@@ -396,7 +396,7 @@ def stale_chapter_details(
             reasons.append("draft file changed")
         if not same_model(meta.get("model"), project.models.summarising):
             reasons.append("chapter-note model changed")
-        if not store.note_prompt_current(project.rel(jpath)):
+        if not store.note_prompt_current(project.rel(jpath), "chapter"):
             reasons.append("prompt version changed")
         if reasons:
             out.append((path, reasons))
@@ -460,7 +460,7 @@ def manuscript_map_stale_reasons(project: Project, store: Store) -> list[str]:
             reasons.append("inputs changed")
     if not same_model(note["model"], project.models.summarising):
         reasons.append("map model changed")
-    if not store.note_prompt_current(project.rel(out)):
+    if not store.note_prompt_current(project.rel(out), "book_map"):
         reasons.append("prompt version changed")
     return _unique(reasons)
 
@@ -570,6 +570,6 @@ def build_project_map(
         "book_map",
         input_hashes,
         model_identity(project.models.summarising),
-        PROMPT_VERSION,
+        artefact_prompt_version("book_map"),
     )
     return md_out

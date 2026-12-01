@@ -15,7 +15,8 @@ from typing import Any
 
 import numpy as np
 
-from .config import PROMPT_VERSION, Project, parse_ref
+from .config import Project, parse_ref
+from .llm import prompt_current
 
 SCHEMA_VERSION = "2"
 
@@ -471,14 +472,17 @@ class Store:
     def note(self, path: str) -> sqlite3.Row | None:
         return self.conn.execute("SELECT * FROM notes WHERE path=?", (path,)).fetchone()
 
-    def note_prompt_current(self, path: str) -> bool:
-        """Whether the note at path was built with the current prompt set.
+    def note_prompt_current(self, path: str, kind: str) -> bool:
+        """Whether the note at path was built with the current prompts.
+
+        ``kind`` names the artefact (a key of ``llm.ARTEFACT_PROMPTS``), so only
+        a change to the prompts that artefact uses makes it stale.
 
         A note with no record is treated as stale: it cannot be shown to have
         been built from the current prompts.
         """
         note = self.note(path)
-        return note is not None and note["prompt_version"] == PROMPT_VERSION
+        return note is not None and prompt_current(note["prompt_version"], kind)
 
     def notes(self, kind: str | None = None) -> list[sqlite3.Row]:
         if kind:

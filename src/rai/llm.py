@@ -19,6 +19,7 @@ from .config import (
     OPENCODE_GO_API_KEY_ENVS,
     OPENCODE_GO_CHAT_URL,
     PROMPT_DIR,
+    PROMPT_VERSION,
     ModelRef,
     Project,
     ollama_host,
@@ -33,6 +34,66 @@ class LLMError(RuntimeError):
 
 def load_prompt(name: str) -> str:
     return (PROMPT_DIR / f"{name}.md").read_text(encoding="utf-8")
+
+
+# Which prompts each generated artefact is built from. Keys are the ``kind``
+# the store records for notes, plus "unit" for the per-unit reading cache.
+# Editing a prompt invalidates only the artefacts listed against it, so tuning
+# (say) tend_plan.md or deep_read.md never forces the library to be re-read.
+ARTEFACT_PROMPTS: dict[str, tuple[str, ...]] = {
+    "unit": ("card_unit",),
+    "card": ("card_unit", "card_combine", "card_merge"),
+    "project_note": ("card_relevance",),
+    "chapter": ("chapter_note",),
+    "book_map": ("manuscript_map",),
+    "corpus_map": ("corpus_map", "corpus_theme"),
+}
+
+# What the old single global PROMPT_VERSION ("5") meant for each artefact, as
+# versions computed from the prompt files as they stood when per-prompt
+# versioning was introduced. A stored "5" is accepted as current only while
+# the artefact's prompts still hash to these values, so existing projects are
+# not rebuilt by the switch, but the first real prompt edit invalidates them.
+# These values are history: do not update them when a prompt changes.
+LEGACY_PROMPT_VERSIONS: dict[str, dict[str, str]] = {
+    "5": {
+        "unit": "5:49afbdd85a",
+        "card": "5:79d6fb2019",
+        "project_note": "5:e7fe156016",
+        "chapter": "5:7e772908a8",
+        "book_map": "5:2d81daa737",
+        "corpus_map": "5:ef3124bc05",
+    },
+}
+
+
+def prompt_version(*names: str) -> str:
+    """Version string for the prompts an artefact was built with.
+
+    Combines the global PROMPT_VERSION (bump it to force everything to
+    rebuild) with a hash of each named prompt file's text.
+    """
+    digest = hashlib.sha256()
+    for name in sorted(names):
+        digest.update(name.encode())
+        digest.update(load_prompt(name).encode("utf-8"))
+    return f"{PROMPT_VERSION}:{digest.hexdigest()[:10]}"
+
+
+def artefact_prompt_version(kind: str) -> str:
+    """Current prompt version for a kind of generated artefact."""
+    return prompt_version(*ARTEFACT_PROMPTS[kind])
+
+
+def prompt_current(stored: str | None, kind: str) -> bool:
+    """Whether an artefact stored with version ``stored`` is up to date."""
+    if stored is None:
+        return False
+    current = artefact_prompt_version(kind)
+    if stored == current:
+        return True
+    legacy = LEGACY_PROMPT_VERSIONS.get(stored)
+    return legacy is not None and legacy.get(kind) == current
 
 
 def stage_ref(project: Project, stage: str) -> ModelRef:

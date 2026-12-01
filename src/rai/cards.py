@@ -24,9 +24,14 @@ from typing import Any
 import yaml
 
 from .chunk import embedding_text, make_units, marked_text
-from .config import PROMPT_VERSION, Project, model_identity, same_model
+from .config import Project, model_identity, same_model
 from .embed import embed_texts
-from .llm import chat_json, load_prompt
+from .llm import (
+    artefact_prompt_version,
+    chat_json,
+    load_prompt,
+    prompt_current,
+)
 from .memory import CommitmentsStore
 from .provenance import (
     EpistemicStatus,
@@ -559,7 +564,7 @@ def build_card(
         if (
             reuse_units
             and cached
-            and cached["prompt_version"] == PROMPT_VERSION
+            and prompt_current(cached["prompt_version"], "unit")
             and same_model(cached["model"], project.models.reading)
             and cached["first_block"] == unit["first_block"]
             and cached["last_block"] == unit["last_block"]
@@ -604,7 +609,7 @@ def build_card(
                 unit["last_block"],
                 unit["title"],
                 json.dumps(output),
-                PROMPT_VERSION,
+                artefact_prompt_version("unit"),
                 model_identity(project.models.reading),
             ),
         )
@@ -649,7 +654,7 @@ def build_card(
         "kind": source["kind"],
         "source_hash": "sha256:" + (source["file_sha256"] or "")[:16],
         "model": card_model_signature(project),
-        "prompt_version": PROMPT_VERSION,
+        "prompt_version": artefact_prompt_version("card"),
         "generated": now()[:10],
         "checks": checks,
     }
@@ -662,7 +667,7 @@ def build_card(
         "card",
         {"source": source["file_sha256"] or ""},
         card_model_signature(project),
-        PROMPT_VERSION,
+        artefact_prompt_version("card"),
     )
     _index_card(project, store, source, combined)
     build_project_note(project, store, source, card_record, say=say)
@@ -729,7 +734,7 @@ def build_project_note(
         and existing.get("questions_hash") == questions_digest
         and existing.get("project_hash") == project_digest
         and same_model(existing.get("model"), project.models.summarising)
-        and store.note_prompt_current(project.rel(json_file))
+        and store.note_prompt_current(project.rel(json_file), "project_note")
     )
     if reuse:
         overall = existing.get("overall", "")
@@ -801,7 +806,7 @@ def build_project_note(
             "citations": citations_digest,
         },
         model_identity(project.models.summarising),
-        PROMPT_VERSION,
+        artefact_prompt_version("project_note"),
     )
     return md_path
 
@@ -847,7 +852,7 @@ def stale_card_details(project: Project, store: Store) -> list[tuple[Any, list[s
         reasons = []
         if hashes.get("source") != (source["file_sha256"] or ""):
             reasons.append("source file changed")
-        if note["prompt_version"] != PROMPT_VERSION:
+        if not prompt_current(note["prompt_version"], "card"):
             reasons.append("prompt version changed")
         if note["model"] != card_model_signature(project):
             reasons.append("card model changed")
@@ -894,7 +899,7 @@ def stale_project_note_details(
             reasons.append("draft citations changed")
         if not same_model(meta.get("model"), project.models.summarising):
             reasons.append("project-note model changed")
-        if not store.note_prompt_current(project.rel(n_json)):
+        if not store.note_prompt_current(project.rel(n_json), "project_note"):
             reasons.append("prompt version changed")
         if reasons:
             out.append((source, reasons))
