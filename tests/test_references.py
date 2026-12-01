@@ -275,3 +275,83 @@ def test_trace_citations_applies_its_limit_to_the_local_lists(
     data = candidates.trace_citations(project, "smith2020", limit=3).data
     assert len(data["local_forward"]) == 3 and data["forward_total"] == 30
     assert "local_truncated" in data
+
+
+def test_a_long_reference_title_does_not_match_a_one_word_library_title(
+    project, fake_ollama
+):
+    seed(project, "capital2014", "Capital", "2014")
+    seed(project, "piketty2014", "Capital in the Twenty-First Century", "2014")
+    seed(
+        project,
+        "book2024",
+        "A Book",
+        "2024",
+        blocks=[
+            {"seq": 0, "kind": "footnote", "page_index": 0, "page_label": "1",
+             "text": "Piketty, T. Capital in the Twenty-First Century. Cambridge, "
+                     "MA: Harvard University Press, 2014."},
+        ],
+    )
+    store = Store(project)
+    rebuild_references(project, store)
+    store.close()
+    entry = local_graph(project, "book2024")["local_backward"][0]
+    # Not the one-word "Capital", though that contains the same word: the longer
+    # book it actually names.
+    assert entry["in_library"] == "piketty2014"
+
+
+def test_a_short_title_after_the_author_is_found_and_matches_a_subtitled_book(
+    project, fake_ollama
+):
+    year, doi, title = parse_entry(
+        "Foucault, Michel. Discipline and Punish. New York: Vintage, 1977."
+    )
+    assert (year, doi, title) == ("1977", "", "Discipline and Punish")
+    # Several authors, a signpost, a year and initials do not become the title.
+    assert parse_entry(
+        "See Smith, J., and Jones, K. (2020). Platform Labour Revisited. London."
+    )[2] == "Platform Labour Revisited"
+    assert parse_entry("Ibid., p. 12.")[2] == ""
+
+    seed(
+        project,
+        "foucault1977",
+        "Discipline and Punish: The Birth of the Prison",
+        "1977",
+    )
+    seed(
+        project,
+        "book2024",
+        "A Book",
+        "2024",
+        blocks=[
+            {"seq": 0, "kind": "footnote", "page_index": 0, "page_label": "9",
+             "text": "Foucault, Michel. Discipline and Punish. New York: "
+                     "Vintage, 1977."},
+        ],
+    )
+    store = Store(project)
+    rebuild_references(project, store)
+    store.close()
+    entry = local_graph(project, "book2024")["local_backward"][0]
+    assert entry["in_library"] == "foucault1977"
+
+
+def test_an_unrelated_short_title_is_not_matched_by_accident(project, fake_ollama):
+    seed(project, "deleuze1990", "Difference and Repetition", "1990")
+    seed(
+        project,
+        "book2024",
+        "A Book",
+        "2024",
+        blocks=[
+            {"seq": 0, "kind": "footnote", "page_index": 0, "page_label": "2",
+             "text": "Marx, Karl. Capital. London: Penguin, 1990."},
+        ],
+    )
+    store = Store(project)
+    rebuild_references(project, store)
+    store.close()
+    assert local_graph(project, "book2024")["local_backward"][0]["in_library"] is None

@@ -29,8 +29,15 @@ DOI = re.compile(r"10\.\d{4,9}/[^\s\"<>]+")
 SEGMENT_BREAK = re.compile(r"[.;:()\[\]“”\"]")
 # A new bibliography entry inside one long block: ". Surname, Initial"
 ENTRY_START = re.compile(r"(?<=\.)\s+(?=[A-Z][\w'’\-]+,\s+[A-Z])")
-MIN_TITLE_WORDS = 5
+MIN_TITLE_WORDS = 5  # for the fallback guess only; see parse_entry
 MATCH_SCORE = 90
+# How alike in length two titles must be for one to count as inside the other.
+MIN_LENGTH_RATIO = 0.6
+LEADING_SIGNPOST = re.compile(
+    r"^(see( also)?|cf\.?|compare|e\.g\.,?)\s+", re.IGNORECASE
+)
+NAME_SEGMENT = re.compile(r"^(and |& )?[A-Z][\w'’\-]+,\s+[A-Z]")
+FILLER_SEGMENT = re.compile(r"^(?:\d{4}[a-z]?|(?:[A-Z]\.?\s?)+|eds?|trans|n\.d)$")
 
 
 @dataclass
@@ -60,10 +67,46 @@ def parse_entry(raw: str) -> tuple[str, str, str]:
         inside = (quoted.group(1) or quoted.group(2)).strip(" .,;:")
         if len(inside.split()) >= 3:
             return year, doi, inside
-    segments = [s.strip(" ,") for s in SEGMENT_BREAK.split(without_doi)]
+    segments = [
+        s.strip(" ,")
+        for s in SEGMENT_BREAK.split(LEADING_SIGNPOST.sub("", without_doi.strip()))
+        if s.strip(" ,")
+    ]
+    # "Surname, First. Title. City: Publisher, Year.": the title is the first
+    # segment after the author(s), and may be as short as two words.
+    if segments and NAME_SEGMENT.match(segments[0]):
+        for seg in segments[1:]:
+            if NAME_SEGMENT.match(seg) or FILLER_SEGMENT.match(seg):
+                continue  # more authors, a year, initials
+            if len(seg.split()) >= 2:
+                return year, doi, seg
+            break
+    # Otherwise guess: the longest stretch, which has to be long enough to be
+    # unlikely to match by accident.
     longest = max(segments, key=lambda s: len(s.split()), default="")
     title = longest if len(longest.split()) >= MIN_TITLE_WORDS else ""
     return year, doi, title
+
+
+def title_score(query: str, choice: str, **_: Any) -> float:
+    """How well a reference's title fragment matches a library title.
+
+    Both the full title and the main title (before any subtitle) are tried. A
+    fragment may sit inside a title only when the two are of comparable length,
+    so a long reference title cannot match a library title that is one word of it
+    ("Capital in the Twenty-First Century" is not "Capital").
+    """
+    best = 0.0
+    for variant in {choice, choice.split(":")[0].strip()}:
+        if not variant:
+            continue
+        shorter, longer = sorted((len(query), len(variant)))
+        if longer and shorter / longer >= MIN_LENGTH_RATIO:
+            score = fuzz.partial_ratio(query, variant)
+        else:
+            score = fuzz.token_sort_ratio(query, variant)
+        best = max(best, score)
+    return best
 
 
 def collect_entries(store: Store, source_id: int) -> list[Entry]:
@@ -124,7 +167,7 @@ def rebuild_references(project: Project, store: Store) -> int:
         hits = process.extract(
             entry.title.lower(),
             pool,
-            scorer=fuzz.partial_ratio,
+            scorer=title_score,
             score_cutoff=MATCH_SCORE,
             limit=10,
         )
