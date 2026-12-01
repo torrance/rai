@@ -20,7 +20,10 @@ import calendar
 import hashlib
 import json
 import re
+import threading
 from collections import Counter
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import date, timedelta
 from enum import StrEnum
 from pathlib import Path
@@ -69,6 +72,9 @@ CANDIDATE_FIELDS = (
 )
 
 MATCH_THRESHOLD = 80
+# Below this similarity a re-extracted claim counts as a different claim and its
+# check is discarded; between this and 95 its check is kept but flagged.
+LIGHT_EDIT_BELOW = 85
 NODE_VERIFIED = ("exact", "near", "elsewhere", "unverified")
 CANONICAL_LINK_KEYS = ("nodes", "decisions", "anchors", "questions")
 LINK_ALIASES = {
@@ -158,6 +164,9 @@ class DraftAnchor(Authorship):
     decided: str = ""
     active: bool = True
     draft_changed_since: bool = False
+    # The claim's wording changed a little since it was last checked: its status
+    # is kept, but worth checking again.
+    text_changed_since_check: bool = False
     provenance: Provenance
 
 
@@ -206,6 +215,40 @@ class KnowledgeNode(Authorship):
 
 
 # Shared helpers --------------------------------------------------------------
+_held = threading.local()
+
+
+@contextmanager
+def ledger_lock(path: Path) -> Iterator[None]:
+    """Hold an exclusive lock on a ledger while reading it to allocate an id and
+    appending the event, so the MCP server and the background hook cannot both
+    hand out the same id.
+
+    Re-entrant within a thread. On platforms without ``fcntl`` this is a no-op.
+    """
+    held: set[str] = _held.__dict__.setdefault("paths", set())
+    key = str(path)
+    if key in held:
+        yield
+        return
+    lock = path.with_suffix(path.suffix + ".lock")
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    with lock.open("a") as fh:
+        try:
+            import fcntl
+        except ImportError:  # non-POSIX: best effort
+            fcntl = None  # type: ignore[assignment]
+        if fcntl is not None:
+            fcntl.flock(fh, fcntl.LOCK_EX)
+        held.add(key)
+        try:
+            yield
+        finally:
+            held.discard(key)
+            if fcntl is not None:
+                fcntl.flock(fh, fcntl.LOCK_UN)
+
+
 def _append_jsonl(path: Path, record: dict[str, Any]) -> dict[str, Any]:
     path.parent.mkdir(parents=True, exist_ok=True)
     entry = {"ts": now(), **record}
@@ -451,28 +494,28 @@ class CommitmentsStore:
         text = str(text or "").strip()
         if not text:
             return {"error": "A decision needs some text."}
-        events = self._events()
-        did = _next_id(
-            events,
-            "D",
-            predicate=lambda e: e.get("entity") == "decision",
-        )
-        self._append(
-            {
-                "entity": "decision",
-                "event": "decide",
-                "id": did,
-                "text": text,
-                "refs": str(refs or "").strip(),
-                **_stamp(
-                    Author.WRITER.value,
-                    recorded_by=agent or Author.AGENT.value,
-                    writer_utterance=writer_utterance,
-                    confirmed_by_writer=True,
-                    session=session,
-                ),
-            }
-        )
+        with ledger_lock(self.path):
+            did = _next_id(
+                self._events(),
+                "D",
+                predicate=lambda e: e.get("entity") == "decision",
+            )
+            self._append(
+                {
+                    "entity": "decision",
+                    "event": "decide",
+                    "id": did,
+                    "text": text,
+                    "refs": str(refs or "").strip(),
+                    **_stamp(
+                        Author.WRITER.value,
+                        recorded_by=agent or Author.AGENT.value,
+                        writer_utterance=writer_utterance,
+                        confirmed_by_writer=True,
+                        session=session,
+                    ),
+                }
+            )
         result: dict[str, Any] = {"ok": True, "id": did}
         if not str(writer_utterance or "").strip():
             result["warnings"] = [
@@ -684,6 +727,9 @@ class CommitmentsStore:
                     evidence=list(e.get("evidence") or []),
                     decided=str(e.get("checked_at", "")),
                     active=bool(e.get("active", True)),
+                    text_changed_since_check=bool(
+                        e.get("text_changed_since_check", False)
+                    ),
                     # The claim text is a pipeline model's paraphrase of the
                     # writer's prose. A status carried over from an earlier
                     # check (re-mapping copies it forward) is the agent's
@@ -699,6 +745,7 @@ class CommitmentsStore:
                 anchor = state[aid]
                 anchor.status = str(e.get("status", anchor.status))
                 anchor.evidence = list(e.get("evidence") or [])
+                anchor.text_changed_since_check = False  # a fresh check
                 anchor.decided = str(e.get("checked_at", e.get("ts", "")))
                 # A claim check is the agent's reading of the library, not
                 # the writer's word.
@@ -723,6 +770,17 @@ class CommitmentsStore:
     ) -> list[dict[str, Any]]:
         rel = draft_rel(self.project, file)
         digest = file_hash(self.project, rel)
+        with ledger_lock(self.path):
+            return self._raise_objections_locked(rel, digest, items, agent, session)
+
+    def _raise_objections_locked(
+        self,
+        rel: str,
+        digest: str,
+        items: list[dict[str, Any]],
+        agent: str,
+        session: str,
+    ) -> list[dict[str, Any]]:
         events = self._events()
         raised = []
         for item in items:
@@ -840,95 +898,128 @@ class CommitmentsStore:
         extracted: list[dict[str, Any]],
         paragraphs: dict[int, dict[str, Any]],
     ) -> list[str]:
-        all_anchors = self._anchors_state()
-        chapter_all = [
-            a
-            for a in all_anchors.values()
-            if a.kind == "claim_check" and a.chapter == chapter
-        ]
-        existing = [a for a in chapter_all if a.active]
-        numbers = [
-            int(m.group(1))
-            for a in chapter_all
-            if (m := re.search(r"-c(\d+)$", a.id))
-        ]
-        next_n = max(numbers, default=0) + 1
-        used: set[str] = set()
-        ids: list[str] = []
+        with ledger_lock(self.path):
+            all_anchors = self._anchors_state()
+            chapter_all = [
+                a
+                for a in all_anchors.values()
+                if a.kind == "claim_check" and a.chapter == chapter
+            ]
+            existing = [a for a in chapter_all if a.active]
+            numbers = [
+                int(m.group(1))
+                for a in chapter_all
+                if (m := re.search(r"-c(\d+)$", a.id))
+            ]
+            next_n = max(numbers, default=0) + 1
+            used: set[str] = set()
+            ids: list[str] = []
 
-        for claim in extracted:
-            para = paragraphs.get(claim["para"], {})
-            cited = "; ".join(para.get("citations", [])) or None
-            opening = " ".join(para.get("text", "").split()[:8])
-            best: DraftAnchor | None = None
-            best_score = 0.0
+            for claim in extracted:
+                para = paragraphs.get(claim["para"], {})
+                cited = "; ".join(para.get("citations", [])) or None
+                opening = " ".join(para.get("text", "").split()[:8])
+                best: DraftAnchor | None = None
+                best_score = 0.0
+                for anchor in existing:
+                    if anchor.id in used:
+                        continue
+                    score = fuzz.token_set_ratio(
+                        claim["claim"], anchor.summary_or_claim
+                    )
+                    if score > best_score:
+                        best, best_score = anchor, score
+                if best is not None and best_score >= MATCH_THRESHOLD:
+                    used.add(best.id)
+                    # A different citation, or a claim reworded beyond recognition,
+                    # needs checking from scratch. A light rewording keeps the
+                    # status and evidence but is flagged for another look.
+                    changed = (
+                        best_score < LIGHT_EDIT_BELOW or (best.cited or None) != cited
+                    )
+                    reworded = not changed and best_score < 95
+                    status = "unchecked" if changed else best.status
+                    evidence = [] if changed else best.evidence
+                    text_changed = (
+                        best.text_changed_since_check or reworded
+                    ) and status != "unchecked"
+                    # A carried-over status is still its checker's, not the pipeline's.
+                    carried = (
+                        _stamp(best.author, recorded_by=best.recorded_by)
+                        if not changed and status != "unchecked"
+                        else _stamp(Author.PIPELINE.value)
+                    )
+                    unchanged = (
+                        best.draft_path == draft_path
+                        and best.para == claim["para"]
+                        and best.opening == opening
+                        and best.summary_or_claim == claim["claim"]
+                        and best.claim_type == claim["type"]
+                        and (best.cited or None) == cited
+                        and best.status == status
+                        and best.evidence == evidence
+                        and best.text_changed_since_check == text_changed
+                    )
+                    if unchanged:
+                        # Re-mapping a chapter must not fill the git-tracked ledger
+                        # with events that say nothing new.
+                        ids.append(best.id)
+                        continue
+                    self._append(
+                        {
+                            **carried,
+                            "entity": "anchor",
+                            "event": "upsert_claim",
+                            "id": best.id,
+                            "draft_path": draft_path,
+                            "chapter": chapter,
+                            "para": claim["para"],
+                            "opening": opening,
+                            "claim": claim["claim"],
+                            "claim_type": claim["type"],
+                            "cited": cited,
+                            "status": status,
+                            "evidence": evidence,
+                            "chapter_hash": chapter_hash,
+                            "active": True,
+                            "text_changed_since_check": text_changed,
+                        }
+                    )
+                    ids.append(best.id)
+                else:
+                    cid = f"{chapter}-c{next_n:02d}"
+                    next_n += 1
+                    self._append(
+                        {
+                            **_stamp(Author.PIPELINE.value),
+                            "entity": "anchor",
+                            "event": "upsert_claim",
+                            "id": cid,
+                            "draft_path": draft_path,
+                            "chapter": chapter,
+                            "para": claim["para"],
+                            "opening": opening,
+                            "claim": claim["claim"],
+                            "claim_type": claim["type"],
+                            "cited": cited,
+                            "status": "unchecked",
+                            "evidence": [],
+                            "chapter_hash": chapter_hash,
+                            "active": True,
+                        }
+                    )
+                    ids.append(cid)
+
             for anchor in existing:
-                if anchor.id in used:
-                    continue
-                score = fuzz.token_set_ratio(claim["claim"], anchor.summary_or_claim)
-                if score > best_score:
-                    best, best_score = anchor, score
-            if best is not None and best_score >= MATCH_THRESHOLD:
-                used.add(best.id)
-                changed = best_score < 95 or (best.cited or None) != cited
-                status = "unchecked" if changed else best.status
-                evidence = [] if changed else best.evidence
-                # A carried-over status is still its checker's, not the pipeline's.
-                carried = (
-                    _stamp(best.author, recorded_by=best.recorded_by)
-                    if not changed and status != "unchecked"
-                    else _stamp(Author.PIPELINE.value)
-                )
-                self._append(
-                    {
-                        **carried,
-                        "entity": "anchor",
-                        "event": "upsert_claim",
-                        "id": best.id,
-                        "draft_path": draft_path,
-                        "chapter": chapter,
-                        "para": claim["para"],
-                        "opening": opening,
-                        "claim": claim["claim"],
-                        "claim_type": claim["type"],
-                        "cited": cited,
-                        "status": status,
-                        "evidence": evidence,
-                        "chapter_hash": chapter_hash,
-                        "active": True,
-                    }
-                )
-                ids.append(best.id)
-            else:
-                cid = f"{chapter}-c{next_n:02d}"
-                next_n += 1
-                self._append(
-                    {
-                        **_stamp(Author.PIPELINE.value),
-                        "entity": "anchor",
-                        "event": "upsert_claim",
-                        "id": cid,
-                        "draft_path": draft_path,
-                        "chapter": chapter,
-                        "para": claim["para"],
-                        "opening": opening,
-                        "claim": claim["claim"],
-                        "claim_type": claim["type"],
-                        "cited": cited,
-                        "status": "unchecked",
-                        "evidence": [],
-                        "chapter_hash": chapter_hash,
-                        "active": True,
-                    }
-                )
-                ids.append(cid)
-
-        for anchor in existing:
-            if anchor.id not in used:
-                self._append(
-                    {"entity": "anchor", "event": "deactivate_claim", "id": anchor.id}
-                )
-        return ids
+                if anchor.id not in used:
+                    self._append(
+                        {
+                            "entity": "anchor",
+                            "event": "deactivate_claim",
+                            "id": anchor.id,
+                        }
+                    )
+            return ids
 
     def deactivate_missing_chapters(self, live_chapters: set[str]) -> None:
         for anchor in self._anchors_state().values():
@@ -952,24 +1043,25 @@ class CommitmentsStore:
     ) -> dict[str, Any]:
         if status not in CLAIM_STATUSES:
             return {"error": f"status must be one of {', '.join(CLAIM_STATUSES)}"}
-        anchor = self._anchors_state().get(claim_id)
-        if anchor is None or anchor.kind != "claim_check":
-            return {"error": f"No claim {claim_id}."}
-        self._append(
-            {
-                "entity": "anchor",
-                "event": "update_claim",
-                "id": claim_id,
-                "status": status,
-                "evidence": evidence,
-                "checked_at": now(),
-                **_stamp(
-                    agent_author(agent) if agent else Author.PEER.value,
-                    recorded_by=agent,
-                    session=session,
-                ),
-            }
-        )
+        with ledger_lock(self.path):
+            anchor = self._anchors_state().get(claim_id)
+            if anchor is None or anchor.kind != "claim_check":
+                return {"error": f"No claim {claim_id}."}
+            self._append(
+                {
+                    "entity": "anchor",
+                    "event": "update_claim",
+                    "id": claim_id,
+                    "status": status,
+                    "evidence": evidence,
+                    "checked_at": now(),
+                    **_stamp(
+                        agent_author(agent) if agent else Author.PEER.value,
+                        recorded_by=agent,
+                        session=session,
+                    ),
+                }
+            )
         self.render_claims()
         return {"ok": True, "id": claim_id, "status": status}
 
@@ -994,6 +1086,7 @@ class CommitmentsStore:
                 "cited": a.cited,
                 "status": a.status,
                 "evidence": a.evidence,
+                "text_changed_since_check": a.text_changed_since_check,
                 "checked_at": a.decided,
                 "chapter_hash": a.content_hash,
                 "active": 1 if a.active else 0,
@@ -1053,7 +1146,8 @@ class CommitmentsStore:
             lines.append(
                 f"| {r['id']} | {r['chapter']} para {r['para']} | {claim} | "
                 f"{r['type']} | {r['cited'] or '-'} | "
-                f"{r['status']} | {evidence or '-'} |"
+                f"{r['status']}{' (re-check)' if r['text_changed_since_check'] else ''}"
+                f" | {evidence or '-'} |"
             )
         text = "\n".join(lines) + "\n"
         self.project.claims_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1122,43 +1216,46 @@ class CommitmentsStore:
         ref = str(entry.get("url_or_doi", "")).strip()
         if not ref:
             return {"ok": False, "error": "A candidate needs a DOI or URL."}
-        existing = self.find_candidate(ref)
-        if existing:
-            message = (
-                f"{existing['id']} is already on the list ({existing['status']}); "
-                "not added again."
-            )
-            if existing["status"] == "dismissed":
-                message = f"{existing['id']} was dismissed earlier; not proposed again."
-            return {
-                "ok": False,
-                "duplicate": True,
-                "id": existing["id"],
-                "status": existing["status"],
-                "message": message,
-            }
-        cid = _next_id(
-            self._events(),
-            "C",
-            predicate=lambda e: (
-                e.get("entity") == "candidate" and e.get("event") == "propose"
-            ),
-        )
-        self._append(
-            {
-                "entity": "candidate",
-                "event": "propose",
-                "id": cid,
-                "ref": ref,
-                **{k: str(entry.get(k, "")).strip() for k in CANDIDATE_FIELDS},
-                **_stamp(
-                    agent_author(agent),
-                    recorded_by=agent,
-                    session=session,
+        with ledger_lock(self.path):
+            existing = self.find_candidate(ref)
+            if existing:
+                message = (
+                    f"{existing['id']} is already on the list ({existing['status']}); "
+                    "not added again."
+                )
+                if existing["status"] == "dismissed":
+                    message = (
+                        f"{existing['id']} was dismissed earlier; not proposed again."
+                    )
+                return {
+                    "ok": False,
+                    "duplicate": True,
+                    "id": existing["id"],
+                    "status": existing["status"],
+                    "message": message,
+                }
+            cid = _next_id(
+                self._events(),
+                "C",
+                predicate=lambda e: (
+                    e.get("entity") == "candidate" and e.get("event") == "propose"
                 ),
-            }
-        )
-        return {"ok": True, "id": cid, "status": "proposed"}
+            )
+            self._append(
+                {
+                    "entity": "candidate",
+                    "event": "propose",
+                    "id": cid,
+                    "ref": ref,
+                    **{k: str(entry.get(k, "")).strip() for k in CANDIDATE_FIELDS},
+                    **_stamp(
+                        agent_author(agent),
+                        recorded_by=agent,
+                        session=session,
+                    ),
+                }
+            )
+            return {"ok": True, "id": cid, "status": "proposed"}
 
     def decide_candidate(
         self,
@@ -1754,29 +1851,30 @@ class KnowledgeStore:
         _, cite_to_key = _source_maps(self.project)
         source_keys = _normalise_source_keys(sources, clean_citations, cite_to_key)
 
-        node_id = _next_id(self._events(), "K")
-        self._append(
-            {
-                "event": "create",
-                "id": node_id,
-                "kind": kind_enum.value,
-                "title": title,
-                "abstract": abstract,
-                "body": str(body or "").strip(),
-                "source_keys": source_keys,
-                "citations": [c.model_dump(mode="json") for c in clean_citations],
-                "links": clean_links,
-                "supersedes": clean_supersedes,
-                "episode": episode,
-                **_stamp(
-                    author,
-                    recorded_by=recorded_by,
-                    writer_utterance=writer_utterance,
-                    confirmed_by_writer=confirmed_by_writer,
-                    session=session,
-                ),
-            }
-        )
+        with ledger_lock(self.path):
+            node_id = _next_id(self._events(), "K")
+            self._append(
+                {
+                    "event": "create",
+                    "id": node_id,
+                    "kind": kind_enum.value,
+                    "title": title,
+                    "abstract": abstract,
+                    "body": str(body or "").strip(),
+                    "source_keys": source_keys,
+                    "citations": [c.model_dump(mode="json") for c in clean_citations],
+                    "links": clean_links,
+                    "supersedes": clean_supersedes,
+                    "episode": episode,
+                    **_stamp(
+                        author,
+                        recorded_by=recorded_by,
+                        writer_utterance=writer_utterance,
+                        confirmed_by_writer=confirmed_by_writer,
+                        session=session,
+                    ),
+                }
+            )
         return {"ok": True, "id": node_id, "warnings": warnings}
 
     def record_episode(

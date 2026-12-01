@@ -26,6 +26,7 @@ from .memory import (
     KnowledgeStore,
     NodeKind,
     NodeLifecycle,
+    ledger_lock,
     node_content_hash,
     search_knowledge,
     sync_knowledge_index,
@@ -210,9 +211,10 @@ def save_pending_tend_plan(project: Project, plan: TendPlan | None) -> None:
     open_ops = [op for op in plan.operations if op.status in OPEN_STATUSES]
     kept = plan.model_copy(update={"operations": open_ops})
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(kept.model_dump_json(indent=2) + "\n", encoding="utf-8")
-    os.replace(tmp, path)
+    with ledger_lock(path):
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_text(kept.model_dump_json(indent=2) + "\n", encoding="utf-8")
+        os.replace(tmp, path)
 
 
 def dismiss_tend_plan(project: Project) -> dict[str, Any]:
@@ -434,8 +436,19 @@ def _build_plan(
 
     # Load the existing plan only now: the model call above is slow, and
     # anything staged or resolved while it ran must not be overwritten.
+    with ledger_lock(project.pending_tend_path):
+        return _merge_into_plan(project, ops, trigger, episode_id, hashes)
+
+
+def _merge_into_plan(
+    project: Project,
+    ops: list[TendOperation],
+    trigger: str,
+    episode_id: str | None,
+    hashes: dict[str, str],
+) -> tuple[TendPlan, int]:
     plan = load_tend_plan(project) or TendPlan(
-        plan_id=f"TP-{utc_now()[:10]}", trigger=trigger
+        plan_id=f"TP-{utc_now()[:10]}", trigger=trigger  # type: ignore[arg-type]
     )
     stamp = utc_now()
     for op in ops:
@@ -454,7 +467,7 @@ def _build_plan(
             if not (old.status in OPEN_STATUSES and _op_key(old) == key)
         ]
         plan.operations.append(op)
-    plan.trigger = trigger
+    plan.trigger = trigger  # type: ignore[assignment]
     if episode_id:
         plan.episode_id = episode_id
     save_pending_tend_plan(project, plan)
@@ -723,6 +736,18 @@ def _revise_changes(
 
 
 def apply_tend_plan(
+    project: Project,
+    decisions: dict[str, dict[str, Any]] | None = None,
+    *,
+    approve_all: bool = False,
+) -> dict[str, Any]:
+    # The plan is read, changed and written back; hold its lock throughout so a
+    # concurrent run cannot overwrite what was resolved here (or vice versa).
+    with ledger_lock(project.pending_tend_path):
+        return _apply_tend_plan(project, decisions, approve_all=approve_all)
+
+
+def _apply_tend_plan(
     project: Project,
     decisions: dict[str, dict[str, Any]] | None = None,
     *,

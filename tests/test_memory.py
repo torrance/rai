@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import shutil
 import subprocess
 
@@ -355,3 +356,131 @@ def test_rai_show_sessions(project):
         app, ["--project", str(project.root), "show", "sessions"]
     ).output
     assert "K1" in out and "Left off: Rewriting para 14" in out
+
+
+# Ledger hygiene ----------------------------------------------------------------
+BASE_CLAIM = "Most riders depend on one platform for most of their income"
+
+
+def _extracted(text, cited="@writer2024, p. 3"):
+    return (
+        [{"claim": text, "type": "empirical", "para": 1}],
+        {1: {"text": "Para text here for the opening.", "citations": [cited]}},
+    )
+
+
+def _claim_lines(project):
+    return [
+        json.loads(line)
+        for line in project.commitments_path.read_text().splitlines()
+        if '"upsert_claim"' in line
+    ]
+
+
+def test_remapping_an_unchanged_chapter_appends_no_claim_events(project):
+    cs = CommitmentsStore(project)
+    extracted, paras = _extracted(BASE_CLAIM)
+    cs.sync_draft_claims("intro", "drafts/intro.md", "h1", extracted, paras)
+    assert len(_claim_lines(project)) == 1
+    cs.update_claim("intro-c01", "supported", [{"citation": "[@writer2024]"}])
+    before = project.commitments_path.read_text()
+    # Same claims, even with a new chapter hash (the draft was edited elsewhere).
+    ids = cs.sync_draft_claims("intro", "drafts/intro.md", "h2", extracted, paras)
+    assert ids == ["intro-c01"]
+    assert project.commitments_path.read_text() == before
+    assert cs.claims_for()[0]["status"] == "supported"
+
+
+def test_a_light_rewording_keeps_the_check_but_flags_it(project):
+    cs = CommitmentsStore(project)
+    extracted, paras = _extracted(BASE_CLAIM)
+    cs.sync_draft_claims("intro", "drafts/intro.md", "h1", extracted, paras)
+    cs.update_claim("intro-c01", "supported", [{"citation": "[@writer2024]"}])
+    light, paras = _extracted(
+        "Most riders depend upon one platform for most of their earnings"
+    )
+    cs.sync_draft_claims("intro", "drafts/intro.md", "h2", light, paras)
+    row = cs.claims_for()[0]
+    assert row["status"] == "supported" and row["evidence"]
+    assert row["text_changed_since_check"] is True
+    assert "supported (re-check)" in cs.render_claims()
+    # The flag survives a further identical re-map without a new event...
+    size = len(project.commitments_path.read_text())
+    cs.sync_draft_claims("intro", "drafts/intro.md", "h3", light, paras)
+    assert len(project.commitments_path.read_text()) == size
+    # ...and a fresh check clears it.
+    cs.update_claim("intro-c01", "supported", [{"citation": "[@writer2024]"}])
+    assert cs.claims_for()[0]["text_changed_since_check"] is False
+
+
+def test_a_heavy_rewording_or_a_new_citation_resets_the_check(project):
+    cs = CommitmentsStore(project)
+    extracted, paras = _extracted(BASE_CLAIM)
+    cs.sync_draft_claims("intro", "drafts/intro.md", "h1", extracted, paras)
+    cs.update_claim("intro-c01", "supported", [{"citation": "[@writer2024]"}])
+    heavy, paras = _extracted(
+        "Most riders rely on one platform for the bulk of their earnings"
+    )
+    cs.sync_draft_claims("intro", "drafts/intro.md", "h2", heavy, paras)
+    row = cs.claims_for()[0]
+    assert row["status"] == "unchecked" and row["evidence"] == []
+    assert row["text_changed_since_check"] is False
+
+    cs.update_claim("intro-c01", "supported", [{"citation": "[@writer2024]"}])
+    recited, paras = _extracted(
+        "Most riders rely on one platform for the bulk of their earnings",
+        cited="@other2020, p. 9",
+    )
+    cs.sync_draft_claims("intro", "drafts/intro.md", "h3", recited, paras)
+    assert cs.claims_for()[0]["status"] == "unchecked"
+
+
+def test_concurrent_writers_never_hand_out_the_same_id(project):
+    import threading
+
+    n = 8
+    barrier = threading.Barrier(n)
+    ids: list[str] = []
+
+    def work(i):
+        cs = CommitmentsStore(project)
+        barrier.wait()
+        for k in range(10):
+            ids.append(cs.record_decision(f"Decision {i}.{k}")["id"])
+
+    threads = [threading.Thread(target=work, args=(i,)) for i in range(n)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert sorted(ids) == sorted(f"D{i}" for i in range(1, n * 10 + 1))
+
+    knowledge_ids: list[str] = []
+
+    def make_note(i):
+        ks = KnowledgeStore(project)
+        barrier.wait()
+        for k in range(10):
+            knowledge_ids.append(
+                ks.create_node(title=f"N{i}.{k}", abstract="a.")["id"]
+            )
+
+    threads = [threading.Thread(target=make_note, args=(i,)) for i in range(n)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert len(set(knowledge_ids)) == n * 10
+
+
+def test_the_ledger_lock_can_be_taken_again_by_the_same_thread(project):
+    from rai.memory import ledger_lock
+
+    with ledger_lock(project.commitments_path), ledger_lock(project.commitments_path):
+        CommitmentsStore(project).record_decision("Inside the lock")
+    assert project.commitments_path.with_suffix(".jsonl.lock").exists()
+
+
+def test_lock_files_are_not_tracked_by_git(project):
+    text = (project.root / ".gitignore").read_text()
+    assert "*.lock" in text

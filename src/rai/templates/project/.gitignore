@@ -2,6 +2,8 @@
 # your recorded decisions can't be rebuilt.
 .rai/*
 !.rai/ledger/
+# Lock files are machine-local and never part of the record.
+*.lock
 
 # Keep local secrets and machine-specific overrides out of git.
 .env
