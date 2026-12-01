@@ -1105,7 +1105,7 @@ def tend(
     if approve_all:
         # A bulk approval changes memory in ways the writer has not looked at
         # one by one, so show everything and ask first.
-        say(format_tend_plan(plan))
+        say(format_tend_plan(plan, verbose=True, project=project))
         count = sum(
             1
             for op in plan.operations
@@ -1128,7 +1128,7 @@ def tend(
         for err in res["errors"]:
             typer.secho(err, fg="red")
         return
-    say(format_tend_plan(plan))
+    say(format_tend_plan(plan, verbose=True, project=project))
     say("\nRun `rai tend --approve-all`, `--approve T1`, `--skip T2`, or `--dismiss`.")
 
 

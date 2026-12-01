@@ -852,6 +852,7 @@ def make_server(project: Project) -> FastMCP:
                 {
                     **plan.model_dump(mode="json"),
                     "summary": format_tend_plan(plan),
+                    "detail": format_tend_plan(plan, verbose=True, project=project),
                 }
                 if plan is not None
                 else {"operations": [], "summary": format_tend_plan(None)}
@@ -874,6 +875,7 @@ def make_server(project: Project) -> FastMCP:
                 {
                     **plan.model_dump(mode="json"),
                     "summary": format_tend_plan(plan),
+                    "detail": format_tend_plan(plan, verbose=True, project=project),
                 },
             )
 

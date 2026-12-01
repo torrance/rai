@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 
+import anyio
 from typer.testing import CliRunner
 
 from rai.cli import app
@@ -820,3 +821,110 @@ def _all_payload_nodes(project):
         for n in KnowledgeStore(project).list_nodes()
         if n.kind != NodeKind.EPISODE
     ]
+
+
+# What the writer is shown before approving ------------------------------------
+def _staged_ops(project, monkeypatch, *ops):
+    _planner(monkeypatch, list(ops))
+    _wrap(project)
+    return pending_tend_plan(project)
+
+
+def test_a_revision_is_previewed_as_a_diff_of_what_approval_would_do(
+    project, fake_ollama, monkeypatch
+):
+    ks = KnowledgeStore(project)
+    ks.create_node(title="Flexibility", abstract="Old gist.", body="Original body.")
+    plan = _staged_ops(
+        project,
+        monkeypatch,
+        {
+            "action": "revise_node",
+            "rationale": "New card.",
+            "target_id": "K1",
+            "abstract": "New gist.",
+            "body": "A new point about deactivation.",
+            "sources": ["other2020"],
+        },
+    )
+    text = format_tend_plan(plan, verbose=True, project=project)
+    assert "--- K1 (now)" in text and "+++ K1 (proposed)" in text
+    assert "-abstract: Old gist." in text and "+abstract: New gist." in text
+    assert " Original body." in text  # unchanged context
+    assert "(proposed by tend, approved by writer): A new point about" in text
+    assert "+Update " in text
+    assert "also adds to: sources" in text
+    # Without verbose, none of that.
+    short = format_tend_plan(plan)
+    assert "+++" not in short and "A new point" not in short
+
+    # The preview is what approval does.
+    apply_tend_plan(project, decisions={"T1": {"action": "approve"}})
+    node = KnowledgeStore(project).node("K1")
+    assert node.abstract == "New gist."
+    assert node.body.startswith("Original body.\n\nUpdate ")
+    assert "A new point about deactivation." in node.body
+
+
+def test_a_consolidation_preview_names_what_it_replaces_and_what_it_keeps(
+    project, fake_ollama, monkeypatch
+):
+    _ingest_riders(project)
+    ks = KnowledgeStore(project)
+    cit = {"cite_key": "writer2024", "location": "para 3", "quote": QUOTE_1}
+    ks.create_node(
+        title="Alpha", abstract="a.", sources=["writer2024"], citations=[cit]
+    )
+    ks.create_node(title="Beta", abstract="b.")
+    plan = _staged_ops(
+        project,
+        monkeypatch,
+        {
+            "action": "consolidate_nodes",
+            "rationale": "Same point.",
+            "source_node_ids": ["K1", "K2"],
+            "title": "AlphaBeta",
+            "abstract": "Both.",
+            "body": "Short synthesis.",
+        },
+        {
+            "action": "create_node",
+            "rationale": "New.",
+            "title": "Fresh",
+            "abstract": "Fresh gist.",
+            "body": "A full body the writer should see.",
+            "sources": ["writer2024"],
+            "links": {"questions": ["Q1"]},
+        },
+    )
+    text = format_tend_plan(plan, verbose=True, project=project)
+    assert "K1: Alpha" in text and "K2: Beta" in text
+    assert "carries over 1 citation(s) and 1 source(s)" in text
+    assert "Short synthesis." in text
+    assert "A full body the writer should see." in text
+    assert "sources: writer2024" in text and "links: questions: Q1" in text
+
+
+def test_tend_command_and_tool_show_the_detail(project, fake_ollama, monkeypatch):
+    ks = KnowledgeStore(project)
+    ks.create_node(title="Flexibility", abstract="Old gist.", body="Original body.")
+    _staged_ops(
+        project,
+        monkeypatch,
+        {
+            "action": "revise_node",
+            "rationale": "r",
+            "target_id": "K1",
+            "body": "An addition to see.",
+        },
+    )
+    out = runner.invoke(app, ["--project", str(project.root), "tend"])
+    assert "+++ K1 (proposed)" in out.output and "An addition to see." in out.output
+
+    from rai.server import make_server
+
+    raw = anyio.run(
+        lambda: make_server(project).call_tool("tend_memory", {"action": "inspect"})
+    )
+    data = json.loads(raw.content[0].text)["data"]
+    assert "+++" not in data["summary"] and "+++ K1 (proposed)" in data["detail"]

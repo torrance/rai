@@ -12,7 +12,10 @@ Review the active working memory (`K*` nodes) and any staged sleep-time tending 
      fresh `TendPlan`.
    - You may also call `read_notes("notes")` / `search_notes` if additional context
      helps clarify a proposed cluster.
-2. Present each pending operation clearly in chat with its `op_id`, `action`
+2. `tend_memory` returns a short `summary` and a full `detail` (bodies, sources,
+   evidence, and for a revision a diff of exactly what would change). Show me the
+   `detail` of each operation before you ask, not just the summary. Present each
+   pending operation clearly in chat with its `op_id`, `action`
    (`create_node | revise_node | consolidate_nodes | ask_writer`), `rationale`,
    target/source IDs, and proposed title/abstract/text. An `ask_writer` operation
    is a question for me, not a change: ask it, and if I confirm a decision, record

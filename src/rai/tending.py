@@ -8,6 +8,7 @@ them only after explicit writer approval (``approve`` / ``skip`` / ``edit``).
 
 from __future__ import annotations
 
+import difflib
 import json
 import os
 import re
@@ -669,6 +670,58 @@ class TendEngine:
         return result
 
 
+def _revise_changes(
+    current: KnowledgeNode, op: TendOperation, edits: dict[str, Any]
+) -> dict[str, Any]:
+    """What approving a revise_node op would change on its target note.
+
+    A revision adds to a note; it never silently replaces what the note holds.
+    Only a field the writer set explicitly in ``edits`` replaces the stored
+    value. Values are the arguments to ``KnowledgeStore.revise_node`` (None
+    means leave the field as it is). The preview shown for approval and the
+    application both come from here, so they cannot disagree.
+    """
+    title = str(edits.get("title", op.title)) or None
+    abstract = str(edits.get("abstract", op.abstract)) or None
+    sources = edits.get("sources", op.sources)
+    citations = edits.get("citations", op.citations)
+    links = edits.get("links", op.links)
+
+    if "body" in edits:
+        body: str | None = str(edits["body"])
+    elif op.body:
+        body = (
+            f"{current.body}\n\nUpdate {utc_now()[:10]} "
+            f"(proposed by tend, approved by writer): {op.body}"
+        ).strip()
+    else:
+        body = None
+    if "sources" in edits:
+        new_sources = sources or None
+    else:
+        new_sources = _union(current.source_keys, sources) if sources else None
+    if "citations" in edits:
+        new_citations = citations or None
+    else:
+        new_citations = (
+            [c.model_dump(mode="json") for c in current.citations] + list(citations)
+            if citations
+            else None
+        )
+    if "links" in edits:
+        new_links = links or None
+    else:
+        new_links = _merge_links(current.links, links) if links else None
+    return {
+        "title": title,
+        "abstract": abstract,
+        "body": body,
+        "sources": new_sources,
+        "citations": new_citations,
+        "links": new_links,
+    }
+
+
 def apply_tend_plan(
     project: Project,
     decisions: dict[str, dict[str, Any]] | None = None,
@@ -760,48 +813,13 @@ def apply_tend_plan(
             if current is None:
                 errors.append(f"{op.op_id}: {op.target_id} no longer exists")
                 continue
-            # A revision adds to a note; it never silently replaces what the
-            # note holds. Only a field the writer set explicitly in `edits`
-            # replaces the stored value.
-            if "body" in edits:
-                new_body: str | None = str(edits["body"])
-            elif op.body:
-                new_body = (
-                    f"{current.body}\n\nUpdate {utc_now()[:10]} "
-                    f"(proposed by tend, approved by writer): {op.body}"
-                ).strip()
-            else:
-                new_body = None
-            if "sources" in edits:
-                new_sources = sources or None
-            else:
-                new_sources = (
-                    _union(current.source_keys, sources) if sources else None
-                )
-            if "citations" in edits:
-                new_citations = citations or None
-            else:
-                new_citations = (
-                    [c.model_dump(mode="json") for c in current.citations]
-                    + list(citations)
-                    if citations
-                    else None
-                )
-            if "links" in edits:
-                new_links = links or None
-            else:
-                new_links = _merge_links(current.links, links) if links else None
+            change = _revise_changes(current, op, edits)
             res = ks.revise_node(
                 op.target_id,
                 kind=kind if "kind" in edits else None,
-                title=title or None,
-                abstract=abstract or None,
-                body=new_body,
-                sources=new_sources,
-                citations=new_citations,
-                links=new_links,
                 author=Author.TEND.value,
                 recorded_by=Author.TEND.value,
+                **change,
             )
         elif op.action == "consolidate_nodes":
             res = ks.consolidate_nodes(
@@ -847,7 +865,102 @@ def apply_tend_plan(
     }
 
 
-def _format_op(op: TendOperation) -> list[str]:
+def _citation_line(c: Any) -> str:
+    if isinstance(c, dict):
+        key = c.get("cite_key") or c.get("source_key") or "?"
+        loc = c.get("loc") or c.get("location") or ""
+        quote = c.get("quote") or ""
+    else:
+        key, loc, quote = c.cite_key or c.source_key, c.loc, c.quote
+    text = f"[@{key}{', ' + loc if loc else ''}]"
+    return f'{text} "{quote}"' if quote else text
+
+
+def _indent(text: str, pad: str = "        ") -> list[str]:
+    return [pad + line if line else "" for line in text.splitlines()]
+
+
+def _revise_diff(current: KnowledgeNode, op: TendOperation) -> list[str]:
+    """A unified diff of title, abstract and body, as approval would apply it."""
+    change = _revise_changes(current, op, {})
+
+    def render(title: str, abstract: str, body: str) -> list[str]:
+        return [f"title: {title}", f"abstract: {abstract}", "", *body.splitlines()]
+
+    before = render(current.title, current.abstract, current.body)
+    after = render(
+        change["title"] or current.title,
+        change["abstract"] or current.abstract,
+        current.body if change["body"] is None else change["body"],
+    )
+    diff = list(
+        difflib.unified_diff(
+            before,
+            after,
+            fromfile=f"{current.id} (now)",
+            tofile=f"{current.id} (proposed)",
+            lineterm="",
+        )
+    )
+    lines = _indent("\n".join(diff)) if diff else ["        (no change to the text)"]
+    fields = (("sources", "sources"), ("evidence", "citations"), ("links", "links"))
+    added = [label for label, key in fields if change[key]]
+    if added:
+        lines.append("        also adds to: " + ", ".join(added))
+    return lines
+
+
+def _format_op_detail(op: TendOperation, ks: KnowledgeStore | None) -> list[str]:
+    lines: list[str] = []
+    if op.action == "revise_node" and ks is not None and op.target_id:
+        current = ks.node(op.target_id)
+        if current is not None:
+            lines.append("      change:")
+            lines.extend(_revise_diff(current, op))
+        return lines
+    if op.body:
+        lines.append("      body:")
+        lines.extend(_indent(op.body))
+    if op.sources:
+        lines.append("      sources: " + ", ".join(op.sources))
+    if op.citations:
+        lines.append("      evidence:")
+        lines.extend(f"        {_citation_line(c)}" for c in op.citations)
+    if op.links:
+        lines.append(
+            "      links: "
+            + "; ".join(f"{k}: {', '.join(v)}" for k, v in op.links.items())
+        )
+    if op.action == "consolidate_nodes" and ks is not None:
+        merged: set[tuple[str, str, str]] = set()
+        sources: list[str] = list(op.sources)
+        lines.append("      replaces (these become superseded, text kept below):")
+        for nid in op.source_node_ids:
+            node = ks.node(nid)
+            if node is None:
+                continue
+            lines.append(f"        {node.id}: {node.title}")
+            for c in node.citations:
+                merged.add((c.source_key or c.cite_key, c.loc, c.quote))
+            sources += [s for s in node.sources if s not in sources]
+        for c in op.citations:
+            merged.add(
+                (
+                    str(c.get("source_key") or c.get("cite_key") or ""),
+                    str(c.get("loc") or c.get("location") or ""),
+                    str(c.get("quote") or ""),
+                )
+            )
+        lines.append(
+            f"      carries over {len(merged)} citation(s) and {len(sources)} "
+            "source(s); the old notes' text is appended to the new body."
+        )
+    return lines
+
+
+def _format_op(
+    op: TendOperation, *, verbose: bool = False, ks: KnowledgeStore | None = None
+) -> list[str]:
     head = f"  {op.op_id} [{op.action}]"
     if op.target_id:
         head += f" target={op.target_id}"
@@ -863,10 +976,17 @@ def _format_op(op: TendOperation) -> list[str]:
         lines.append(f"      abstract: {op.abstract}")
     if op.question:
         lines.append(f"      question for the writer: {op.question}")
+    if verbose:
+        lines.extend(_format_op_detail(op, ks))
     return lines
 
 
-def format_tend_plan(plan: TendPlan | None) -> str:
+def format_tend_plan(
+    plan: TendPlan | None, *, verbose: bool = False, project: Project | None = None
+) -> str:
+    """The plan as text. With ``verbose``, everything approval would change:
+    full bodies, sources and evidence, and a diff for each revision."""
+    ks = KnowledgeStore(project) if verbose and project is not None else None
     if plan is None:
         return "No pending tending proposals."
     pending = [op for op in plan.operations if op.status == "pending"]
@@ -879,12 +999,12 @@ def format_tend_plan(plan: TendPlan | None) -> str:
             f"Pending tend plan {plan.plan_id} ({len(pending)} proposal(s)):"
         )
         for op in pending:
-            lines.extend(_format_op(op))
+            lines.extend(_format_op(op, verbose=verbose, ks=ks))
     if stale:
         lines.append(
             f"Stale proposals ({len(stale)}): a note they depend on has changed "
             "since they were made. Skip them, or run /tend analyze again:"
         )
         for op in stale:
-            lines.extend(_format_op(op))
+            lines.extend(_format_op(op, verbose=False))
     return "\n".join(lines)
