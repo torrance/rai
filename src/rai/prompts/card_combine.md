@@ -37,3 +37,6 @@ Synthesize the unit readings into one cohesive JSON source card:
   keeping locations and any quotes verbatim (aim for at most 10 claims, 8
   concepts, and 6 passages).
 - `"limits"`: caveats and scope limits explicitly acknowledged across the source.
+- Optional, only if the unit readings supply them: `"method"` and `"framework"` (one
+  short phrase each, for the source as a whole) and `"original_terms"` (merge
+  duplicates, keep each entry's `location` as given).

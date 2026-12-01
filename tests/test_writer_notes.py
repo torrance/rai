@@ -160,7 +160,7 @@ def test_sources_local_writer_notes_are_served_in_the_writers_voice(
     store = Store(project)
     roles = {r["cite_key"]: r["role"] for r in store.sources()}
     store.close()
-    assert roles == {"fieldnotes": "writer_notes", "book": None}
+    assert roles == {"fieldnotes": "writer_notes", "book": "secondary"}
 
     server = make_server(project)
     res = call(server, "search_passages", query="flexibility illusory riders", limit=10)
@@ -192,7 +192,7 @@ def test_an_unknown_role_is_reported_and_ignored(project, fake_ollama):
     report = ingest_local(project, say=lambda _: None)
     assert any("unknown role 'diary'" in why for _, why in report.skipped)
     store = Store(project)
-    assert store.source("oddly")["role"] is None
+    assert store.source("oddly")["role"] == "secondary"
     store.close()
 
 

@@ -10,14 +10,16 @@ from dataclasses import dataclass, field
 
 from .cards import (
     COMBINE_BATCH_UNITS,
+    card_prompt_kinds,
+    card_role,
     open_questions,
     stale_card_details,
     stale_project_note_details,
+    unit_cache_valid,
 )
 from .chunk import make_units
 from .config import Project, same_model
 from .corpus_map import corpus_map_stale_reasons
-from .llm import prompt_current
 from .manuscript import manuscript_map_stale_reasons, stale_chapter_details
 from .store import Store
 
@@ -66,7 +68,9 @@ def _cached_units(project: Project, store: Store, source) -> tuple[int, int]:
         ).fetchone()
         if (
             row
-            and prompt_current(row["prompt_version"], "unit")
+            and unit_cache_valid(
+                row["prompt_version"], card_prompt_kinds(source)[0], card_role(source)
+            )
             and same_model(row["model"], project.models.reading)
             and row["first_block"] == unit["first_block"]
             and row["last_block"] == unit["last_block"]

@@ -49,3 +49,10 @@ Your notes record four entry arrays plus `summary` and `limits`:
   or builds upon.
 - `limits`: caveats, scope restrictions, or blind spots the author explicitly
   acknowledges in this unit.
+
+Optional fields, only when this unit makes them evident (omit them otherwise):
+- `method`: how the author works in this unit (for example close reading,
+  ethnography, archival history, survey analysis, genealogy).
+- `framework`: the theoretical framework or tradition the author works within.
+- `original_terms`: `{term, gloss, location}` for terms in another language or kept
+  untranslated, with a short gloss and the location where they appear.

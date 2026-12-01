@@ -43,6 +43,10 @@ def load_prompt(name: str) -> str:
 ARTEFACT_PROMPTS: dict[str, tuple[str, ...]] = {
     "unit": ("card_unit",),
     "card": ("card_unit", "card_combine", "card_merge"),
+    # Primary sources (letters, archives, interviews, ...) are read with their
+    # own unit prompt, so their cards depend on that one instead.
+    "unit_primary": ("card_unit_primary",),
+    "card_primary": ("card_unit_primary", "card_combine", "card_merge"),
     "project_note": ("card_relevance",),
     "chapter": ("chapter_note",),
     "book_map": ("manuscript_map",),

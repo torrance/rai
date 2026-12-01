@@ -229,6 +229,7 @@ def ingest_zotero(
             continue
         try:
             _index_file(project, store, meta, item.file, report, pdf_engine, say)
+            store.set_source_role(meta["key"], source_role(item.kind, item.tags, {}))
         except Exception as exc:  # noqa: BLE001 - report and carry on
             log.exception("failed on %s", item.cite_key)
             report.skipped.append((item.cite_key, f"error: {exc}"))
@@ -348,6 +349,43 @@ def _sidecar(path: Path) -> dict[str, Any]:
     return {}
 
 
+# Zotero item types that are usually primary material rather than scholarship.
+# A newspaper article can be either, depending on the project: tag it
+# `role:primary` or `role:secondary` in Zotero to say which.
+PRIMARY_ITEM_TYPES = frozenset(
+    {
+        "letter",
+        "manuscript",
+        "interview",
+        "document",
+        "artwork",
+        "film",
+        "podcast",
+        "radioBroadcast",
+        "tvBroadcast",
+        "statute",
+        "bill",
+        "case",
+        "hearing",
+        "newspaperArticle",
+    }
+)
+
+
+def source_role(item_type: str, tags: list[str], sidecar: dict[str, Any]) -> str:
+    """What a source is to this project: primary, secondary, theory or the
+    writer's own notes. The writer's own word wins: a sidecar `role:` first,
+    then a Zotero tag `role:...`, and only then a guess from the item type."""
+    from_sidecar = str(sidecar.get("role", "")).strip().lower()
+    if from_sidecar in SOURCE_ROLES:
+        return from_sidecar
+    for tag in tags:
+        name = tag.strip().lower()
+        if name.startswith("role:") and name[5:].strip() in SOURCE_ROLES:
+            return name[5:].strip()
+    return "primary" if item_type in PRIMARY_ITEM_TYPES else "secondary"
+
+
 # What a local source is. `writer_notes` marks the writer's own writing (their
 # notes, fieldwork, drafts of ideas), which is served in their voice, not as a
 # source's.
@@ -399,10 +437,10 @@ def ingest_local(
             report.skipped.append(
                 (rel, f"unknown role {role!r}; use one of {', '.join(SOURCE_ROLES)}")
             )
-            role = ""
+            side = {k: v for k, v in side.items() if k != "role"}
         try:
             _index_file(project, store, meta, path, report, pdf_engine, say)
-            store.set_source_role(meta["key"], role)
+            store.set_source_role(meta["key"], source_role(meta["kind"], [], side))
         except Exception as exc:  # noqa: BLE001
             log.exception("failed on %s", rel)
             report.skipped.append((rel, f"error: {exc}"))

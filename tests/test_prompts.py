@@ -12,6 +12,7 @@ from rai.tending import TendOperation, TendPlan, save_pending_tend_plan
 
 EXPECTED_PROMPTS = {
     "card_unit",
+    "card_unit_primary",
     "card_combine",
     "card_merge",
     "card_relevance",
@@ -31,9 +32,12 @@ def test_every_artefact_prompt_exists_and_none_is_forgotten():
     assert EXPECTED_PROMPTS - named == {"deep_read", "tend_plan"}
 
 
-def test_legacy_table_covers_every_artefact():
+def test_legacy_table_covers_every_artefact_that_existed_then():
     assert set(llm.LEGACY_PROMPT_VERSIONS) == {PROMPT_VERSION}
-    assert set(llm.LEGACY_PROMPT_VERSIONS[PROMPT_VERSION]) == set(llm.ARTEFACT_PROMPTS)
+    legacy = set(llm.LEGACY_PROMPT_VERSIONS[PROMPT_VERSION])
+    # Primary-source cards did not exist: anything built before them is stale.
+    assert set(llm.ARTEFACT_PROMPTS) - legacy == {"unit_primary", "card_primary"}
+    assert legacy <= set(llm.ARTEFACT_PROMPTS)
 
 
 def test_prompt_version_depends_only_on_the_named_prompts(tmp_path, monkeypatch):
@@ -50,7 +54,7 @@ def test_prompt_version_depends_only_on_the_named_prompts(tmp_path, monkeypatch)
     with (copy / "card_merge.md").open("a", encoding="utf-8") as fh:
         fh.write("\nA tuning edit.\n")
     after = {k: llm.artefact_prompt_version(k) for k in before}
-    assert {k for k in before if after[k] != before[k]} == {"card"}
+    assert {k for k in before if after[k] != before[k]} == {"card", "card_primary"}
 
 
 def test_prompt_current_accepts_legacy_only_while_prompts_are_unchanged(

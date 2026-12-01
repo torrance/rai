@@ -1100,3 +1100,133 @@ def test_refresh_dry_run_prices_the_rebuild_without_calling_a_model(built):
     assert "about 1 on the reading model" in out.output
     assert STAGES == []
     assert cards.stale_sources(built.project, built.store)  # and nothing was rebuilt
+
+
+# Source roles ---------------------------------------------------------------------
+def test_source_role_follows_the_writers_word_before_the_item_type():
+    from rai.ingest import source_role
+
+    assert source_role("book", [], {}) == "secondary"
+    assert source_role("letter", [], {}) == "primary"
+    assert source_role("newspaperArticle", [], {}) == "primary"
+    # A tag overrides the type...
+    assert source_role("newspaperArticle", ["role:secondary"], {}) == "secondary"
+    assert source_role("book", ["Role:Theory", "x"], {}) == "theory"
+    assert source_role("book", ["role:nonsense"], {}) == "secondary"
+    # ...and a sidecar overrides both.
+    assert source_role("letter", ["role:theory"], {"role": "writer_notes"}) == (
+        "writer_notes"
+    )
+    assert source_role("interview", [], {"role": "bogus"}) == "primary"
+
+
+def _set_role(built, role):
+    built.store.set_source_role(built.source["key"], role)
+    built.store.conn.commit()
+    return built.store.source("writer2024")
+
+
+def test_a_primary_source_is_read_with_the_primary_prompt(built, monkeypatch):
+    seen: list[str] = []
+
+    def spy(project, system, user, schema, think=True, retries=1, *, stage=""):
+        if stage == "reading":
+            seen.append(system)
+        return fake_chat(project, system, user, schema, think, retries, stage=stage)
+
+    source = _set_role(built, "primary")
+    # A role change alone makes the card stale: it was built as secondary.
+    assert _stale_everything(built)["cards"] == ["writer2024"]
+    assert compute(built.project).stale_reasons["card:writer2024"] == [
+        "prompt version changed",
+        "source role changed",
+    ]
+    monkeypatch.setattr(cards, "chat_json", spy)
+    cards.build_card(built.project, built.store, source, say=lambda _: None)
+    assert seen and "primary source" in seen[0]
+    card = json.loads(cards.card_json_path(built.project, "writer2024").read_text())
+    assert card["role"] == "primary"
+    assert not _stale_everything(built)["cards"]
+    assert "Source role: primary." in cards.read_card(built.project, "writer2024")
+
+
+def test_only_the_primary_prompt_stales_primary_cards(built):
+    _set_role(built, "primary")
+    cards.build_card(
+        built.project, built.store, built.store.source("writer2024"),
+        say=lambda _: None,
+    )
+    assert not _stale_everything(built)["cards"]
+    _edit(built, "card_unit_primary")
+    assert _stale_everything(built)["cards"] == ["writer2024"]
+    # Editing the secondary unit prompt does not touch a primary-source card.
+    built.prompts.joinpath("card_unit_primary.md").write_text(
+        (built.prompts / "card_unit_primary.md").read_text()
+    )
+    cards.build_card(
+        built.project, built.store, built.store.source("writer2024"),
+        say=lambda _: None,
+    )
+    assert not _stale_everything(built)["cards"]
+    _edit(built, "card_unit")
+    assert not _stale_everything(built)["cards"]
+
+
+def test_theory_sources_get_the_concept_instruction(built, monkeypatch):
+    users: list[str] = []
+
+    def spy(project, system, user, schema, think=True, retries=1, *, stage=""):
+        if stage == "reading":
+            users.append(user)
+        return fake_chat(project, system, user, schema, think, retries, stage=stage)
+
+    source = _set_role(built, "theory")
+    assert _stale_everything(built)["cards"] == ["writer2024"]  # role changed
+    monkeypatch.setattr(cards, "chat_json", spy)
+    cards.build_card(built.project, built.store, source, say=lambda _: None)
+    assert "Weight concepts over claims; record definitions precisely." in users[0]
+    assert not _stale_everything(built)["cards"]
+
+
+def test_the_writers_own_notes_are_read_like_secondary_sources(built):
+    _set_role(built, "writer_notes")
+    assert not _stale_everything(built)["cards"]  # no spurious rebuild
+
+
+def test_optional_card_fields_are_checked_and_rendered(built):
+    source = built.source
+    card = {
+        "thesis": "T.",
+        "structure": [],
+        "concepts": [],
+        "claims": [],
+        "passages": [],
+        "interlocutors": [],
+        "limits": [],
+        "method": "Close reading of platform terms of service.",
+        "framework": "Foucauldian governmentality",
+        "original_terms": [
+            {"term": "Arbeit", "gloss": "labour", "location": "para 2"},
+            {"term": "Ghost", "gloss": "nowhere", "location": "p. 999"},
+        ],
+    }
+    checked, ok, dropped, _ = cards.check_combined_card(
+        built.store, built.source["id"], card
+    )
+    assert [t["term"] for t in checked["original_terms"]] == ["Arbeit"]
+    assert dropped >= 1
+    text = cards.render_card(source, checked)
+    assert "## Approach" in text and "Method: Close reading" in text
+    assert "Framework: Foucauldian governmentality" in text
+    assert "**Arbeit**: labour (para 2)" in text and "Ghost" not in text
+    plain = cards.render_card(source, {**checked, "method": "", "framework": "",
+                                       "original_terms": []})
+    assert "Approach" not in plain and "original language" not in plain
+
+
+def test_the_sources_view_shows_each_sources_role(built):
+    from rai.notes import read_notes
+
+    _set_role(built, "primary")
+    text = read_notes(built.project, "sources")
+    assert "| Role |" in text and "| primary |" in text

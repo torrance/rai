@@ -34,3 +34,5 @@ Produce the updated source card in the same JSON shape:
   10 claims, 8 concepts, and 6 passages).
 - `"limits"`: retain existing caveats and append new ones acknowledged in the
   further units.
+- Optional `"method"`, `"framework"` and `"original_terms"`: carry them forward,
+  adding any that the new units supply (keep each term's `location` as given).

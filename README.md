@@ -244,6 +244,9 @@ rai tend --dismiss              # discard staged plan
 
 Or review interactively in chat with Peer using `/tend` (`tend_memory`).
 
+### Source roles
+Each source has a role that decides how its card is written: `primary` (letters, archives, interviews, speeches, novels and the like, read for what they contain rather than as an argument), `secondary` (scholarship, the default), `theory` (read for its concepts) or `writer_notes` (your own writing). rai guesses from the Zotero item type (letters, manuscripts, interviews, documents, artworks, films, broadcasts, statutes, cases, hearings and newspaper articles are treated as primary), but you decide: tag an item `role:primary`, `role:secondary`, `role:theory` or `role:writer_notes` in Zotero, or set `role:` in a `sources-local/` sidecar. A newspaper article may be either, so tag it. Changing a source's role rebuilds its card.
+
 ### Your Zotero reading trail
 With `[zotero] annotations = true` (the default), `rai ingest` and `rai refresh` also read your highlights, margin comments and notes from Zotero and keep them as yours (`read_annotations`, `read_notes("annotations")`). The agents cite them as "your note on p. 47 says ...". They count as evidence that you have looked at a source, but your reading status stays yours to declare.
 

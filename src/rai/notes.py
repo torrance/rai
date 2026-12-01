@@ -126,9 +126,9 @@ def _sources(project: Project) -> str:
         reading = CommitmentsStore(project).reading_statuses(store)
         cited = _citation_counts(project)
         lines = [
-            "| Cite key | Author (year) | Title | Kind | Blocks / pages | "
+            "| Cite key | Author (year) | Title | Kind | Role | Blocks / pages | "
             "Writer's reading | Cited |",
-            "| --- | --- | --- | --- | --- | --- | --- |",
+            "| --- | --- | --- | --- | --- | --- | --- | --- |",
         ]
         for source in rows:
             counts = store.conn.execute(
@@ -146,6 +146,7 @@ def _sources(project: Project) -> str:
                 f"{authors} ({year})",
                 source["title"] or "-",
                 source["kind"] or "-",
+                str(source["role"] or "secondary"),
                 size,
                 status,
                 str(cited.get(source["cite_key"], 0) or "-"),

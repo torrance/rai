@@ -100,6 +100,22 @@ UNIT_SCHEMA: dict[str, Any] = {
             },
         },
         "limits": {"type": "array", "items": {"type": "string"}},
+        # Optional: what a humanities reader wants to know about how a text
+        # argues, and terms it keeps in another language.
+        "method": {"type": "string"},
+        "framework": {"type": "string"},
+        "original_terms": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "term": {"type": "string"},
+                    "gloss": {"type": "string"},
+                    "location": {"type": "string"},
+                },
+                "required": ["term", "gloss", "location"],
+            },
+        },
     },
     "required": ["summary", "claims", "concepts", "passages", "interlocutors"],
 }
@@ -125,6 +141,9 @@ COMBINE_SCHEMA: dict[str, Any] = {
         "passages": UNIT_SCHEMA["properties"]["passages"],
         "interlocutors": UNIT_SCHEMA["properties"]["interlocutors"],
         "limits": {"type": "array", "items": {"type": "string"}},
+        "method": {"type": "string"},
+        "framework": {"type": "string"},
+        "original_terms": UNIT_SCHEMA["properties"]["original_terms"],
     },
     "required": ["thesis", "structure", "concepts", "claims", "passages"],
 }
@@ -384,10 +403,14 @@ def _location_ok(
     return not (last < unit["first_block"] or first > unit["last_block"])
 
 
+# Entries that carry a location, which must resolve to a real place in the text.
+CHECKED_FIELDS = ("claims", "concepts", "passages", "interlocutors", "original_terms")
+
+
 def _entry_count(output: dict[str, Any]) -> int:
     return sum(
         len(output.get(field, []))
-        for field in ("claims", "concepts", "passages", "interlocutors")
+        for field in CHECKED_FIELDS
     )
 
 
@@ -395,7 +418,7 @@ def _check_entries(
     store: Store, source_id: int, output: dict[str, Any], unit: dict | None = None
 ) -> tuple[int, int]:
     ok = dropped = 0
-    for field in ("claims", "concepts", "passages", "interlocutors"):
+    for field in CHECKED_FIELDS:
         kept = []
         for entry in output.get(field, []):
             if _location_ok(store, source_id, entry.get("location", ""), unit):
@@ -481,10 +504,27 @@ def render_card(source: Any, card: dict[str, Any]) -> str:
         quote = f' Quote: "{p["quote"]}"' if p.get("quote") else ""
         return f"{p['location']}: {p['what']} Why it matters: {p['why']}.{quote}"
 
+    approach = "\n".join(
+        f"- {label}: {card[key].strip()}"
+        for label, key in (("Method", "method"), ("Framework", "framework"))
+        if str(card.get(key, "")).strip()
+    )
+    terms = card.get("original_terms") or []
+    extras = []
+    if approach:
+        extras.append("## Approach\n" + approach)
+    if terms:
+        extras.append(
+            "## Terms in the original language\n"
+            + _bullets(
+                terms, lambda t: f"**{t['term']}**: {t['gloss']} ({t['location']})"
+            )
+        )
     return "\n\n".join(
         [
             f"# {source['title']}",
             f"## Thesis\n{card.get('thesis', '').strip()}",
+            *extras,
             "## Structure\n| Part | Locations | What it argues |\n| --- | --- | --- |\n"
             + rows,
             "## Key concepts\n"
@@ -535,6 +575,41 @@ def render_project_note(note_data: dict[str, Any]) -> str:
 
 
 # Pipeline --------------------------------------------------------------------
+def card_role(source: Any) -> str:
+    """How a source is read: `primary`, `theory` or (for everything else,
+    including the writer's own notes) `secondary`."""
+    try:
+        role = str(source["role"] or "")
+    except (KeyError, IndexError, TypeError):
+        role = ""
+    return role if role in {"primary", "theory"} else "secondary"
+
+
+def card_prompt_kinds(source: Any) -> tuple[str, str]:
+    """The (unit, card) artefact kinds whose prompts a source's card is built from."""
+    if card_role(source) == "primary":
+        return "unit_primary", "card_primary"
+    return "unit", "card"
+
+
+THEORY_NOTE = "Weight concepts over claims; record definitions precisely."
+
+
+def unit_cache_version(unit_kind: str, role: str) -> str:
+    """The version stamped on a unit reading. A theory text is read with an extra
+    instruction, so its readings must not be reused for a differently-read source
+    (or the other way round)."""
+    return artefact_prompt_version(unit_kind) + ("+theory" if role == "theory" else "")
+
+
+def unit_cache_valid(stored: str | None, unit_kind: str, role: str) -> bool:
+    if stored is None:
+        return False
+    theory = stored.endswith("+theory")
+    base = stored[: -len("+theory")] if theory else stored
+    return theory == (role == "theory") and prompt_current(base, unit_kind)
+
+
 def _source_header(source: Any) -> str:
     authors = ", ".join(authors_list(source)) or "unknown author"
     return f"{source['title']} by {authors} ({source['year'] or 'n.d.'})"
@@ -637,7 +712,11 @@ def build_card(
         project.limits.unit_max_tokens,
         project.limits.single_unit_tokens,
     )
-    system_unit = load_prompt("card_unit")
+    role = card_role(source)
+    unit_kind, card_kind = card_prompt_kinds(source)
+    system_unit = load_prompt(
+        "card_unit_primary" if unit_kind == "unit_primary" else "card_unit"
+    )
     outputs: list[dict[str, Any]] = []
     checked = dropped_total = 0
     for n, unit in enumerate(units):
@@ -647,7 +726,7 @@ def build_card(
         if (
             reuse_units
             and cached
-            and prompt_current(cached["prompt_version"], "unit")
+            and unit_cache_valid(cached["prompt_version"], unit_kind, role)
             and same_model(cached["model"], project.models.reading)
             and cached["first_block"] == unit["first_block"]
             and cached["last_block"] == unit["last_block"]
@@ -662,7 +741,9 @@ def build_card(
         )
         user = (
             f"Source: {_source_header(source)}\n"
-            f"Unit {n + 1} of {len(units)}: {unit['title']} ({unit['loc_label']})\n\n"
+            f"Unit {n + 1} of {len(units)}: {unit['title']} ({unit['loc_label']})\n"
+            + (f"{THEORY_NOTE}\n" if role == "theory" else "")
+            + "\n"
             + render_xml_block(
                 "primary_source_unit",
                 marked_text(unit["blocks"]),
@@ -692,7 +773,7 @@ def build_card(
                 unit["last_block"],
                 unit["title"],
                 json.dumps(output),
-                artefact_prompt_version("unit"),
+                unit_cache_version(unit_kind, role),
                 model_identity(project.models.reading),
             ),
         )
@@ -737,7 +818,8 @@ def build_card(
         "kind": source["kind"],
         "source_hash": "sha256:" + (source["file_sha256"] or "")[:16],
         "model": card_model_signature(project),
-        "prompt_version": artefact_prompt_version("card"),
+        "prompt_version": artefact_prompt_version(card_kind),
+        "role": role,
         "generated": now()[:10],
         "checks": checks,
     }
@@ -750,7 +832,7 @@ def build_card(
         "card",
         {"source": source["file_sha256"] or ""},
         card_model_signature(project),
-        artefact_prompt_version("card"),
+        artefact_prompt_version(card_kind),
     )
     _index_card(project, store, source, combined)
     build_project_note(project, store, source, card_record, say=say)
@@ -936,8 +1018,11 @@ def stale_card_details(project: Project, store: Store) -> list[tuple[Any, list[s
         reasons = []
         if hashes.get("source") != (source["file_sha256"] or ""):
             reasons.append("source file changed")
-        if not prompt_current(note["prompt_version"], "card"):
+        if not prompt_current(note["prompt_version"], card_prompt_kinds(source)[1]):
             reasons.append("prompt version changed")
+        built_role = read_json(json_file).get("role", "secondary")
+        if built_role != card_role(source):
+            reasons.append("source role changed")
         if note["model"] != card_model_signature(project):
             reasons.append("card model changed")
         if reasons:
@@ -1012,11 +1097,13 @@ def card_diff(project: Project, cite_key: str) -> str:
 
 def read_card(project: Project, cite_key: str, part: str = "both") -> str:
     reading = CommitmentsStore(project).reading_statuses().get(cite_key)
+    role = read_json(card_json_path(project, cite_key)).get("role")
     out = [
         "Writer's reading status: "
         + (reading["status"] if reading else "not read")
         + (f" ({reading['note']})" if reading and reading["note"] else "")
         + ". Reading status records only what the writer has read."
+        + (f" Source role: {role}." if role else "")
     ]
     if part in {"general", "both"}:
         json_file = card_json_path(project, cite_key)
