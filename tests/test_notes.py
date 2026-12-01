@@ -760,8 +760,30 @@ def test_a_fresh_note_is_not_crowded_out_by_open_threads(project):
     note(project, title="Fresh concept note", kind="concept_note")
     text = build_brief(project)
     assert "Fresh concept note" in text
+    # Nothing else is waiting, so the cap does not leave the slots empty: the note
+    # and seven threads fill the eight places.
+    assert text.count("<note ") == 8
+    assert sum(1 for i in range(10) if f"Thread {i}" in text) == 7
+
+
+def test_open_issues_are_capped_while_other_notes_are_waiting(project):
+    for i in range(10):
+        note(project, title=f"Thread {i}", kind="thread")
+    for i in range(10):
+        note(project, title=f"Concept {i}", kind="concept_note")
+    text = build_brief(project)
+    assert text.count("<note ") == 8
     assert sum(1 for i in range(10) if f"Thread {i}" in text) <= 3
-    assert text.count("<note ") == 4  # the note, three threads, and nothing else
+    assert "Concept 9" in text  # the newest note
+
+
+def test_the_newest_note_is_kept_when_threads_fill_the_rest(project):
+    _episode(project, title="Session", left_off="Done.")
+    for i in range(10):
+        note(project, title=f"Thread {i}", kind="thread")
+    note(project, title="Saved after the session", kind="concept_note")
+    text = build_brief(project)
+    assert "Saved after the session" in text and text.count("<note ") == 8
 
 
 def test_the_newest_note_shows_even_when_older_ones_score_higher(project):

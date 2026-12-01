@@ -333,9 +333,11 @@ class ContextCompiler:
     def _pick_notes(self, ranked: list, limit: int) -> list:
         """Choose the notes to show from a best-first list.
 
-        At most three tensions or threads (they are open issues, and there can be
-        many), and always the newest note if it was made since the last session
-        summary, so something saved this session appears on the next turn.
+        At most three tensions or threads while other notes are waiting (they are open
+        issues, and there can be many); any slots left over go to further open issues,
+        so the cap never leaves the briefing's room empty. Always the newest note if
+        it was made since the last session summary, so something saved this session
+        appears on the next turn.
         """
         if limit <= 0 or not ranked:
             return []
@@ -354,6 +356,13 @@ class ContextCompiler:
                     continue
                 issues += 1
             chosen.append(node)
+        # The cap keeps open issues from crowding other notes out; it is not a reason
+        # to leave slots empty. Fill what is left with the issues it skipped.
+        for node in ranked:
+            if len(chosen) >= limit:
+                break
+            if node not in chosen:
+                chosen.append(node)
         order = {n.id: i for i, n in enumerate(ranked)}
         return sorted(chosen[:limit], key=lambda n: order[n.id])
 
