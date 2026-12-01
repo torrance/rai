@@ -13,7 +13,10 @@
       "rai": {
         "type": "local",
         "command": {{RAI_COMMAND_JSON}},
-        "codemode": false
+        "codemode": false,
+        // Long tools (deep_read, refresh_card on a long book) need minutes, not
+        // seconds. Milliseconds: 2 minutes to start (a cold `uv run`), 15 to run.
+        "timeout": { "startup": 120000, "execution": 900000 }
       },
       "zotero": {
         "type": "local",

@@ -301,6 +301,8 @@ rai show pending_tend
 ## Troubleshooting
 
 - **`Needs OCR` / `low_text`:** Run `ocrmypdf in.pdf out.pdf`, re-attach in Zotero, and run `rai ingest`.
+- **A tool call times out (`refresh_card`, `deep_read`):** OpenCode cuts a tool call off after the `timeout.execution` set for the `rai` server in `opencode.jsonc` (15 minutes by default here). For `refresh_card` on a very long book, run `rai cards <KEY>` in a terminal instead: unit readings already done are kept, so a rerun resumes. For `deep_read`, lower `[limits] deep_read_max_units` in `rai.toml`, or raise `timeout.execution` (milliseconds) for the `rai` server. If you edited `opencode.jsonc` by hand, `rai sync` writes `opencode.jsonc.rai-new` beside it with the current settings; merge the `timeout` line from it.
+- **First command after starting OpenCode says "No MCP servers configured":** OpenCode starts a background service on first use, and the servers connect about 20 seconds later. Wait and try again; nothing is wrong.
 - **Stale notes or embedding mismatch:** Run `rai refresh` for stale cards/maps or `rai ingest --reembed` after changing `[models].embedding`.
 - **OpenCode rejects config (`V2 permissions...`):** You have OpenCode v1 on PATH; uninstall it and install OpenCode v2.
 - **Unrecorded commitments:** Ask the agent to confirm or run `/wrap`; verify via `rai show decisions` / `rai show objections`.

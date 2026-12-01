@@ -667,3 +667,55 @@ def test_a_stray_env_above_the_writing_directory_is_ignored(tmp_path, monkeypatc
 
     assert os.environ.get("RAI_WRITING_KEY") == "ok"
     assert os.environ.get("RAI_STRAY_KEY") is None
+
+
+def test_the_rai_server_gets_explicit_timeouts_and_the_others_do_not(project):
+    config = jsonc.load(project.root / "opencode.jsonc")
+    servers = config["mcp"]["servers"]
+    assert servers["rai"]["timeout"] == {"startup": 120000, "execution": 900000}
+    # Not the deprecated integer forms, and not on the servers rai does not own.
+    assert "timeout" not in config["mcp"]
+    assert "experimental" not in config
+    assert "timeout" not in servers["zotero"] and "timeout" not in servers["papers"]
+
+
+def _older_opencode_jsonc(project):
+    """Make the project look as if it was generated before the timeouts existed:
+    the file without them, recorded as exactly what rai last wrote."""
+    import json as json_module
+
+    from rai import render
+
+    path = project.root / "opencode.jsonc"
+    drop = ("timeout", "Long tools", "seconds. Milliseconds")
+    older = "\n".join(
+        line for line in path.read_text().splitlines()
+        if not any(word in line for word in drop)
+    ).replace('"codemode": false,\n', '"codemode": false\n', 1)
+    path.write_text(older)
+    records = render._load_records(project)
+    records["opencode.jsonc"] = {"sha": render._sha(older), "body": ""}
+    render._records_path(project).write_text(json_module.dumps({"files": records}))
+    assert "timeout" not in jsonc.load(path)["mcp"]["servers"]["rai"]
+    return path
+
+
+def test_sync_brings_the_timeouts_to_an_untouched_existing_project(project):
+    from rai.render import sync_project
+
+    path = _older_opencode_jsonc(project)
+    sync_project(project)
+    rai = jsonc.load(path)["mcp"]["servers"]["rai"]
+    assert rai["timeout"] == {"startup": 120000, "execution": 900000}
+    assert not (project.root / "opencode.jsonc.rai-new").exists()
+
+
+def test_a_hand_edited_opencode_jsonc_gets_the_timeouts_beside_it(project):
+    from rai.render import sync_project
+
+    path = _older_opencode_jsonc(project)
+    path.write_text(path.read_text() + "\n// my own note\n")  # edited by hand
+    sync_project(project)
+    assert "timeout" not in jsonc.load(path)["mcp"]["servers"]["rai"]
+    fresh = jsonc.load(project.root / "opencode.jsonc.rai-new")
+    assert fresh["mcp"]["servers"]["rai"]["timeout"]["execution"] == 900000
