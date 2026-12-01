@@ -194,3 +194,18 @@ Three focused OpenCode commands ship in `.opencode/commands/`:
 | `render.py` | Project template renderer (`opencode.jsonc`, agent frontmatter, hook) and three-way `rai sync` |
 | `status.py` | Project health diagnostics (staleness, OCR flags, unverified evidence, tend backlog) |
 | `jsonc.py` | JSON-with-comments parser for `opencode.jsonc` |
+
+---
+
+## Open item: does OpenCode re-read the briefing mid-session? (unverified)
+
+The briefing is loaded through OpenCode's `instructions` setting, and rai rebuilds
+`.rai/brief.md` after tools such as `save_note`, `record_decision` and
+`wrap_session`. Whether OpenCode re-reads an instruction file during a session has
+not been verified. If it does not, those rebuilds are invisible until the next
+session; if it does, each rebuild invalidates prompt caching.
+
+To find out: start a session, call `save_note` with a distinctive title, then ask
+the agent to quote the line of its briefing that lists that note. If it cannot,
+stop rebuilding the briefing from the MCP tools (keep it in `rai open`, which
+always rebuilds) and rely on `read_notes("brief")`; record the finding here.

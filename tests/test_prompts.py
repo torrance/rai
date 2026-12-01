@@ -104,6 +104,9 @@ def test_context_compiler_produces_well_formed_xml_with_pending_tend(project):
             ],
         ),
     )
+    project.project_md.write_text(
+        "# T\n\n## Thesis\nPlatforms are less flexible than claimed.\n"
+    )
     xml_text = build_brief(project)
     root = ET.fromstring(xml_text)
     assert root.tag == "session_briefing"

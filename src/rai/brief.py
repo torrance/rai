@@ -12,15 +12,12 @@ import re
 from html import escape
 from pathlib import Path
 
-from .cards import read_json
+from .cards import open_questions, read_json
 from .config import Project, estimate_tokens
 from .manuscript import chapter_json_path, draft_files
-from .memory import CommitmentsStore, KnowledgeStore, NodeLifecycle
+from .memory import CommitmentsStore, KnowledgeStore, NodeKind, NodeLifecycle
 from .provenance import (
-    EpistemicStatus,
     Origin,
-    Provenance,
-    VoiceOwner,
     agent_memory_provenance,
     pipeline_summary_provenance,
     render_xml_block,
@@ -31,6 +28,12 @@ from .status import Status, compute
 from .tending import pending_tend_plan
 
 BUDGET_TOKENS = 3000
+PLACEHOLDER_THESIS = "One paragraph: what you intend to argue"
+
+
+def _esc(text: str) -> str:
+    """Escape element content. Quotes need no escaping there and cost tokens."""
+    return escape(text, quote=False)
 
 
 def _stale_summary(status: Status) -> str:
@@ -91,33 +94,44 @@ class ContextCompiler:
         self.knowledge = KnowledgeStore(project)
 
     def _how_to_read_block(self) -> str:
-        prov = Provenance(
-            origin=Origin.PROJECT_SPEC,
-            epistemic_status=EpistemicStatus.AUTHORITATIVE,
-            voice=VoiceOwner.WRITER,
-        )
         body = "\n".join(
             [
-                "Generated deterministically by rai from canonical records; "
-                "orientation, not primary evidence.",
-                "- origin='writer_prose' / 'writer_record': authoritative writer "
-                "text, decisions, and writer reading log.",
-                "- origin='pipeline_summary' (epistemic_status='orientation_only'): "
-                "lossy model summaries of drafts or sources; never primary evidence "
-                "or a record of what the writer has read.",
-                "- origin='agent_memory' (epistemic_status='synthesis'): assistant "
-                "episodes and working-memory nodes (K*); verify claims with "
-                "read_location / deep_read and quotes with verify_quote.",
+                "Compiled by rai from the project's records: orientation, not "
+                "evidence. Lossy model summaries (pipeline_summary, "
+                "orientation_only) are never primary evidence or a record of what "
+                "the writer has read.",
+                "writer_prose / writer_record is the writer's own word; "
+                "agent_memory is an agent's synthesis (K* notes, episodes, "
+                "objections).",
+                "Confirm anything about a source with read_location / deep_read, "
+                "and quotes with verify_quote.",
             ]
         )
-        return render_xml_block("how_to_read", body, provenance=prov)
+        return render_xml_block("how_to_read", body, origin=Origin.HARNESS.value)
 
     def _thesis_block(self, project_md: str) -> str:
         thesis = _section(project_md, "Thesis") or _first_paragraph(project_md)
+        if not thesis or thesis.startswith(PLACEHOLDER_THESIS):
+            return render_xml_block(
+                "writer_thesis",
+                "project.md has no thesis yet (it still has the template text).",
+            )
         return render_xml_block(
             "writer_thesis",
-            escape(_clip(thesis or "project.md has no thesis yet.", 1200)),
+            _esc(_clip(thesis, 1200)),
             provenance=writer_prose_provenance(),
+        )
+
+    def _open_questions_block(self) -> str | None:
+        questions = open_questions(self.project)
+        if not questions:
+            return None
+        items = [
+            render_xml_block("question", _esc(_clip(text, 300)), id=qid)
+            for qid, text in questions
+        ]
+        return render_xml_block(
+            "open_questions", "\n".join(items), provenance=writer_prose_provenance()
         )
 
     def _draft_lines(self) -> list[str]:
@@ -134,7 +148,7 @@ class ContextCompiler:
             lines.append(
                 render_xml_block(
                     "draft",
-                    escape(first),
+                    _esc(first),
                     file=self.project.rel(path),
                     words=str(data.get("words", "?")),
                 )
@@ -142,7 +156,7 @@ class ContextCompiler:
         return lines
 
     def _draft_map_block(self, lines: list[str], *, truncated: bool = False) -> str:
-        prov = pipeline_summary_provenance(stage="manuscript")
+        prov = pipeline_summary_provenance(stage="manuscript", warning=None)
         if not lines:
             content = (
                 "(more in the manuscript map)" if truncated else "No draft files yet."
@@ -155,7 +169,7 @@ class ContextCompiler:
         return render_xml_block("draft_map", content, provenance=prov)
 
     def _library_block(self, status: Status, corpus_json: dict) -> str:
-        prov = pipeline_summary_provenance(stage="corpus_map")
+        prov = pipeline_summary_provenance(stage="corpus_map", warning=None)
         themes = [
             t.get("name", "")
             for t in (corpus_json.get("themes") or [])
@@ -164,12 +178,12 @@ class ContextCompiler:
         inventory = str(corpus_json.get("inventory") or "").strip() or (
             f"{status.sources} source{'s' if status.sources != 1 else ''} indexed."
         )
-        lines = [render_xml_block("inventory", escape(inventory))]
+        lines = [render_xml_block("inventory", _esc(inventory))]
         assessment = str(corpus_json.get("overview") or "").strip()
         if assessment:
-            lines.append(render_xml_block("coverage_assessment", escape(assessment)))
+            lines.append(render_xml_block("coverage_assessment", _esc(assessment)))
         if themes:
-            lines.append(render_xml_block("themes", escape("; ".join(themes))))
+            lines.append(render_xml_block("themes", _esc("; ".join(themes))))
         return render_xml_block("library_inventory", "\n".join(lines), provenance=prov)
 
     def _reading_log_block(self, status: Status) -> str:
@@ -187,7 +201,7 @@ class ContextCompiler:
             line = "Writer only: none recorded; every source counts as not read."
         return render_xml_block(
             "writer_reading_log",
-            escape(line),
+            _esc(line),
             provenance=writer_record_provenance(),
         )
 
@@ -211,39 +225,165 @@ class ContextCompiler:
                 + ", ".join(status.unknown_citations)
             )
         lines.append(f"- {_stale_summary(status)}")
-        return render_xml_block("state", escape("\n".join(lines)))
-
-    def _working_memory_block(self) -> str:
-        nodes = self.knowledge.nodes_state()
-        active = sum(
-            1 for n in nodes.values() if n.lifecycle == NodeLifecycle.ACTIVE
-        )
-        inactive = sum(
-            1 for n in nodes.values() if n.lifecycle != NodeLifecycle.ACTIVE
-        )
-        if active or inactive:
-            line = f"- {active} active"
-            if inactive:
-                line += f", {inactive} archived/superseded"
-            line += '. read_notes("notes") to survey; search_notes to find one.'
-        else:
-            line = "- No working notes yet."
         return render_xml_block(
-            "working_memory",
-            escape(line),
-            provenance=agent_memory_provenance(),
+            "state", _esc("\n".join(lines)), origin=Origin.HARNESS.value
+        )
+
+    def _changed_cite_keys(self, since: str) -> set[str]:
+        """Cite keys used in drafts that were mapped on or after ``since``."""
+        if not since:
+            return set()
+        changed_files = {
+            self.project.rel(path)
+            for path in draft_files(self.project)
+            if str(read_json(chapter_json_path(self.project, path)).get("mapped", ""))
+            >= since
+        }
+        index = read_json(self.project.state_dir / "citations.json")
+        return {
+            key
+            for key, uses in index.items()
+            if isinstance(uses, dict) and changed_files & set(uses)
+        }
+
+    def _ranked_notes(self) -> list:
+        """Durable notes most worth surfacing, most important first."""
+        nodes = [
+            n
+            for n in self.knowledge.nodes_state().values()
+            if n.lifecycle == NodeLifecycle.ACTIVE and n.kind != NodeKind.EPISODE
+        ]
+        episodes = self.knowledge.episodes()
+        touched = self._changed_cite_keys(episodes[0]["date"] if episodes else "")
+        question_ids = {qid.lower() for qid, _ in open_questions(self.project)}
+
+        def linked(node) -> bool:
+            return any(
+                label.split(":", 1)[0].strip().lower() in question_ids
+                for label in node.links.get("questions", [])
+            )
+
+        nodes.sort(
+            key=lambda n: (n.revised, int(n.id[1:]) if n.id[1:].isdigit() else 0),
+            reverse=True,
+        )  # recency, which the stable sort below keeps within each rank
+        nodes.sort(
+            key=lambda n: (
+                0 if n.kind in (NodeKind.TENSION, NodeKind.THREAD) else 1,
+                0 if touched & set(n.sources) else 1,
+                0 if linked(n) else 1,
+            )
+        )
+        return nodes
+
+    def _working_memory_block(self, limit: int = 8, abstracts: bool = True) -> str:
+        nodes = self.knowledge.nodes_state().values()
+        durable = sum(
+            1
+            for n in nodes
+            if n.lifecycle == NodeLifecycle.ACTIVE and n.kind != NodeKind.EPISODE
+        )
+        sessions = sum(
+            1
+            for n in nodes
+            if n.lifecycle == NodeLifecycle.ACTIVE and n.kind == NodeKind.EPISODE
+        )
+        inactive = sum(1 for n in nodes if n.lifecycle != NodeLifecycle.ACTIVE)
+        if not (durable or sessions or inactive):
+            return render_xml_block(
+                "working_memory",
+                "- No working notes yet.",
+                provenance=agent_memory_provenance(),
+            )
+        counts = f"- {durable} durable note{'s' if durable != 1 else ''}"
+        counts += f", {sessions} session summar{'ies' if sessions != 1 else 'y'}"
+        if inactive:
+            counts += f", {inactive} archived/superseded"
+        lines = [counts]
+        shown = self._ranked_notes()[:limit]
+        for node in shown:
+            text = node.title
+            if abstracts and node.abstract:
+                text += f" — {_clip(node.abstract, 200)}"
+            lines.append(
+                render_xml_block(
+                    "note", _esc(text), id=node.id, kind=node.kind.value,
+                    author=node.author,
+                )
+            )
+        if durable > len(shown):
+            lines.append(f"({durable - len(shown)} more.)")
+        lines.append('read_notes("notes") to survey; search_notes to find one.')
+        return render_xml_block(
+            "working_memory", "\n".join(lines), provenance=agent_memory_provenance()
+        )
+
+    def _objections_block(self, limit: int = 5) -> str | None:
+        items = self.commitments.list_objections(status="unresolved")
+        if not items:
+            return None
+        items.sort(key=lambda o: not o["draft_changed_since"])
+        lines = [
+            render_xml_block(
+                "objection",
+                _esc(_clip(o["summary"], 200)),
+                id=o["id"],
+                file=o["file"],
+                paras=o["paras"],
+                status=o["status"],
+                draft_changed="yes" if o["draft_changed_since"] else "",
+            )
+            for o in items[:limit]
+        ]
+        if len(items) > limit:
+            lines.append(f"({len(items) - limit} more: read_notes(\"objections\").)")
+        return render_xml_block(
+            "unresolved_objections",
+            "\n".join(lines),
+            provenance=agent_memory_provenance(
+                warning="Critic objections awaiting the writer's disposition."
+            ),
+        )
+
+    def _questions_for_writer_block(self) -> str | None:
+        plan = pending_tend_plan(self.project)
+        asks = [
+            op
+            for op in (plan.operations if plan else [])
+            if op.action == "ask_writer" and op.status == "pending"
+        ]
+        if not asks:
+            return None
+        lines = [
+            render_xml_block("question", _esc(_clip(op.question, 300)), op=op.op_id)
+            for op in asks
+        ]
+        return render_xml_block(
+            "questions_for_writer",
+            "\n".join(lines),
+            provenance=agent_memory_provenance(
+                warning=(
+                    "Put these to the writer. Record a decision only from their "
+                    "own answer, with record_decision."
+                )
+            ),
+            count=str(len(asks)),
         )
 
     def _pending_tend_block(self) -> str | None:
         plan = pending_tend_plan(self.project)
         if not plan:
             return None
-        pending_cnt = sum(1 for op in plan.operations if op.status == "pending")
+        pending_cnt = sum(
+            1
+            for op in plan.operations
+            if op.status == "pending" and op.action != "ask_writer"
+        )
         if not pending_cnt:
             return None
         return render_xml_block(
             "pending_tend_plan",
-            escape(
+            _esc(
                 f"Pending tend proposals: {pending_cnt} "
                 "(review via `rai tend` or `tend_memory`)."
             ),
@@ -259,7 +399,7 @@ class ContextCompiler:
             lines.append(
                 render_xml_block(
                     "decision",
-                    escape(text),
+                    _esc(text),
                     id=decision["id"],
                     refs=refs or None,
                 )
@@ -289,7 +429,7 @@ class ContextCompiler:
             lines.append(f'{len(items) - 1} earlier summaries: read_notes("sessions").')
         return render_xml_block(
             "last_episode",
-            escape("\n".join(lines)),
+            _esc("\n".join(lines)),
             provenance=agent_memory_provenance(),
             id=last["id"],
         )
@@ -308,7 +448,7 @@ class ContextCompiler:
             "- Writer decisions reach you only through conversation: record "
             "them with tools as they are made",
         ]
-        return render_xml_block("where_to_look", escape("\n".join(lines)))
+        return render_xml_block("where_to_look", _esc("\n".join(lines)))
 
     def compile(self) -> str:
         project_md = _read(self.project.project_md)
@@ -321,12 +461,21 @@ class ContextCompiler:
             self._how_to_read_block(),
             self._thesis_block(project_md),
         ]
+        if (questions := self._open_questions_block()) is not None:
+            sections.append(questions)
         draft_index = len(sections)
         sections.append(self._draft_map_block(draft_lines))
         sections.append(self._library_block(status, corpus_json))
         sections.append(self._reading_log_block(status))
         sections.append(self._state_block(status))
+        notes_index = len(sections)
         sections.append(self._working_memory_block())
+        objections_index: int | None = None
+        if (objections := self._objections_block(5)) is not None:
+            objections_index = len(sections)
+            sections.append(objections)
+        if (asks := self._questions_for_writer_block()) is not None:
+            sections.append(asks)
         if (tend := self._pending_tend_block()) is not None:
             sections.append(tend)
 
@@ -353,29 +502,85 @@ class ContextCompiler:
                 + "\n"
             )
 
+        def over() -> bool:
+            return estimate_tokens(text) > BUDGET_TOKENS
+
+        # Shrink in this order, stopping as soon as the briefing fits. The open
+        # questions are never dropped.
         text = render()
-        while estimate_tokens(text) > BUDGET_TOKENS and draft_lines:
+        while over() and draft_lines:
             draft_lines = draft_lines[:-1]
             sections[draft_index] = self._draft_map_block(draft_lines, truncated=True)
             text = render()
 
+        for limit, abstracts in ((4, True), (4, False), (0, False)):
+            if not over():
+                break
+            sections[notes_index] = self._working_memory_block(limit, abstracts)
+            text = render()
+
         if decision_index is not None:
             for limit in (120, 60):
-                if estimate_tokens(text) <= BUDGET_TOKENS:
+                if not over():
                     break
                 sections[decision_index] = self._decisions_block(decisions, limit)
                 text = render()
 
         if episode_index is not None:
             for limit in (300, 120):
-                if estimate_tokens(text) <= BUDGET_TOKENS:
+                if not over():
                     break
                 ep = self._last_episode_block(limit)
                 if ep is not None:
                     sections[episode_index] = ep
                     text = render()
 
+        if objections_index is not None and over():
+            shrunk = self._objections_block(2)
+            if shrunk is not None:
+                sections[objections_index] = shrunk
+                text = render()
+
         return text
+
+
+def since_last_session(project: Project) -> list[str]:
+    """Two lines on what changed since the last wrapped session."""
+    since = ""
+    episodes = KnowledgeStore(project).episodes()
+    if episodes:
+        since = str(episodes[0]["date"])
+    plan = pending_tend_plan(project)
+    pending = [op for op in (plan.operations if plan else []) if op.status == "pending"]
+    asks = sum(1 for op in pending if op.action == "ask_writer")
+    waiting = f"{len(pending) - asks} tending proposal(s) and {asks} question(s) wait."
+    if not since:
+        return ["No earlier session has been wrapped.", waiting]
+    ingested = rebuilt = 0
+    if project.db_path.exists():
+        from .store import Store
+
+        store = Store(project)
+        try:
+            ingested = store.conn.execute(
+                "SELECT count(*) FROM sources WHERE ingested_at >= ?", (since,)
+            ).fetchone()[0]
+            rebuilt = store.conn.execute(
+                "SELECT count(*) FROM notes WHERE kind='card' AND generated_at >= ?",
+                (since,),
+            ).fetchone()[0]
+        finally:
+            store.close()
+    drafts = sum(
+        1
+        for path in draft_files(project)
+        if str(read_json(chapter_json_path(project, path)).get("mapped", "")) >= since
+    )
+    return [
+        f"Since {since}: {ingested} source(s) ingested, {rebuilt} card(s) rebuilt, "
+        f"{drafts} draft(s) changed.",
+        waiting,
+    ]
 
 
 def build_brief(project: Project) -> str:

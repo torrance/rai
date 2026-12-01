@@ -1033,10 +1033,13 @@ def open_session() -> None:
         typer.secho(OPENCODE_INSTALL.replace("\n     ", "\n  "), fg="red")
         raise typer.Exit(1)
     binary = shutil.which("opencode")
-    if not project.brief_path.exists():
-        from .brief import build_brief
+    from .brief import build_brief, since_last_session
 
-        build_brief(project)
+    # Always rebuild: the briefing is what the session starts from, and it can
+    # be stale after edits, a refresh or a tending run since it was written.
+    build_brief(project)
+    for line in since_last_session(project):
+        say(line)
     os.chdir(project.root)
     # OpenCode takes its working directory from $PWD, which chdir doesn't update;
     # without this it would open in whatever folder you ran `rai open` from.

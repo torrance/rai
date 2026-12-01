@@ -84,7 +84,10 @@ def test_wrap_session_records_episode_and_stages_tend_plan(
     assert plan.operations[1].action == "ask_writer"
     assert "chapter 2 centres" in plan.operations[1].question
     assert compute(project).pending_tend_ops == 2
-    assert "Pending tend proposals: 2" in project.brief_path.read_text()
+    brief = project.brief_path.read_text()
+    # The planner's question is for the writer; it is not a memory proposal.
+    assert "Pending tend proposals: 1" in brief
+    assert '<questions_for_writer' in brief and "chapter 2 centres" in brief
     assert "T1 [consolidate_nodes]" in read_notes(project, "pending_tend")
 
     # Approve T1 with edits, skip T2

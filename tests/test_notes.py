@@ -348,17 +348,20 @@ def test_the_survey_and_full_node_views(project):
     assert "needs note_id" in read_notes(project, "note")
 
 
-def test_the_briefing_carries_only_a_count_and_pointer(project):
+def test_the_briefing_lists_notes_and_points_to_the_rest(project):
     brief = build_brief(project)
     assert "<working_memory " in brief
     assert "No working notes yet" in brief
     note(project)
     text = build_brief(project)
-    assert "- 1 active" in text
-    assert 'read_notes(&quot;notes&quot;)' in text or 'read_notes("notes")' in text
-    assert "Abolish markets" not in text
+    assert "1 durable note, 0 session summaries" in text
+    assert 'read_notes("notes")' in text
+    assert "Abolish markets or constrain them?" in text  # the note itself
+    assert 'id="K1"' in text and 'author="agent"' in text
     KnowledgeStore(project).archive_node("K1")
-    assert "- 0 active, 1 archived/superseded" in build_brief(project)
+    assert "0 durable notes, 0 session summaries, 1 archived/superseded" in (
+        build_brief(project)
+    )
 
 
 def test_rai_show_notes_and_history(project):
@@ -601,7 +604,8 @@ def test_save_notes_rejects_null_and_non_string_required_fields(project, fake_ol
 def test_saving_a_note_refreshes_the_brief_count(project, fake_ollama):
     server = make_server(project)
     call(server, "save_note", title="One", abstract="First gist.")
-    assert "- 1 active" in project.brief_path.read_text()
+    text = project.brief_path.read_text()
+    assert "1 durable note" in text and "First gist." in text
 
 
 # Episodes and durable notes ------------------------------------------------------
@@ -719,3 +723,110 @@ def test_rollup_command_reports_what_it_did(project):
     out = runner.invoke(app, [*args, "--older-than", "30"])
     assert out.exit_code == 0
     assert "Rolled up 2 entries in January 2026 into K3." in out.output
+
+
+# The briefing carries content ---------------------------------------------------
+def test_the_template_thesis_is_not_presented_as_the_writers(project):
+    text = build_brief(project)
+    assert "has no thesis yet (it still has the template text)" in text
+    assert "One paragraph: what you intend to argue" not in text
+    project.project_md.write_text("# T\n\n## Thesis\nRiders are not free.\n")
+    text = build_brief(project)
+    assert "Riders are not free." in text
+    import re as _re
+
+    assert _re.search(r'<writer_thesis [^>]*origin="writer_prose"', text)
+
+
+def test_the_briefing_lists_every_open_question_with_its_id(project):
+    project.project_md.write_text(
+        "# T\n\n## Thesis\nT.\n\n## Open questions\n"
+        "- [q-autonomy] How free are riders?\n- Who is deactivated?\n"
+    )
+    text = build_brief(project)
+    assert '<question id="q-autonomy">\nHow free are riders?\n</question>' in text
+    assert '<question id="Q2">\nWho is deactivated?\n</question>' in text
+    assert "<open_questions " in text and 'origin="writer_prose"' in text
+
+
+def test_notes_are_ranked_tensions_first_then_linked_then_recent(project):
+    project.project_md.write_text(
+        "# T\n\n## Open questions\n- [q-pay] How is pay set?\n"
+    )
+    note(project, title="Plain old", kind="concept_note")
+    note(project, title="Linked", kind="concept_note", links={"questions": ["q-pay"]})
+    note(project, title="Plain newest", kind="concept_note")
+    note(project, title="A tension", kind="tension")
+    text = build_brief(project)
+    titles = ("A tension", "Linked", "Plain newest", "Plain old")
+    order = [text.index(t) for t in titles]
+    assert order == sorted(order)
+
+
+def test_a_large_memory_fits_the_budget_and_never_drops_the_questions(project):
+    from rai.config import estimate_tokens
+
+    project.project_md.write_text(
+        "# T\n\n## Thesis\nT.\n\n## Open questions\n"
+        + "".join(f"- [q-{i}] Question number {i}?\n" for i in range(6))
+    )
+    for i in range(50):
+        gist = f"A fairly long gist number {i}. " * 6
+        note(project, title=f"Note {i}", abstract=gist)
+    for i in range(30):
+        _episode(project, title=f"Session {i}", left_off=f"Left off {i}.")
+    text = build_brief(project)
+    assert estimate_tokens(text) <= 3000
+    assert text.count("<note ") <= 8
+    assert "Session 7" not in text.split("<last_episode")[0]
+    for i in range(6):
+        assert f'id="q-{i}"' in text
+    assert "50 durable notes, 30 session summaries" in text
+
+
+def test_unresolved_objections_come_first_when_the_draft_has_changed(project):
+    cs = CommitmentsStore(project)
+    (project.drafts_dir / "a.md").write_text("# A\n\nOne.\n")
+    (project.drafts_dir / "b.md").write_text("# B\n\nTwo.\n")
+    cs.raise_objections("drafts/a.md", [{"paras": "1", "summary": "Quiet one"}])
+    cs.raise_objections("drafts/b.md", [{"paras": "1", "summary": "Loud one"}])
+    cs.raise_objections("drafts/a.md", [{"paras": "2", "summary": "Dismissed one"}])
+    cs.resolve_objection("O3", "dismissed")
+    (project.drafts_dir / "b.md").write_text("# B\n\nTwo, changed.\n")
+    text = build_brief(project)
+    assert "<unresolved_objections " in text
+    assert text.index("Loud one") < text.index("Quiet one")
+    assert "Dismissed one" not in text
+    assert 'draft_changed="yes"' in text
+
+
+def test_the_brief_says_its_long_warning_once_not_on_every_block(project):
+    text = build_brief(project)
+    assert text.count("Lossy machine orientation summary") == 0
+    assert text.count("warning=") == 0
+    assert text.count("<how_to_read origin=\"harness\">") == 1
+
+
+def test_rai_open_rebuilds_the_briefing_and_reports_what_changed(
+    project, monkeypatch, tmp_path
+):
+    import rai.cli as cli
+
+    monkeypatch.chdir(tmp_path)
+    started: list = []
+    monkeypatch.setattr(cli, "_opencode_info", lambda: (True, 2, "2.0.0"))
+    monkeypatch.setattr(cli.shutil, "which", lambda name: "/bin/opencode")
+    monkeypatch.setattr(cli.os, "execv", lambda binary, args: started.append(binary))
+    project.brief_path.parent.mkdir(parents=True, exist_ok=True)
+    project.brief_path.write_text("STALE BRIEF")
+    out = runner.invoke(app, ["--project", str(project.root), "open"])
+    assert out.exit_code == 0 and started == ["/bin/opencode"]
+    assert "<session_briefing" in project.brief_path.read_text()
+    assert "No earlier session has been wrapped." in out.output
+    assert "0 tending proposal(s) and 0 question(s) wait." in out.output
+
+    _episode(project, left_off="Stopped.")
+    from rai.brief import since_last_session
+
+    first = since_last_session(project)[0]
+    assert first.startswith("Since 20") and "0 source(s) ingested" in first
