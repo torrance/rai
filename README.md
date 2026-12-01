@@ -191,8 +191,8 @@ rai uses a separate model for each job, so you can spend where it matters. Each 
 | Setting | Default | What it does |
 | --- | --- | --- |
 | `[models] reading` | `opencode-go/deepseek-v4.1-flash` | Reads your sources when building source cards, and does the bounded "deep reads" Peer asks for |
-| `[models] summarising` | `opencode-go/claude-haiku-5-5` | Writes the combined card, relevance notes, the corpus and manuscript maps, and the tidy-up proposals for your notes |
-| `[models] research` | `opencode-go/gemini-4-argon` | The model behind **Peer** |
+| `[models] summarising` | `opencode-go/deepseek-v4.1-flash` | Writes the combined card, relevance notes, the corpus and manuscript maps, and the tidy-up proposals for your notes |
+| `[models] research` | `opencode-go/deepseek-v4.1-flash` | The model behind **Peer** |
 | `[models] sparring` | `opencode-go/gemini-4-argon` | The model behind **Critic** |
 | `[models] embedding` | `ollama/qwen3-embedding:8b-q4_K_M` | Turns passages into searchable meaning fingerprints (`embedding_dims = 4096`) |
 | `[ollama] host` | `http://127.0.0.1:11434` | Where rai finds Ollama |

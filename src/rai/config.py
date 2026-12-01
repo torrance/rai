@@ -37,8 +37,8 @@ OPENCODE_GO_API_KEY_ENV = "OPENCODE_API_KEY"
 OPENCODE_GO_API_KEY_ENVS = (OPENCODE_GO_API_KEY_ENV, "OPENCODE_GO_API_KEY")
 
 DEFAULT_READING_MODEL = "opencode-go/deepseek-v4.1-flash"
-DEFAULT_SUMMARISING_MODEL = "opencode-go/claude-haiku-5-5"
-DEFAULT_RESEARCH_MODEL = "opencode-go/gemini-4-argon"
+DEFAULT_SUMMARISING_MODEL = "opencode-go/deepseek-v4.1-flash"
+DEFAULT_RESEARCH_MODEL = "opencode-go/deepseek-v4.1-flash"
 DEFAULT_SPARRING_MODEL = "opencode-go/gemini-4-argon"
 DEFAULT_EMBED_MODEL = "ollama/qwen3-embedding:8b-q4_K_M"
 DEFAULT_EMBED_DIMS = 4096
