@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass, field
 
-from .cards import stale_card_details, stale_project_note_details
+from .cards import open_questions, stale_card_details, stale_project_note_details
 from .config import Project
 from .corpus_map import corpus_map_stale_reasons
 from .manuscript import (
@@ -21,6 +22,35 @@ from .memory import (
 )
 from .store import Store
 from .tending import pending_tend_plan
+
+
+def _question_warnings(project: Project, nodes: dict) -> list[str]:
+    """Open questions that links cannot rely on, and links to ones that are gone."""
+    questions = open_questions(project)
+    if not questions:
+        return []
+    out: list[str] = []
+    ids = [qid for qid, _ in questions]
+    if any(re.fullmatch(r"Q\d+", qid) for qid in ids):
+        out.append(
+            "Tag your open questions (for example `- [q-short-name] ...`) so "
+            "links survive reordering."
+        )
+    duplicates = sorted({qid for qid in ids if ids.count(qid) > 1})
+    if duplicates:
+        out.append("Open question ids used more than once: " + ", ".join(duplicates))
+    known = {qid.lower() for qid in ids}
+    for node in nodes.values():
+        if node.lifecycle != NodeLifecycle.ACTIVE:
+            continue
+        for label in node.links.get("questions", []):
+            qid = label.split(":", 1)[0].strip().lower()
+            if qid and qid not in known:
+                out.append(
+                    f"{node.id} links to open question {label.split(':', 1)[0]}, "
+                    "which is not in project.md (any more)."
+                )
+    return out
 
 
 @dataclass
@@ -43,6 +73,7 @@ class Status:
     notes_with_unverified_evidence: list[str] = field(default_factory=list)
     note_index_problem: str = ""
     unknown_citations: list[str] = field(default_factory=list)
+    question_warnings: list[str] = field(default_factory=list)
 
     @property
     def stale_notes(self) -> list[str]:
@@ -167,6 +198,7 @@ def compute(project: Project) -> Status:
             }
         )
         s.note_index_problem = knowledge_index_problem(project, store)
+        s.question_warnings = _question_warnings(project, nodes)
         return s
     finally:
         store.close()

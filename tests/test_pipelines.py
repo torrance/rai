@@ -749,7 +749,7 @@ def test_project_md_is_passed_whole_and_invalidates_project_notes(
 
 def test_open_questions_heading_is_case_insensitive(project):
     project.project_md.write_text("# T\n\n## Open Questions\n- Why?\n")
-    assert cards.open_questions(project) == ["Why?"]
+    assert cards.open_question_texts(project) == ["Why?"]
 
 
 def test_open_questions_keeps_sub_bullets_and_stops_at_prose(project):
@@ -769,7 +769,7 @@ def test_open_questions_keeps_sub_bullets_and_stops_at_prose(project):
         "## Next section\n"
         "- Not a question\n"
     )
-    assert cards.open_questions(project) == [
+    assert cards.open_question_texts(project) == [
         "What is the central claim?",
         "How does it relate to the debate?",
         "For each utopia: What political tradition is it from? "
@@ -868,3 +868,122 @@ def test_manuscript_map_with_no_chapters_is_stale(project):
     manuscript.build_manuscript(project, say=lambda _: None)
     assert not map_path.exists()
     assert not json_path.exists()
+
+
+# Stable open-question ids -------------------------------------------------------
+TAGGED = (
+    "# T\n\n## Open questions\n"
+    "- [q-autonomy] How free are riders?\n"
+    "- Who is deactivated?\n"
+    "- [q-pay] How is pay set?\n"
+)
+
+
+def test_tagged_questions_keep_their_ids_when_reordered(project):
+    project.project_md.write_text(TAGGED)
+    assert cards.open_questions(project) == [
+        ("q-autonomy", "How free are riders?"),
+        ("Q2", "Who is deactivated?"),
+        ("q-pay", "How is pay set?"),
+    ]
+    project.project_md.write_text(
+        "# T\n\n## Open questions\n"
+        "- A new first question\n"
+        "- [q-pay] How is pay set?\n"
+        "- Who is deactivated?\n"
+        "- [q-autonomy] How free are riders?\n"
+    )
+    ids = dict((text, qid) for qid, text in cards.open_questions(project))
+    assert ids["How is pay set?"] == "q-pay"
+    assert ids["How free are riders?"] == "q-autonomy"
+    assert ids["Who is deactivated?"] == "Q3"  # positions shift; tags do not
+    assert cards.open_question_texts(project)[0] == "A new first question"
+
+
+def test_models_are_shown_the_question_ids(project, fake_ollama, monkeypatch):
+    project.project_md.write_text(TAGGED)
+    (project.sources_local_dir / "r.md").write_text(SAMPLE)
+    (project.sources_local_dir / "r.md.yaml").write_text("cite_key: writer2024\n")
+    ingest_local(project, say=lambda _: None)
+    store = Store(project)
+    source = store.source("writer2024")
+    seen: list[str] = []
+
+    def capture(project, system, user, schema, think=True, retries=1, *, stage=""):
+        seen.append(user)
+        return {"relevance": [], "overall": "o"}
+
+    monkeypatch.setattr(cards, "chat_json", capture)
+    cards.build_project_note(
+        project,
+        store,
+        source,
+        card_record={"card": {"thesis": "t"}},
+        say=lambda _: None,
+    )
+    assert "q-autonomy: How free are riders?" in seen[0]
+    assert "Q2: Who is deactivated?" in seen[0]
+    assert "q-pay: How is pay set?" in seen[0]
+
+
+def test_untagged_questions_hash_as_before_so_existing_notes_stay_current(project):
+    project.project_md.write_text("# T\n\n## Open questions\n- One?\n- Two?\n")
+    qs = cards.open_questions(project)
+    assert cards.questions_digest_text(qs) == "One?\nTwo?"
+    project.project_md.write_text(TAGGED)
+    assert cards.questions_digest_text(cards.open_questions(project)).startswith(
+        "q-autonomy: "
+    )
+
+
+def test_retagging_a_question_makes_project_notes_stale(built):
+    assert not _stale_everything(built)["project_notes"]
+    built.project.project_md.write_text(
+        "# T\n\n## Open questions\n- [q-flex] Is it flexible?\n"
+    )
+    stale = _stale_everything(built)
+    assert stale["project_notes"] == ["writer2024"] and stale["corpus_map"]
+
+
+def test_status_warns_about_untagged_questions_and_dangling_links(project):
+    from rai.memory import KnowledgeStore
+
+    project.project_md.write_text(TAGGED)
+    ks = KnowledgeStore(project)
+    ks.create_node(title="Fine", abstract="a.", links={"questions": ["q-pay", "Q2"]})
+    ks.create_node(
+        title="Dangling",
+        abstract="a.",
+        links={"questions": ["q-gone", "Q9: free text", "q-autonomy"]},
+    )
+    warnings = compute(project).question_warnings
+    assert any("Tag your open questions" in w for w in warnings)
+    assert any("K2 links to open question q-gone" in w for w in warnings)
+    assert any("K2 links to open question Q9" in w for w in warnings)
+    assert not any("K1 links" in w or "q-autonomy" in w for w in warnings)
+
+    project.project_md.write_text(
+        "# T\n\n## Open questions\n- [q-pay] How is pay set?\n- [q-pay] Again?\n"
+    )
+    warnings = compute(project).question_warnings
+    assert not any("Tag your open questions" in w for w in warnings)
+    assert any("used more than once: q-pay" in w for w in warnings)
+
+
+def test_question_links_accept_tags_and_still_upper_case_positions(project):
+    from rai.memory import KnowledgeStore
+
+    res = KnowledgeStore(project).create_node(
+        title="T",
+        abstract="a.",
+        links={"questions": ["q4", "Q-Autonomy", "q-autonomy", "q1: free label"]},
+    )
+    assert KnowledgeStore(project).node(res["id"]).links["questions"] == [
+        "Q4",
+        "q-autonomy",
+        "q1: free label",
+    ]
+
+
+def test_new_project_template_shows_a_tagged_question(project):
+    assert cards.open_questions(project)[0][0] == "q-example"

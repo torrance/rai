@@ -1275,8 +1275,15 @@ def _normalise_links(links: Any, known_nodes: set[str]) -> dict[str, list[str]]:
             continue
         values = _strings(raw_vals)
         if canonical == "questions":
+            # Positional ids are upper-cased (Q3); tag ids (q-autonomy) are
+            # lower-case; anything else is a free label and kept as written.
             values = [
-                v.upper() if re.fullmatch(r"[Qq]\d+", v) else v for v in values
+                v.upper()
+                if re.fullmatch(r"[Qq]\d+", v)
+                else v.lower()
+                if re.fullmatch(r"[A-Za-z][A-Za-z0-9-]{1,40}", v)
+                else v
+                for v in values
             ]
         else:
             values = [v.upper() for v in values]

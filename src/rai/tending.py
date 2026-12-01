@@ -387,7 +387,7 @@ def _project_context(project: Project) -> dict[str, Any]:
     return {
         "thesis": thesis,
         "open_questions": [
-            {"id": f"Q{i}", "text": q} for i, q in enumerate(open_questions(project), 1)
+            {"id": qid, "text": text} for qid, text in open_questions(project)
         ],
     }
 

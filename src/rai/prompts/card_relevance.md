@@ -8,12 +8,13 @@ see which open questions the text speaks to and where to read in full.
 
 <domain_glossary>
 - **project.md**: The writer's own project specification (thesis, audience,
-  outline, scope notes, and numbered open questions `Q1`, `Q2`, ...).
+  outline, scope notes, and open questions, each with an id).
 - **Source card**: A pipeline-generated structured summary of one indexed source.
   It is an orientation map, not evidence of what the writer believes or has
   read.
 - **Open questions**: Explicit research questions extracted from `project.md`
-  and labelled `Q1`, `Q2`, etc.
+  and labelled with an id: a short tag such as `q-autonomy`, or a position
+  such as `Q3`.
 </domain_glossary>
 
 <epistemic_boundary>
@@ -21,14 +22,16 @@ see which open questions the text speaks to and where to read in full.
   about what the source argues.
 - Treat the source card strictly as an orientation summary of what the source
   says, never as a record of whether the writer has read or endorsed it.
-- Answer ONLY for the numbered open questions supplied (`Q1`, `Q2`, ...). Skip
+- Answer ONLY for the open questions supplied. Copy each question's id exactly
+  as given (for example `q-autonomy` or `Q3`). Skip
   questions the source does not meaningfully touch; never invent questions.
 - Cite only locations actually present in the source card in `"read"`.
 </epistemic_boundary>
 
 Return JSON with `"relevance"` and `"overall"`:
 - For each touched question in `"relevance"`:
-  - `"question"`: exact `"Q<n>: ..."` label and text.
+  - `"question"`: the exact `"<id>: ..."` label and text, with the id copied
+    exactly as given (for example `q-autonomy` or `Q3`).
   - `"role"`: `"central" | "supports" | "complicates" | "contradicts" | "background"`.
   - `"note"`: 1-2 concrete sentences explaining how the source bears on this
     question.

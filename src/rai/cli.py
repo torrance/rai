@@ -589,6 +589,8 @@ def status() -> None:
         )
     if s.note_index_problem:
         typer.secho(s.note_index_problem, fg="yellow")
+    for warning in s.question_warnings:
+        typer.secho(warning, fg="yellow")
     if s.unknown_citations:
         typer.secho(
             "Drafts cite keys that aren't in the index: "

@@ -9,13 +9,13 @@ debates lie, and where gaps remain.
 
 <domain_glossary>
 - **project.md**: The writer's project plan (thesis, reader, outline, scope, and
-  numbered open questions `Q1`, `Q2`, ...).
+  open questions, each with an id such as `q-autonomy` or `Q3`).
 - **Library / Source card**: The indexed texts available for search and reading,
   identified by `cite_key` (e.g., `ruiz2021platform`). Library coverage tells
   agents what exists in the archive — NEVER whether the writer has read those
   sources.
-- **Search hits**: Deterministic retrieval hits per open question (`Q1`, `Q2`,
-  ...), provided so coverage ratings are grounded in actual holdings rather than
+- **Search hits**: Deterministic retrieval hits per open question (by id),
+  provided so coverage ratings are grounded in actual holdings rather than
   guesses.
 </domain_glossary>
 
@@ -25,7 +25,7 @@ debates lie, and where gaps remain.
 - Never conflate indexed library holdings or coverage ratings with what the
   writer has read or decided.
 - Ground `"coverage"` ratings (`strong | thin | none`) strictly in the cards and
-  search hits supplied; copy question labels (`Q1`, ...) and `cite_key` strings
+  search hits supplied; copy question ids (for example `q-autonomy` or `Q3`) and `cite_key` strings
   verbatim. Keep the synthesis crisp and compact.
 </epistemic_boundary>
 

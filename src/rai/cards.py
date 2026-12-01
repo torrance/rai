@@ -216,7 +216,7 @@ def write_with_frontmatter(path: Path, meta: dict[str, Any], body: str) -> str:
 LIST_ITEM = re.compile(r"^(?:[-*+]|\d+[.)])\s+(.*)$")
 
 
-def open_questions(project: Project) -> list[str]:
+def _open_question_items(project: Project) -> list[str]:
     """Top-level list items under the 'Open questions' heading of project.md."""
     if not project.project_md.exists():
         return []
@@ -254,6 +254,48 @@ def open_questions(project: Project) -> list[str]:
     if current is not None:
         questions.append(" ".join(current))
     return [q for q in questions if q]
+
+
+QUESTION_TAG = re.compile(r"^\[([a-z][a-z0-9-]{1,40})\]\s*")
+
+
+def open_questions(project: Project) -> list[tuple[str, str]]:
+    """The open questions as ``(id, text)``.
+
+    A question may start with a tag in square brackets, as in
+    ``- [q-autonomy] How far does ...``: the tag is its id and survives
+    reordering. An untagged question's id is its position, ``Q3``, which
+    changes when questions are inserted above it.
+    """
+    out: list[tuple[str, str]] = []
+    for position, raw in enumerate(_open_question_items(project), start=1):
+        tag = QUESTION_TAG.match(raw)
+        if tag:
+            out.append((tag.group(1), raw[tag.end() :].strip()))
+        else:
+            out.append((f"Q{position}", raw))
+    return out
+
+
+def open_question_texts(project: Project) -> list[str]:
+    return [text for _, text in open_questions(project)]
+
+
+def format_questions(questions: list[tuple[str, str]]) -> str:
+    """The questions as the models see them, one ``id: text`` per line."""
+    return "\n".join(f"{qid}: {text}" for qid, text in questions)
+
+
+def questions_digest_text(questions: list[tuple[str, str]]) -> str:
+    """What the questions hash covers.
+
+    With no tags this is the plain texts, as before tags existed, so projects
+    that do not use them keep their notes. Tags and positions are covered once
+    any question is tagged, since the models are shown the ids.
+    """
+    if all(re.fullmatch(r"Q\d+", qid) for qid, _ in questions):
+        return "\n".join(text for _, text in questions)
+    return format_questions(questions)
 
 
 def card_path(project: Project, cite_key: str) -> Path:
@@ -723,7 +765,7 @@ def build_project_note(
     card_record = card_record or read_card_data(project, source["cite_key"])
     card_digest = json_hash(card_record)
     questions = open_questions(project)
-    questions_digest = text_hash("\n".join(questions))
+    questions_digest = text_hash(questions_digest_text(questions))
     project_text = project.project_text.strip()
     project_digest = text_hash(project_text)
 
@@ -753,7 +795,7 @@ def build_project_note(
                 provenance=spec_prov,
             )
             + "\n\nOpen questions, with the labels to use:\n"
-            + "\n".join(f"Q{i + 1}: {q}" for i, q in enumerate(questions))
+            + format_questions(questions)
             + "\n\n"
             + render_xml_block(
                 "source_card",
@@ -869,7 +911,7 @@ def stale_project_note_details(
     project: Project, store: Store
 ) -> list[tuple[Any, list[str]]]:
     """Sources whose project note is stale, with the reasons."""
-    questions_hash = text_hash("\n".join(open_questions(project)))
+    questions_hash = text_hash(questions_digest_text(open_questions(project)))
     project_hash = text_hash(project.project_text.strip())
     out = []
     for source in store.sources():

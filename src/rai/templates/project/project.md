@@ -10,8 +10,9 @@ Who this is for and what they already know.
 1. ...
 
 ## Open questions
-- What the project needs to answer, one per line. Agents relate every source
-  to these, so keep them current.
+- [q-example] What the project needs to answer, one per line. Agents relate every
+  source to these, so keep them current. The tag in square brackets is the
+  question's name: notes and maps link to it, and it survives reordering.
 
 ## Scope notes
 What's in, what's out.

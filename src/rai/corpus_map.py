@@ -12,9 +12,11 @@ import numpy as np
 
 from .cards import (
     card_json_path,
+    format_questions,
     json_hash,
     open_questions,
     project_note_json_path,
+    questions_digest_text,
     read_json,
     text_hash,
     write_json,
@@ -136,13 +138,15 @@ def _cards(project: Project, store: Store) -> list[dict[str, Any]]:
 
 
 def _hashes(
-    cards: list[dict[str, Any]], questions: list[str], project_text: str
+    cards: list[dict[str, Any]],
+    questions: list[tuple[str, str]],
+    project_text: str
 ) -> dict[str, str]:
     out: dict[str, str] = {}
     for c in cards:
         out[f"{c['cite_key']}:card"] = json_hash(c["card_data"])
         out[f"{c['cite_key']}:note"] = json_hash(c["note_data"])
-    out["_questions"] = text_hash("\n".join(questions))
+    out["_questions"] = text_hash(questions_digest_text(questions))
     out["_project"] = text_hash(project_text)
     return out
 
@@ -273,15 +277,15 @@ def _groups(project: Project, store: Store, cards: list[dict]) -> list[dict]:
     return groups
 
 
-def _coverage_hits(store: Store, questions: list[str]) -> str:
+def _coverage_hits(store: Store, questions: list[tuple[str, str]]) -> str:
     lines = []
-    for i, q in enumerate(questions, start=1):
+    for qid, q in questions:
         keys: list[str] = []
         for kind in ("card", "text"):
             for hit in search(store, q, kind=kind, limit=6):
                 if hit["cite_key"] not in keys:
                     keys.append(hit["cite_key"])
-        lines.append(f"Q{i}: {q}\n  search hits: {', '.join(keys) or 'none'}")
+        lines.append(f"{qid}: {q}\n  search hits: {', '.join(keys) or 'none'}")
     return "\n".join(lines)
 
 
@@ -324,7 +328,7 @@ def build_map(
     project_text = project.project_text.strip()
     input_hashes = _hashes(cards, questions, project_text)
     coverage_hits = _coverage_hits(store, questions) if questions else "(none)"
-    question_text = "\n".join(f"Q{i + 1}: {q}" for i, q in enumerate(questions))
+    question_text = format_questions(questions)
     spec_prov = Provenance(
         origin=Origin.PROJECT_SPEC,
         epistemic_status=EpistemicStatus.AUTHORITATIVE,
