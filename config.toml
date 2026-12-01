@@ -39,9 +39,9 @@ opencode_base_url = ""
 # Reading raw source text (card units) and internal `deep_read` tool calls.
 reading = "opencode-go/deepseek-v4.1-flash"
 # Higher-level synthesis: cards, corpus/manuscript maps, and sleep-time TendEngine.
-summarising = "opencode-go/claude-haiku-5-5"
+summarising = "opencode-go/deepseek-v4.1-flash"
 # The Peer primary agent (`peer`) in OpenCode.
-research = "opencode-go/gemini-4-argon"
+research = "opencode-go/deepseek-v4.1-flash"
 # The Critic primary agent (`critic`) in OpenCode.
 sparring = "opencode-go/gemini-4-argon"
 # The embedding model used for indexing and search.
