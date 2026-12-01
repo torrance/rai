@@ -620,7 +620,7 @@ class TendEngine:
         self,
         *,
         discussed: str,
-        understandings: list[str],
+        understandings: list[str | dict[str, str]],
         left_off: str,
         agent: str = "",
         reports: list[str] | None = None,

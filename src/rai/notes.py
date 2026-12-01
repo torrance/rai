@@ -215,8 +215,9 @@ def _notes_survey(
             if node.lifecycle == NodeLifecycle.ACTIVE
             else f" [{node.lifecycle.value}]"
         )
+        yours = "  (writer's)" if node.provenance.voice == "writer" else ""
         lines = [
-            f"{node.id} ({node.kind.value}){marker}  {node.title}",
+            f"{node.id} ({node.kind.value}){marker}{yours}  {node.title}",
             f"    {node.abstract}",
         ]
         if node.sources:
@@ -261,6 +262,18 @@ def _node_links(node: KnowledgeNode) -> str:
     return "; ".join(parts)
 
 
+def _node_author_line(node: KnowledgeNode) -> str:
+    """Whose note this is: the writer's words, or an agent's synthesis."""
+    if node.provenance.voice == "writer":
+        line = "Author: the writer (voice=writer)"
+        if node.writer_utterance:
+            line += f'; their words: "{node.writer_utterance}"'
+        if node.recorded_by:
+            line += f"; recorded by {node.recorded_by}"
+        return line
+    return f"Author: {node.author} (agent synthesis, not the writer's words)"
+
+
 def read_note(project: Project, note_id: str, include_deleted: bool = False) -> str:
     node = KnowledgeStore(project).node(note_id)
     if node is None:
@@ -286,6 +299,7 @@ def read_note(project: Project, note_id: str, include_deleted: bool = False) -> 
         f"Title: {node.title}",
         f"Abstract: {node.abstract}",
     ]
+    lines.append(_node_author_line(node))
     if node.body:
         lines += ["Body:", node.body]
     lines.append("Sources: " + (", ".join(node.sources) if node.sources else "-"))

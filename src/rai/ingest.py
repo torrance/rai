@@ -248,6 +248,12 @@ def _sidecar(path: Path) -> dict[str, Any]:
     return {}
 
 
+# What a local source is. `writer_notes` marks the writer's own writing (their
+# notes, fieldwork, drafts of ideas), which is served in their voice, not as a
+# source's.
+SOURCE_ROLES = ("writer_notes", "primary", "secondary", "theory")
+
+
 def ingest_local(
     project: Project,
     dry_run: bool = False,
@@ -288,8 +294,15 @@ def ingest_local(
             "url": side.get("url", ""),
         }
         seen.add(meta["key"])
+        role = str(side.get("role", "")).strip().lower()
+        if role and role not in SOURCE_ROLES:
+            report.skipped.append(
+                (rel, f"unknown role {role!r}; use one of {', '.join(SOURCE_ROLES)}")
+            )
+            role = ""
         try:
             _index_file(project, store, meta, path, report, pdf_engine, say)
+            store.set_source_role(meta["key"], role)
         except Exception as exc:  # noqa: BLE001
             log.exception("failed on %s", rel)
             report.skipped.append((rel, f"error: {exc}"))

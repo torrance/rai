@@ -15,7 +15,9 @@ We are ending this conversation. Follow these three steps:
    - `discussed`: 3-8 plain sentences in chronological order, citing IDs (`O12`,
      `C3`, `D4`, `K5`) and report paths where applicable.
    - `understandings`: new insights, connections, or corrections that emerged
-     (attribute mine vs. yours; omit decisions; leave empty if none).
+     (omit decisions; leave empty if none). Give each as
+     `{"text": "...", "author": "writer"}` for my idea or `{"text": "...",
+     "author": "agent"}` for yours, so mine are kept as mine.
    - `left_off`: where we stopped, planned next steps, and any open question.
    - `reports`: paths created/updated under `reports/` during this session.
    - `notes`: any `K*` working-memory node IDs created or revised during the session.

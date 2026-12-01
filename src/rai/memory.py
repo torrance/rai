@@ -1474,17 +1474,33 @@ class KnowledgeStore:
                 node.links = links
                 node.revised = str(event.get("ts", ""))[:10]
                 if "author" in event:
-                    # Whoever wrote the revision is now the author of what the
-                    # note says.
                     auth = _authorship(
                         event, author=Author.AGENT.value, confirmed=False
                     )
-                    for key, value in auth.items():
-                        setattr(node, key, value)
-                    node.provenance = provenance_for(
-                        auth["author"],
-                        confirmed_by_writer=auth["confirmed_by_writer"],
+                    by_writer = (
+                        auth["author"] == Author.WRITER
+                        and auth["confirmed_by_writer"]
                     )
+                    if by_writer:
+                        # The writer revised it, so it is now theirs.
+                        if not auth["writer_utterance"]:
+                            auth["writer_utterance"] = node.writer_utterance
+                        for key, value in auth.items():
+                            setattr(node, key, value)
+                        node.provenance = provenance_for(
+                            auth["author"], confirmed_by_writer=True
+                        )
+                    elif node.author == Author.WRITER and node.confirmed_by_writer:
+                        # An agent tidying the writer's note: it stays theirs,
+                        # and we record who touched it.
+                        node.recorded_by = auth["recorded_by"] or node.recorded_by
+                    else:
+                        for key, value in auth.items():
+                            setattr(node, key, value)
+                        node.provenance = provenance_for(
+                            auth["author"],
+                            confirmed_by_writer=auth["confirmed_by_writer"],
+                        )
             elif ev == "supersede" and nid in state:
                 state[nid].lifecycle = NodeLifecycle.SUPERSEDED
                 state[nid].superseded_by = str(event.get("by", "")).strip().upper()
@@ -1561,6 +1577,13 @@ class KnowledgeStore:
         out: list[dict[str, Any]] = []
         for n in items:
             ep = n.episode or {}
+            texts = list(ep.get("understandings", []))
+            authors = list(ep.get("understanding_authors") or [])
+            authors += ["unknown"] * (len(texts) - len(authors))
+            understandings_by = [
+                {"text": t, "author": a}
+                for t, a in zip(texts, authors, strict=False)
+            ]
             out.append(
                 {
                     "id": n.id,
@@ -1571,6 +1594,7 @@ class KnowledgeStore:
                     "agent": ep.get("agent", ""),
                     "discussed": ep.get("discussed", ""),
                     "understandings": ep.get("understandings", []),
+                    "understandings_by": understandings_by,
                     "left_off": ep.get("left_off", ""),
                     "reports": ep.get("reports", []),
                     "notes": (n.links.get("nodes") or []),
@@ -1758,7 +1782,7 @@ class KnowledgeStore:
     def record_episode(
         self,
         discussed: str,
-        understandings: list[str],
+        understandings: list[str | dict[str, str]],
         left_off: str,
         agent: str = "",
         reports: list[str] | None = None,
@@ -1780,9 +1804,23 @@ class KnowledgeStore:
         if replaces_clean and replaces_clean not in known_episodes:
             return {"error": f"No episode {replaces_clean!r} to replace."}
 
-        clean_understandings = [
-            str(u).strip() for u in (understandings or []) if u and str(u).strip()
-        ]
+        clean_understandings: list[str] = []
+        understanding_authors: list[str] = []
+        for item in understandings or []:
+            if isinstance(item, dict):
+                text = str(item.get("text", "")).strip()
+                who = str(item.get("author", "")).strip().lower()
+            else:
+                text = str(item or "").strip()
+                who = ""
+            if not text:
+                continue
+            clean_understandings.append(text)
+            # Whose idea it was, as the agent attributes it. Older episodes,
+            # and plain strings, do not say.
+            understanding_authors.append(
+                who if who in {"writer", "agent"} else "unknown"
+            )
         clean_reports = [
             str(r).strip() for r in (reports or []) if r and str(r).strip()
         ]
@@ -1798,7 +1836,12 @@ class KnowledgeStore:
         body_lines = [f"Discussed: {discussed_clean or '-'}"]
         if clean_understandings:
             body_lines.append("Understandings:")
-            body_lines.extend(f"- {u}" for u in clean_understandings)
+            body_lines.extend(
+                f"- {u}" if who == "unknown" else f"- ({who}) {u}"
+                for u, who in zip(
+                    clean_understandings, understanding_authors, strict=True
+                )
+            )
         body_lines.append(f"Left off: {left_off_clean or '-'}")
         if clean_reports:
             body_lines.append("Reports: " + ", ".join(clean_reports))
@@ -1815,6 +1858,7 @@ class KnowledgeStore:
                 "agent": clean_agent,
                 "discussed": discussed_clean,
                 "understandings": clean_understandings,
+                "understanding_authors": understanding_authors,
                 "left_off": left_off_clean,
                 "reports": clean_reports,
                 "replaces": replaces_clean,
@@ -1863,6 +1907,22 @@ class KnowledgeStore:
                 return {"ok": False, "error": f"Unknown node kind {kind!r}."}
         new_title = current.title if title is None else str(title).strip()
         new_abstract = current.abstract if abstract is None else str(abstract).strip()
+        writer_revision = author == Author.WRITER and confirmed_by_writer
+        if (
+            current.author == Author.WRITER
+            and current.confirmed_by_writer
+            and not writer_revision
+            and new_abstract != current.abstract
+        ):
+            return {
+                "ok": False,
+                "error": (
+                    f"{node_id} is the writer's own note: its abstract changes "
+                    "only when the writer says so (pass their words as "
+                    "writer_utterance), or with `rai note edit`. You may add to "
+                    "the body, sources and links."
+                ),
+            }
         if not new_title:
             return {"ok": False, "error": "A knowledge node needs a title."}
         if not new_abstract:
@@ -2424,6 +2484,7 @@ def _result(node: KnowledgeNode, score: float) -> dict[str, Any]:
         "sources": node.sources,
         "revised": node.revised,
         "score": round(float(score), 4),
+        "author": node.author,
         "provenance": node.provenance.model_dump(mode="json"),
     }
 

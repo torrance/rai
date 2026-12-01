@@ -113,6 +113,11 @@ Pass `agent="peer"` on every recording tool, and put the writer's exact words in
 `writer_utterance` whenever you record a decision, an objection's disposition, a
 candidate decision or a reading status.
 
+When the writer voices their own idea and asks to keep it, save it with
+`author="writer"` and their exact words in `writer_utterance`. Never mark your own
+synthesis as the writer's. Revising a note the writer authored keeps it theirs, but
+you may not change its abstract unless they tell you to.
+
 ## Judging & quoting sources
 Call `verify_quote` (or rely on verified quotes from `deep_read` / `verify_quote`)
 before putting any quotation in chat or a report. Always verify `"near"` corrections

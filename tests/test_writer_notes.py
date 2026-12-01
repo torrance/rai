@@ -1,0 +1,268 @@
+"""The writer's own ideas: authored notes, their sources-local files, `rai note`."""
+
+from __future__ import annotations
+
+import json
+import sys
+
+import anyio
+from typer.testing import CliRunner
+
+from rai.brief import build_brief
+from rai.cli import app
+from rai.ingest import ingest_local
+from rai.memory import KnowledgeStore
+from rai.notes import read_note
+from rai.server import make_server
+from rai.store import Store
+
+from .conftest import SAMPLE
+
+runner = CliRunner()
+
+
+def call(server, name, **arguments):
+    result = anyio.run(lambda: server.call_tool(name, arguments))
+    return json.loads(result.content[0].text)
+
+
+def test_a_note_the_agent_saves_as_the_writers_needs_their_words(project, fake_ollama):
+    server = make_server(project)
+    bad = call(server, "save_note", title="Mine", abstract="a.", author="writer")
+    assert bad["data"]["ok"] is False and "writer_utterance" in bad["data"]["error"]
+    assert KnowledgeStore(project).list_nodes() == []
+
+    ok = call(
+        server,
+        "save_note",
+        title="Autonomy is rationed",
+        abstract="Autonomy is something platforms ration.",
+        author="writer",
+        writer_utterance="I think autonomy is something platforms ration out",
+        agent="peer",
+    )
+    assert ok["data"]["ok"]
+    node = KnowledgeStore(project).node(ok["data"]["id"])
+    assert node.provenance.origin == "writer_record"
+    assert node.provenance.voice == "writer"
+    assert (node.author, node.recorded_by, node.confirmed_by_writer) == (
+        "writer",
+        "peer",
+        True,
+    )
+    text = read_note(project, node.id)
+    assert "Author: the writer (voice=writer)" in text
+    assert "I think autonomy is something platforms ration out" in text
+    hits = call(server, "search_notes", query="autonomy rationed")["data"]
+    assert hits[0]["author"] == "writer" and hits[0]["provenance"]["voice"] == "writer"
+
+    # An agent's own synthesis is never the writer's.
+    mine = call(server, "save_note", title="Synthesis", abstract="b.", agent="peer")
+    other = KnowledgeStore(project).node(mine["data"]["id"])
+    assert other.provenance.voice == "research_agent" and other.author == "peer"
+    assert "agent synthesis, not the writer's words" in read_note(project, other.id)
+
+
+def test_agents_may_add_to_a_writers_note_but_not_rewrite_its_abstract(
+    project, fake_ollama
+):
+    server = make_server(project)
+    made = call(
+        server,
+        "save_note",
+        title="Mine",
+        abstract="My gist.",
+        body="My thought.",
+        author="writer",
+        writer_utterance="my thought",
+        agent="peer",
+    )["data"]["id"]
+    ks = KnowledgeStore(project)
+
+    refused = call(server, "revise_note", note_id=made, abstract="Agent's gist.",
+                   agent="critic")
+    assert refused["data"]["ok"] is False
+    assert "writer's own note" in refused["data"]["error"]
+    assert ks.node(made).abstract == "My gist."
+
+    added = call(
+        server,
+        "revise_note",
+        note_id=made,
+        body="My thought.\n\nAgent aside.",
+        agent="critic",
+    )
+    assert added["data"]["ok"]
+    node = ks.node(made)
+    assert node.author == "writer" and node.provenance.voice == "writer"
+    assert node.recorded_by == "critic" and "Agent aside." in node.body
+
+    told = call(server, "revise_note", note_id=made, abstract="Sharper gist.",
+                writer_utterance="make the gist sharper", agent="peer")
+    assert told["data"]["ok"]
+    node = ks.node(made)
+    assert node.abstract == "Sharper gist." and node.writer_utterance == (
+        "make the gist sharper"
+    )
+
+
+def test_session_understandings_keep_whose_idea_they_were(project, fake_ollama):
+    server = make_server(project)
+    call(
+        server,
+        "wrap_session",
+        discussed="Autonomy.",
+        understandings=[
+            {"text": "Autonomy is rationed by ratings", "author": "writer"},
+            {"text": "Deactivation is the stick", "author": "agent"},
+            "A plain string",
+        ],
+        left_off="Chapter 2.",
+        agent="peer",
+    )
+    ep = KnowledgeStore(project).episodes()[0]
+    assert [(u["text"], u["author"]) for u in ep["understandings_by"]] == [
+        ("Autonomy is rationed by ratings", "writer"),
+        ("Deactivation is the stick", "agent"),
+        ("A plain string", "unknown"),
+    ]
+    assert ep["understandings"][0] == "Autonomy is rationed by ratings"
+    brief = build_brief(project)
+    after = brief.split("<writer_understandings", 1)[1]
+    inner = after.split("</writer_understandings>")[0]
+    assert 'voice="writer"' in inner and "Autonomy is rationed by ratings" in inner
+    assert "Deactivation is the stick" not in inner
+    # The agent's and the unattributed ones stay in the agent-voice block.
+    head = brief.split("<writer_understandings", 1)[0]
+    assert "Deactivation is the stick" in head and "A plain string" in head
+    assert "Writer:" not in brief
+
+
+def _ingest(project, name, role=None, cite=None, text=SAMPLE):
+    (project.sources_local_dir / name).write_text(text)
+    side = f"title: {name}\ncite_key: {cite or name.split('.')[0]}\n"
+    if role:
+        side += f"role: {role}\n"
+    (project.sources_local_dir / f"{name}.yaml").write_text(side)
+
+
+def test_sources_local_writer_notes_are_served_in_the_writers_voice(
+    project, fake_ollama
+):
+    _ingest(project, "fieldnotes.md", role="writer_notes")
+    _ingest(
+        project,
+        "book.md",
+        text=SAMPLE.replace("Platform work", "Gig labour"),
+    )
+    report = ingest_local(project, say=lambda _: None)
+    assert report.skipped == []
+    store = Store(project)
+    roles = {r["cite_key"]: r["role"] for r in store.sources()}
+    store.close()
+    assert roles == {"fieldnotes": "writer_notes", "book": None}
+
+    server = make_server(project)
+    res = call(server, "search_passages", query="flexibility illusory riders", limit=10)
+    by_source = {h["cite_key"]: h for h in res["data"]}
+    assert by_source["fieldnotes"]["voice"] == "writer"
+    assert by_source["fieldnotes"]["origin"] == "writer_prose"
+    assert by_source["book"]["voice"] == "source_author"
+    assert "mixed sources" in res["provenance"]["warning"]
+
+    only = call(server, "search_passages", query="flexibility illusory",
+                sources=["fieldnotes"])
+    assert only["provenance"]["origin"] == "writer_prose"
+    assert only["provenance"]["voice"] == "writer"
+
+    read = call(server, "read_location", source="fieldnotes", location="seq:1")
+    assert read["provenance"]["origin"] == "writer_prose"
+    verified = call(server, "verify_quote", source="fieldnotes",
+                    quote="flexibility is largely illusory")
+    assert verified["provenance"]["voice"] == "writer"
+    book = call(server, "read_location", source="book", location="seq:1")
+    assert book["provenance"]["voice"] == "source_author"
+
+    cards = call(server, "search_passages", query="x", kind="card")
+    assert cards["provenance"]["origin"] == "pipeline_summary"
+
+
+def test_an_unknown_role_is_reported_and_ignored(project, fake_ollama):
+    _ingest(project, "oddly.md", role="diary")
+    report = ingest_local(project, say=lambda _: None)
+    assert any("unknown role 'diary'" in why for _, why in report.skipped)
+    store = Store(project)
+    assert store.source("oddly")["role"] is None
+    store.close()
+
+
+def _editor(tmp_path, body):
+    """An $EDITOR that runs a snippet over the file it is given."""
+    script = tmp_path / "editor.py"
+    script.write_text(
+        "import sys, pathlib\n"
+        "p = pathlib.Path(sys.argv[1])\n"
+        "text = p.read_text()\n"
+        f"{body}\n"
+        "p.write_text(text)\n"
+    )
+    return f"{sys.executable} {script}"
+
+
+def test_rai_note_add_edit_and_archive(project, fake_ollama, tmp_path, monkeypatch):
+    args = ["--project", str(project.root), "note"]
+    monkeypatch.setenv(
+        "EDITOR",
+        _editor(
+            tmp_path,
+            "text = text.replace('title: ', 'title: My own idea', 1)\n"
+            "text = text.replace('abstract: ', 'abstract: Ratings ration autonomy.',"
+            " 1)\n"
+            "text = text.rstrip() + '\\nThe body of my idea.\\n'",
+        ),
+    )
+    out = runner.invoke(app, [*args, "add"])
+    assert out.exit_code == 0 and "Saved K1." in out.output
+    node = KnowledgeStore(project).node("K1")
+    assert node.title == "My own idea" and node.body == "The body of my idea."
+    assert (node.author, node.recorded_by) == ("writer", "cli")
+    assert node.provenance.voice == "writer"
+    assert node.writer_utterance == "The body of my idea."
+
+    # Unchanged file: nothing is recorded.
+    monkeypatch.setenv("EDITOR", _editor(tmp_path, "pass"))
+    assert "No changes." in runner.invoke(app, [*args, "edit", "K1"]).output
+    assert len(KnowledgeStore(project).node_history("K1")) == 1
+
+    monkeypatch.setenv(
+        "EDITOR",
+        _editor(tmp_path, "text = text.replace('Ratings ration', 'Scores ration')"),
+    )
+    out = runner.invoke(app, [*args, "edit", "K1"])
+    assert out.exit_code == 0 and "Updated K1." in out.output
+    node = KnowledgeStore(project).node("K1")
+    assert node.abstract == "Scores ration autonomy." and node.author == "writer"
+    assert len(KnowledgeStore(project).node_history("K1")) == 2
+
+    # An agent's note the writer edits becomes theirs.
+    server = make_server(project)
+    agent_note = call(server, "save_note", title="Agentic", abstract="Old gist.",
+                      agent="peer")["data"]["id"]
+    monkeypatch.setenv(
+        "EDITOR", _editor(tmp_path, "text = text.replace('Old gist.', 'My gist.')")
+    )
+    assert runner.invoke(app, [*args, "edit", agent_note]).exit_code == 0
+    edited = KnowledgeStore(project).node(agent_note)
+    assert edited.author == "writer" and edited.provenance.voice == "writer"
+
+    out = runner.invoke(app, [*args, "archive", "K1", "--note", "superseded"])
+    assert out.exit_code == 0 and "Archived K1." in out.output
+    assert KnowledgeStore(project).node("K1").lifecycle.value == "archived"
+    assert runner.invoke(app, [*args, "edit", "K99"]).exit_code == 1
+
+
+def test_rai_note_add_without_a_title_saves_nothing(project, tmp_path, monkeypatch):
+    monkeypatch.setenv("EDITOR", _editor(tmp_path, "pass"))
+    out = runner.invoke(app, ["--project", str(project.root), "note", "add"])
+    assert out.exit_code == 1 and "needs a title and an abstract" in out.output
+    assert KnowledgeStore(project).list_nodes() == []

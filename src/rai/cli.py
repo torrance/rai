@@ -9,7 +9,7 @@ import re
 import shutil
 import subprocess
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any
 
 import httpx
 import typer
@@ -856,6 +856,166 @@ def refresh(
     TendEngine(project).tend_after_refresh(updated_keys=updated_keys or None, say=say)
     build_brief(project)
     say("Refresh complete.")
+
+
+note_app = typer.Typer(help="Add, edit or archive your own working notes.")
+app.add_typer(note_app, name="note")
+
+NOTE_TEMPLATE = (
+    "---\n"
+    "title: {title}\n"
+    "kind: {kind}   # concept_note | tension | source_bridge | thread\n"
+    "sources: {sources}\n"
+    "abstract: {abstract}\n"
+    "{links}"
+    "---\n"
+    "{body}\n"
+)
+
+
+def _edit_text(text: str) -> str:
+    """Open text in $EDITOR and return what was saved."""
+    import shlex
+    import subprocess
+    import tempfile
+
+    editor = os.environ.get("EDITOR") or os.environ.get("VISUAL") or "vi"
+    with tempfile.NamedTemporaryFile(
+        "w+", suffix=".md", delete=False, encoding="utf-8"
+    ) as fh:
+        fh.write(text)
+        path = fh.name
+    try:
+        subprocess.run([*shlex.split(editor), path], check=True)
+        return Path(path).read_text(encoding="utf-8")
+    finally:
+        Path(path).unlink(missing_ok=True)
+
+
+def _parse_note(text: str) -> tuple[dict[str, Any], str]:
+    import yaml
+
+    match = re.match(r"^---\n(.*?)\n---\n?(.*)$", text, re.DOTALL)
+    if not match:
+        raise typer.BadParameter("The note needs the --- front matter block.")
+    return (yaml.safe_load(match.group(1)) or {}), match.group(2).strip()
+
+
+def _after_note_change(project: Project) -> None:
+    from .brief import build_brief
+    from .memory import sync_knowledge_index
+
+    sync_knowledge_index(project)
+    build_brief(project)
+
+
+@note_app.command("add")
+def note_add() -> None:
+    """Write a note of your own. It is kept as yours, in your words."""
+    from .memory import KnowledgeStore
+
+    project = _project()
+    text = _edit_text(
+        NOTE_TEMPLATE.format(
+            title="", kind="concept_note", sources="[]", abstract="", links="", body=""
+        )
+    )
+    meta, body = _parse_note(text)
+    title, abstract = str(meta.get("title") or "").strip(), str(
+        meta.get("abstract") or ""
+    ).strip()
+    if not title or not abstract:
+        typer.secho("A note needs a title and an abstract; nothing saved.", fg="red")
+        raise typer.Exit(1)
+    result = KnowledgeStore(project).create_node(
+        title=title,
+        abstract=abstract,
+        body=body,
+        kind=str(meta.get("kind") or "concept_note"),
+        sources=list(meta.get("sources") or []),
+        links=meta.get("links") or None,
+        author="writer",
+        recorded_by="cli",
+        writer_utterance=body or abstract,
+        confirmed_by_writer=True,
+    )
+    if not result.get("ok"):
+        typer.secho(str(result.get("error")), fg="red")
+        raise typer.Exit(1)
+    _after_note_change(project)
+    say(f"Saved {result['id']}.")
+    for warning in result.get("warnings") or []:
+        typer.secho(warning, fg="yellow")
+
+
+@note_app.command("edit")
+def note_edit(note_id: str) -> None:
+    """Edit a note in your editor. The edit is yours; the note becomes yours."""
+    import yaml
+
+    from .memory import KnowledgeStore
+
+    project = _project()
+    ks = KnowledgeStore(project)
+    node = ks.node(note_id)
+    if node is None:
+        typer.secho(f"No note {note_id!r}.", fg="red")
+        raise typer.Exit(1)
+    links = (
+        "links: " + yaml.safe_dump(node.links, default_flow_style=True).strip() + "\n"
+        if node.links
+        else ""
+    )
+    before = NOTE_TEMPLATE.format(
+        title=node.title,
+        kind=node.kind.value,
+        sources=yaml.safe_dump(node.sources, default_flow_style=True).strip(),
+        abstract=node.abstract,
+        links=links,
+        body=node.body,
+    )
+    after = _edit_text(before)
+    if after.strip() == before.strip():
+        say("No changes.")
+        return
+    meta, body = _parse_note(after)
+    result = ks.revise_node(
+        node.id,
+        kind=str(meta.get("kind") or node.kind.value),
+        title=str(meta.get("title") or "").strip() or None,
+        abstract=str(meta.get("abstract") or "").strip() or None,
+        body=body,
+        sources=list(meta.get("sources") or []),
+        links=meta.get("links") or None,
+        author="writer",
+        recorded_by="cli",
+        writer_utterance=body if body != node.body else "",
+        confirmed_by_writer=True,
+    )
+    if not result.get("ok"):
+        typer.secho(str(result.get("error")), fg="red")
+        raise typer.Exit(1)
+    _after_note_change(project)
+    say(f"Updated {node.id}.")
+    for warning in result.get("warnings") or []:
+        typer.secho(warning, fg="yellow")
+
+
+@note_app.command("archive")
+def note_archive(
+    note_id: str,
+    note: Annotated[str, typer.Option("--note", help="Why it is archived")] = "",
+) -> None:
+    """Archive a note: it leaves search and the briefing but stays in history."""
+    from .memory import KnowledgeStore
+
+    project = _project()
+    result = KnowledgeStore(project).archive_node(note_id, note)
+    if not result.get("ok"):
+        typer.secho(str(result.get("error")), fg="red")
+        raise typer.Exit(1)
+    _after_note_change(project)
+    say(f"Archived {result['id']}.")
 
 
 @app.command()

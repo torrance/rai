@@ -420,16 +420,28 @@ class ContextCompiler:
             f"{last['date']}{who} ({last['id']}): "
             + _clip(last["left_off"] or last["discussed"], left_off_limit)
         ]
-        if last["understandings"]:
+        mine = [u["text"] for u in last["understandings_by"] if u["author"] == "writer"]
+        rest = [u["text"] for u in last["understandings_by"] if u["author"] != "writer"]
+        if rest:
             lines.append(
                 "New understandings then:\n"
-                + "\n".join(f"- {_clip(u, 200)}" for u in last["understandings"][:5])
+                + "\n".join(f"- {_clip(u, 200)}" for u in rest[:5])
             )
         if len(items) > 1:
             lines.append(f'{len(items) - 1} earlier summaries: read_notes("sessions").')
+        content = _esc("\n".join(lines))
+        if mine:
+            # The writer's own ideas, as the agent attributed them at /wrap.
+            content += "\n" + render_xml_block(
+                "writer_understandings",
+                _esc("\n".join(f"- {_clip(u, 200)}" for u in mine[:5])),
+                voice="writer",
+                origin="agent_memory",
+                reported_by="agent",
+            )
         return render_xml_block(
             "last_episode",
-            _esc("\n".join(lines)),
+            content,
             provenance=agent_memory_provenance(),
             id=last["id"],
         )

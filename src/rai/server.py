@@ -28,11 +28,16 @@ from .memory import (
     sync_knowledge_index,
 )
 from .provenance import (
+    EpistemicStatus,
+    Origin,
+    Provenance,
     ToolResult,
+    VoiceOwner,
     agent_memory_provenance,
     candidate_provenance,
     pipeline_summary_provenance,
     primary_excerpt_provenance,
+    writer_prose_provenance,
     writer_record_provenance,
 )
 from .search import read_location as _read_location
@@ -89,6 +94,38 @@ def _wrap_result(
         data=data,
         warnings=list(warnings or []),
     ).model_dump(mode="json")
+
+
+def _source_role(src: Any) -> str:
+    try:
+        return str(src["role"] or "")
+    except (KeyError, IndexError, TypeError):
+        return ""
+
+
+def _node_authorship(
+    agent: str, author: str, writer_utterance: str
+) -> tuple[dict[str, Any], str]:
+    """Authorship fields for a note an agent is saving, or an error message.
+
+    A note is the writer's only when the agent says so and quotes the writer.
+    """
+    if str(author or "").strip().lower() == "writer":
+        if not str(writer_utterance or "").strip():
+            return {}, (
+                "A note authored by the writer needs writer_utterance: their "
+                "exact words. If the idea is yours, leave author as agent."
+            )
+        return (
+            {
+                "author": "writer",
+                "recorded_by": agent,
+                "writer_utterance": writer_utterance,
+                "confirmed_by_writer": True,
+            },
+            "",
+        )
+    return {"author": agent_author(agent), "recorded_by": agent}, ""
 
 
 def make_server(project: Project) -> FastMCP:
@@ -155,6 +192,31 @@ def make_server(project: Project) -> FastMCP:
                 sources=sources,
                 per_source_limit=per_source_limit,
             )
+            roles = {
+                r["cite_key"]: str(r["role"] or "")
+                for r in s.conn.execute("SELECT cite_key, role FROM sources")
+            }
+            # Whose words each hit holds. One response can mix a book and the
+            # writer's own notes, so the label belongs to the hit.
+            for hit in hits:
+                if kind == "card":
+                    hit["voice"], hit["origin"] = "pipeline_model", "pipeline_summary"
+                elif roles.get(hit.get("cite_key")) == "writer_notes":
+                    hit["voice"], hit["origin"] = "writer", "writer_prose"
+                else:
+                    hit["voice"] = "source_author"
+                    hit["origin"] = "primary_source_excerpt"
+            if kind != "card" and hits:
+                writer_hits = sum(1 for h in hits if h["voice"] == "writer")
+                if writer_hits == len(hits):
+                    prov = writer_prose_provenance()
+                elif writer_hits:
+                    prov = Provenance(
+                        origin=Origin.HARNESS,
+                        epistemic_status=EpistemicStatus.UNVERIFIED,
+                        voice=VoiceOwner.SOURCE_AUTHOR,
+                        warning="mixed sources; see per-hit voice and origin",
+                    )
             return _wrap_result(prov, hits)
         except (ValueError, RuntimeError) as exc:
             return _wrap_result(prov, [{"error": str(exc)}], warnings=[str(exc)])
@@ -180,7 +242,9 @@ def make_server(project: Project) -> FastMCP:
             res = _read_location(s, source, location, radius, max_tokens)
             err = res.get("error") if isinstance(res, dict) else None
             return _wrap_result(
-                primary_excerpt_provenance(
+                writer_prose_provenance()
+                if _source_role(src) == "writer_notes"
+                else primary_excerpt_provenance(
                     source_key=source_key, verified=err is None
                 ),
                 res,
@@ -204,7 +268,9 @@ def make_server(project: Project) -> FastMCP:
             res = _verify_quote(s, source, quote, location or None)
             verified = res.get("status") in {"exact", "near", "elsewhere"}
             return _wrap_result(
-                primary_excerpt_provenance(
+                writer_prose_provenance()
+                if _source_role(src) == "writer_notes"
+                else primary_excerpt_provenance(
                     source_key=source_key, verified=verified
                 ),
                 res,
@@ -370,6 +436,8 @@ def make_server(project: Project) -> FastMCP:
         links: dict | None = None,
         kind: str = "concept_note",
         agent: str = "",
+        author: str = "agent",
+        writer_utterance: str = "",
     ) -> dict[str, Any]:
         """Record one knowledge node. Only when the writer asks you to.
 
@@ -380,8 +448,18 @@ def make_server(project: Project) -> FastMCP:
         library before they are stored. links: {"nodes": [...], "decisions":
         [...], "anchors": [...], "questions": [...]}. kind: concept_note |
         tension | source_bridge | thread. agent: your own name, "peer" or
-        "critic". Returns a ToolResult with the new id.
+        "critic". author: "agent" (default) for your own synthesis, or "writer"
+        when the note records the writer's own idea, with their exact words in
+        writer_utterance. Never mark your own synthesis as the writer's. Returns
+        a ToolResult with the new id.
         """
+        stamp, problem = _node_authorship(agent, author, writer_utterance)
+        if problem:
+            return _wrap_result(
+                agent_memory_provenance(),
+                {"ok": False, "error": problem},
+                warnings=[problem],
+            )
         result = knowledge().create_node(
             title=title,
             abstract=abstract,
@@ -390,8 +468,7 @@ def make_server(project: Project) -> FastMCP:
             sources=sources,
             citations=evidence,
             links=links,
-            author=agent_author(agent),
-            recorded_by=agent,
+            **stamp,
         )
         if result.get("ok"):
             warning = reindex_notes()
@@ -463,6 +540,15 @@ def make_server(project: Project) -> FastMCP:
                 )
                 errors += 1
                 continue
+            stamp, problem = _node_authorship(
+                agent,
+                _note_text(entry.get("author")) or "agent",
+                _note_text(entry.get("writer_utterance")),
+            )
+            if problem:
+                results.append({"ok": False, "error": problem})
+                errors += 1
+                continue
             result = ks.create_node(
                 title=title,
                 abstract=abstract,
@@ -471,8 +557,7 @@ def make_server(project: Project) -> FastMCP:
                 sources=entry.get("sources"),
                 citations=entry.get("evidence") or entry.get("citations"),
                 links=entry.get("links"),
-                author=agent_author(agent),
-                recorded_by=agent,
+                **stamp,
             )
             if result.get("ok"):
                 saved += 1
@@ -505,8 +590,13 @@ def make_server(project: Project) -> FastMCP:
         links: dict | None = None,
         kind: str | None = None,
         agent: str = "",
+        writer_utterance: str = "",
     ) -> dict[str, Any]:
         """Append a revised version of an active knowledge node, keeping history.
+
+        A note the writer authored keeps the writer as its author when you
+        revise it, and its abstract changes only when the writer says so: pass
+        their words as writer_utterance.
 
         Supply only the fields that change; the rest are kept. Archived or
         superseded nodes cannot be revised: create a new node and link the old
@@ -521,8 +611,16 @@ def make_server(project: Project) -> FastMCP:
             sources=sources,
             citations=evidence,
             links=links,
-            author=agent_author(agent),
-            recorded_by=agent,
+            **(
+                {
+                    "author": "writer",
+                    "recorded_by": agent,
+                    "writer_utterance": writer_utterance,
+                    "confirmed_by_writer": True,
+                }
+                if writer_utterance.strip()
+                else {"author": agent_author(agent), "recorded_by": agent}
+            ),
         )
         if result.get("ok"):
             warning = reindex_notes()
@@ -689,7 +787,7 @@ def make_server(project: Project) -> FastMCP:
     @mcp.tool()
     def wrap_session(
         discussed: str,
-        understandings: list[str],
+        understandings: list[str | dict[str, str]],
         left_off: str,
         agent: str = "",
         reports: list[str] | None = None,
@@ -698,6 +796,9 @@ def make_server(project: Project) -> FastMCP:
         title: str = "",
     ) -> dict[str, Any]:
         """Record a summary of this conversation (what /wrap asks for).
+
+        understandings: each is {"text": "...", "author": "writer" | "agent"},
+        saying whose idea it was; a plain string means the author is unknown.
 
         title: 3-8 words naming the session's main topic.
 

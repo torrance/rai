@@ -142,6 +142,13 @@ class Store:
         self.has_vec = _load_vec(self.conn)
         self.dims = dims or project.models.embedding_dims
         self.conn.executescript(SCHEMA)
+        # Columns added after the first schema. The database is rebuildable but
+        # re-ingesting and re-embedding is slow, so add them in place.
+        source_columns = {
+            r["name"] for r in self.conn.execute("PRAGMA table_info(sources)")
+        }
+        if "role" not in source_columns:
+            self.conn.execute("ALTER TABLE sources ADD COLUMN role TEXT")
         if self.has_vec:
             self.conn.execute(
                 "CREATE VIRTUAL TABLE IF NOT EXISTS chunks_vec "
@@ -303,6 +310,9 @@ class Store:
             self.conn.execute("DELETE FROM chunks_fts WHERE rowid=?", (cid,))
             if self.has_vec:
                 self.conn.execute("DELETE FROM chunks_vec WHERE rowid=?", (cid,))
+
+    def set_source_role(self, key: str, role: str | None) -> None:
+        self.conn.execute("UPDATE sources SET role=? WHERE key=?", (role or None, key))
 
     def write_source(
         self,
