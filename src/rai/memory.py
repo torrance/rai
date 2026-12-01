@@ -221,6 +221,12 @@ class KnowledgeNode(Authorship):
 _held = threading.local()
 
 
+def _lock_path(path: Path) -> Path:
+    """Where the lock for a ledger (or the pending plan) lives: `.rai/locks/`."""
+    state = path.parent.parent if path.parent.name == "ledger" else path.parent
+    return state / "locks" / f"{path.name}.lock"
+
+
 @contextmanager
 def ledger_lock(path: Path) -> Iterator[None]:
     """Hold an exclusive lock on a ledger while reading it to allocate an id and
@@ -228,14 +234,19 @@ def ledger_lock(path: Path) -> Iterator[None]:
     hand out the same id.
 
     Re-entrant within a thread. On platforms without ``fcntl`` this is a no-op.
+    The lock files live in ``.rai/locks/``, which a project's ``.rai/*`` ignore
+    rule already covers; the ledger directory is git-tracked and must hold only
+    the ledger.
     """
     held: set[str] = _held.__dict__.setdefault("paths", set())
     key = str(path)
     if key in held:
         yield
         return
-    lock = path.with_suffix(path.suffix + ".lock")
+    lock = _lock_path(path)
     lock.parent.mkdir(parents=True, exist_ok=True)
+    # An earlier version put the lock next to the ledger. Tidy it away.
+    path.with_name(path.name + ".lock").unlink(missing_ok=True)
     with lock.open("a") as fh:
         try:
             import fcntl

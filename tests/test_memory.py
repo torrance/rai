@@ -478,9 +478,35 @@ def test_the_ledger_lock_can_be_taken_again_by_the_same_thread(project):
 
     with ledger_lock(project.commitments_path), ledger_lock(project.commitments_path):
         CommitmentsStore(project).record_decision("Inside the lock")
-    assert project.commitments_path.with_suffix(".jsonl.lock").exists()
+    assert (project.state_dir / "locks" / "commitments.jsonl.lock").exists()
 
 
-def test_lock_files_are_not_tracked_by_git(project):
-    text = (project.root / ".gitignore").read_text()
-    assert "*.lock" in text
+def test_lock_files_stay_out_of_the_git_tracked_ledger(project):
+    import subprocess
+
+    server_cs = CommitmentsStore(project)
+    server_cs.record_decision("A decision")
+    KnowledgeStore(project).create_node(title="N", abstract="a.")
+    # A lock left beside the ledger by the previous version is removed.
+    stale = project.ledger_dir / "commitments.jsonl.lock"
+    stale.write_text("")
+    server_cs.record_decision("Another")
+    assert not stale.exists()
+    assert sorted(p.name for p in project.ledger_dir.iterdir()) == [
+        "commitments.jsonl",
+        "knowledge.jsonl",
+    ]
+    locks = sorted(p.name for p in (project.state_dir / "locks").iterdir())
+    assert locks == ["commitments.jsonl.lock", "knowledge.jsonl.lock"]
+
+    # The project's own ignore rules cover them, with no *.lock rule needed.
+    subprocess.run(["git", "init", "-q"], cwd=project.root, check=True)
+    for name, ignored in (
+        (".rai/locks/commitments.jsonl.lock", True),
+        (".rai/ledger/commitments.jsonl", False),
+    ):
+        result = subprocess.run(
+            ["git", "check-ignore", "-q", name], cwd=project.root
+        )
+        assert (result.returncode == 0) is ignored, name
+    assert "*.lock" not in (project.root / ".gitignore").read_text()
