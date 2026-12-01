@@ -831,6 +831,7 @@ def refresh(
     from .cards import (
         build_card,
         build_project_note,
+        remove_cards_without_a_card,
         stale_project_notes,
         stale_sources,
     )
@@ -862,6 +863,8 @@ def refresh(
     # Refresh citations.json first so project notes see the latest draft uses.
     build_manuscript(project, say=say)
     store = Store(project)
+    for key in remove_cards_without_a_card(project, store):
+        say(f"{key}: removed the card (it is your own writing now)")
     stale = stale_sources(project, store)
     updated_keys: list[str] = []
     for n, source in enumerate(stale, start=1):

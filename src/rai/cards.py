@@ -608,6 +608,60 @@ def has_card(source: Any) -> bool:
     return raw_role(source) != "writer_notes"
 
 
+def no_card_message(cite_key: str) -> str:
+    return (
+        f"{cite_key} is the writer's own writing, so it gets no card; "
+        "search_passages and read_location read it directly."
+    )
+
+
+def remove_card(project: Project, store: Store, source: Any) -> bool:
+    """Delete everything generated about a source that should have no card.
+
+    The card and project note (and their previous versions), the card's chunks in
+    search, and the build records. The source's own text and its annotations are
+    untouched. Returns whether anything was removed.
+    """
+    key = source["cite_key"]
+    card_json = card_json_path(project, key)
+    note_json = project_note_json_path(project, key)
+    card_md = card_path(project, key)
+    note_md = project_note_path(project, key)
+    files = [
+        card_md,
+        card_md.with_suffix(".prev.md"),
+        card_json,
+        card_json.with_suffix(".prev.json"),
+        note_md,
+        note_json,
+    ]
+    had_files = any(p.exists() for p in files)
+    for path in files:
+        path.unlink(missing_ok=True)
+    had_chunks = bool(
+        store.conn.execute(
+            "SELECT 1 FROM chunks WHERE source_id=? AND kind='card' LIMIT 1",
+            (source["id"],),
+        ).fetchone()
+    )
+    store.remove_card_chunks(source["id"])
+    store.forget_notes([project.rel(card_json), project.rel(note_json)])
+    return had_files or had_chunks
+
+
+def remove_cards_without_a_card(project: Project, store: Store) -> list[str]:
+    """Clear out cards built before a source became the writer's own notes.
+
+    A changed file is re-ingested and loses its card with it, but one that has
+    not changed keeps its card, its search chunks and its build records.
+    """
+    removed = []
+    for source in store.sources():
+        if not has_card(source) and remove_card(project, store, source):
+            removed.append(source["cite_key"])
+    return removed
+
+
 def card_role(source: Any) -> str:
     """How a source is read: `primary`, `theory` or (for everything else,
     including the writer's own notes) `secondary`."""

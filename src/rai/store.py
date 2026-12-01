@@ -530,18 +530,32 @@ class Store:
         vectors: np.ndarray,
     ) -> None:
         with self.conn:
-            ids = [
-                r["id"]
-                for r in self.conn.execute(
-                    "SELECT id FROM chunks WHERE source_id=? AND kind='card'",
-                    (source_id,),
-                )
-            ]
-            self._delete_chunk_index(ids)
-            self.conn.execute(
-                "DELETE FROM chunks WHERE source_id=? AND kind='card'", (source_id,)
-            )
+            self._delete_card_chunks(source_id)
             self._insert_chunks(source_id, chunks, vectors, kind="card")
+
+    def _delete_card_chunks(self, source_id: int) -> None:
+        ids = [
+            r["id"]
+            for r in self.conn.execute(
+                "SELECT id FROM chunks WHERE source_id=? AND kind='card'",
+                (source_id,),
+            )
+        ]
+        self._delete_chunk_index(ids)
+        self.conn.execute(
+            "DELETE FROM chunks WHERE source_id=? AND kind='card'", (source_id,)
+        )
+
+    def remove_card_chunks(self, source_id: int) -> None:
+        """Forget a source's card from search (its text stays searchable)."""
+        with self.conn:
+            self._delete_card_chunks(source_id)
+
+    def forget_notes(self, paths: Sequence[str]) -> None:
+        """Drop the build records of generated notes that no longer exist."""
+        with self.conn:
+            for path in paths:
+                self.conn.execute("DELETE FROM notes WHERE path=?", (path,))
 
     def all_text_chunks(self) -> list[sqlite3.Row]:
         return list(

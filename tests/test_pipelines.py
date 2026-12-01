@@ -1334,3 +1334,78 @@ def test_bumping_the_global_prompt_version_forces_a_rebuild_of_everything(
     cards.build_card(built.project, built.store, built.source, say=lambda _: None)
     assert "reading" in STAGES  # the unit readings were redone, not reused
     assert _stale_everything(built)["cards"] == []
+
+
+def test_a_card_built_before_a_source_became_the_writers_own_notes_is_removed(
+    project, scripted
+):
+    import anyio
+    from typer.testing import CliRunner
+
+    from rai.cli import app
+    from rai.search import search
+    from rai.server import make_server
+
+    project.project_md.write_text("# T\n\n## Open questions\n- Is it flexible?\n")
+    (project.sources_local_dir / "r.md").write_text(SAMPLE)
+    sidecar = project.sources_local_dir / "r.md.yaml"
+    sidecar.write_text("cite_key: writer2024\n")
+    ingest_local(project, say=lambda _: None)
+    store = Store(project)
+    cards.build_card(project, store, store.source("writer2024"), say=lambda _: None)
+    card_files = [
+        cards.card_json_path(project, "writer2024"),
+        cards.card_path(project, "writer2024"),
+        cards.project_note_json_path(project, "writer2024"),
+        cards.project_note_path(project, "writer2024"),
+    ]
+    assert all(p.exists() for p in card_files)
+    assert any(h["cite_key"] == "writer2024" for h in search(
+        store, "less flexible than claimed", kind="card", limit=5))
+    assert store.note(project.rel(card_files[0])) is not None
+    store.close()
+
+    # The file does not change: only what it is to the project does.
+    sidecar.write_text("cite_key: writer2024\nrole: writer_notes\n")
+    out = CliRunner().invoke(app, ["--project", str(project.root), "refresh"])
+    assert out.exit_code == 0, out.output
+    assert "writer2024: removed the card" in out.output
+
+    assert not any(p.exists() for p in card_files)
+    assert not list(project.cards_dir.glob("writer2024*"))
+    store = Store(project)
+    assert not [h for h in search(store, "less flexible than claimed", kind="card",
+                                  limit=5) if h["cite_key"] == "writer2024"]
+    assert store.note(project.rel(card_files[0])) is None
+    assert store.note(project.rel(card_files[2])) is None
+    # The writer's own text is still there to search, in their voice.
+    assert any(h["cite_key"] == "writer2024" for h in search(
+        store, "flexibility illusory", kind="text", limit=5))
+    store.close()
+
+    server = make_server(project)
+    reply = anyio.run(
+        lambda: server.call_tool("read_card", {"cite_key": "writer2024"})
+    )
+    assert "the writer's own writing, so it gets no card" in reply.content[0].text
+    hits = anyio.run(
+        lambda: server.call_tool(
+            "search_passages", {"query": "less flexible", "kind": "card"}
+        )
+    )
+    assert "writer2024" not in hits.content[0].text
+
+    # Nothing further to remove, and a second refresh is quiet about it.
+    again = CliRunner().invoke(app, ["--project", str(project.root), "refresh"])
+    assert "removed the card" not in again.output
+
+
+def test_removing_a_card_leaves_other_sources_alone(project, scripted):
+    (project.sources_local_dir / "a.md").write_text(SAMPLE)
+    (project.sources_local_dir / "a.md.yaml").write_text("cite_key: keep2024\n")
+    ingest_local(project, say=lambda _: None)
+    store = Store(project)
+    cards.build_card(project, store, store.source("keep2024"), say=lambda _: None)
+    assert cards.remove_cards_without_a_card(project, store) == []
+    assert cards.card_json_path(project, "keep2024").exists()
+    assert search_card_hit(store)
