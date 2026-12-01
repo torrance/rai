@@ -600,3 +600,220 @@ def test_refresh_tending_needs_a_changed_card_that_a_note_cites(
     assert (
         engine.tend_after_refresh(updated_keys=["aaa2000"], say=lambda _: None) is None
     )
+
+
+# Lossless consolidation and revision -------------------------------------------
+def _ingest_riders(project):
+    (project.sources_local_dir / "riders.md").write_text(SAMPLE)
+    (project.sources_local_dir / "riders.md.yaml").write_text(
+        "title: Riders\nauthors: [A. Writer]\nyear: 2024\ncite_key: writer2024\n"
+    )
+    ingest_local(project, say=lambda _: None)
+
+
+QUOTE_1 = "flexibility is largely illusory"
+QUOTE_2 = "Workers are rated by customers and dispatched by software."
+
+
+def test_consolidation_carries_over_sources_citations_and_original_text(
+    project, fake_ollama, monkeypatch
+):
+    _ingest_riders(project)
+    ks = KnowledgeStore(project)
+    ks.create_node(
+        title="Flexibility is illusory",
+        abstract="Riders only seem flexible.",
+        body="Body one: the schedule is dictated by ratings.",
+        sources=["writer2024"],
+        citations=[{"cite_key": "writer2024", "location": "para 3", "quote": QUOTE_1}],
+    )
+    ks.create_node(
+        title="Algorithmic rating",
+        abstract="Customers rate and software dispatches.",
+        body="Body two: ratings gate access to shifts.",
+        citations=[{"cite_key": "writer2024", "location": "para 1", "quote": QUOTE_2}],
+    )
+    assert all(c.verified for n in ("K1", "K2") for c in ks.node(n).citations)
+
+    _planner(
+        monkeypatch,
+        [
+            {
+                "action": "consolidate_nodes",
+                "rationale": "Same point from two angles.",
+                "source_node_ids": ["K1", "K2"],
+                "title": "Rated, dispatched, not free",
+                "abstract": "Rating and dispatch undercut flexibility.",
+                "body": "Short synthesis.",
+                "kind": "tension",
+            }
+        ],
+    )
+    _wrap(project)
+    res = apply_tend_plan(project, decisions={"T1": {"action": "approve"}})
+    assert res["ok"] and res["applied"] == 1
+
+    merged = KnowledgeStore(project).node("K4")
+    assert merged.supersedes == ["K1", "K2"]
+    assert merged.sources == ["writer2024"]
+    quotes = {c.quote for c in merged.citations if c.verified}
+    assert QUOTE_1 in quotes and QUOTE_2 in quotes
+    assert len(merged.citations) == 2
+    assert merged.body.startswith("Short synthesis.")
+    assert "Consolidated from:" in merged.body
+    for text in (
+        "K1 — Flexibility is illusory",
+        "Riders only seem flexible.",
+        "Body one: the schedule is dictated by ratings.",
+        "K2 — Algorithmic rating",
+        "Body two: ratings gate access to shifts.",
+    ):
+        assert text in merged.body, text
+
+
+def test_consolidation_does_not_duplicate_citations_the_caller_repeats(
+    project, fake_ollama
+):
+    _ingest_riders(project)
+    ks = KnowledgeStore(project)
+    cit = {"cite_key": "writer2024", "location": "para 3", "quote": QUOTE_1}
+    ks.create_node(title="A", abstract="a.", citations=[cit])
+    ks.create_node(title="B", abstract="b.", citations=[cit])
+    res = ks.consolidate_nodes(
+        ["K1", "K2"],
+        title="AB",
+        abstract="ab.",
+        sources=["writer2024"],
+        citations=[cit],
+    )
+    assert res["ok"]
+    node = ks.node(res["id"])
+    assert len(node.citations) == 1 and node.sources == ["writer2024"]
+    assert node.body.startswith("---\nConsolidated from:")  # no model body supplied
+
+
+def test_tend_revision_adds_to_a_note_instead_of_replacing_it(
+    project, fake_ollama, monkeypatch
+):
+    _ingest_riders(project)
+    ks = KnowledgeStore(project)
+    ks.create_node(
+        title="Flexibility",
+        abstract="Old abstract.",
+        body="The writer's careful original argument.",
+        sources=["writer2024"],
+        citations=[{"cite_key": "writer2024", "location": "para 3", "quote": QUOTE_1}],
+        links={"questions": ["Q1"]},
+    )
+    _planner(
+        monkeypatch,
+        [
+            {
+                "action": "revise_node",
+                "rationale": "New card adds a point.",
+                "target_id": "K1",
+                "abstract": "New abstract.",
+                "body": "The new card adds a point about deactivation.",
+                "sources": ["other2020"],
+                "links": {"questions": ["Q2"]},
+            }
+        ],
+    )
+    _wrap(project)
+    res = apply_tend_plan(project, decisions={"T1": {"action": "approve"}})
+    assert res["ok"], res
+
+    node = KnowledgeStore(project).node("K1")
+    assert node.abstract == "New abstract."
+    assert node.body.startswith("The writer's careful original argument.")
+    assert "(proposed by tend, approved by writer): The new card adds" in node.body
+    assert "writer2024" in node.sources and "other2020" in node.sources
+    assert [c.quote for c in node.citations] == [QUOTE_1]
+    assert node.links["questions"] == ["Q1", "Q2"]
+
+
+def test_a_writer_edit_to_the_body_replaces_it_explicitly(
+    project, fake_ollama, monkeypatch
+):
+    KnowledgeStore(project).create_node(
+        title="One", abstract="First.", body="Original body."
+    )
+    _planner(
+        monkeypatch,
+        [
+            {
+                "action": "revise_node",
+                "rationale": "r",
+                "target_id": "K1",
+                "body": "Planner addition.",
+            }
+        ],
+    )
+    _wrap(project)
+    apply_tend_plan(
+        project,
+        decisions={"T1": {"action": "edit", "edits": {"body": "Writer's own text."}}},
+    )
+    assert KnowledgeStore(project).node("K1").body == "Writer's own text."
+
+
+def test_planner_is_shown_bodies_citations_thesis_and_question_ids(
+    project, fake_ollama, monkeypatch
+):
+    _ingest_riders(project)
+    project.project_md.write_text(
+        "# T\n\n## Thesis\nPlatform flexibility is a myth.\n\n"
+        "## Open questions\n- Is it flexible?\n- Who is deactivated?\n"
+    )
+    ks = KnowledgeStore(project)
+    ks.create_node(
+        title="Long note",
+        abstract="Has a long body.",
+        body="x" * 5000,
+        citations=[{"cite_key": "writer2024", "location": "para 3", "quote": QUOTE_1}],
+    )
+    for i in range(12):
+        ks.create_node(title=f"Filler {i}", abstract=f"Filler note {i}.")
+    seen: list[dict] = []
+
+    def capture(project, system, user, schema, think=True, retries=1, *, stage=""):
+        seen.append(json.loads(user))
+        return {"operations": []}
+
+    monkeypatch.setattr("rai.tending.chat_json", capture)
+    TendEngine(project).plan_manual()
+    TendEngine(project).wrap_session(
+        discussed="Long note and filler.", understandings=["u"], left_off="l"
+    )
+    assert len(seen) == 2
+    for payload in seen:
+        ctx = payload["project_context"]
+        assert ctx["thesis"] == "Platform flexibility is a myth."
+        assert ctx["open_questions"] == [
+            {"id": "Q1", "text": "Is it flexible?"},
+            {"id": "Q2", "text": "Who is deactivated?"},
+        ]
+    manual, wrap = seen
+    nodes = manual["active_nodes"]
+    assert len(nodes) == 10
+    # The cap keeps the newest notes; inspect the long note's payload directly.
+    long_note = next(
+        n for n in _all_payload_nodes(project) if n["title"] == "Long note"
+    )
+    assert long_note["body"].endswith("[…clipped]") and len(long_note["body"]) < 3100
+    assert long_note["citations"] == [
+        {"cite_key": "writer2024", "loc": "para 3", "quote": QUOTE_1}
+    ]
+    assert len(wrap["overlapping_active_nodes"]) <= 10
+    assert all("body" in n for n in wrap["overlapping_active_nodes"])
+
+
+def _all_payload_nodes(project):
+    from rai.memory import NodeKind
+    from rai.tending import _node_payload
+
+    return [
+        _node_payload(n)
+        for n in KnowledgeStore(project).list_nodes()
+        if n.kind != NodeKind.EPISODE
+    ]

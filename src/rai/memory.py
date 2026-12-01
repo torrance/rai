@@ -1571,13 +1571,61 @@ class KnowledgeStore:
             if oid not in existing_nodes_links:
                 existing_nodes_links.append(oid)
         merged_links["nodes"] = existing_nodes_links
+
+        # The merged node keeps everything the old ones carried. Evidence and
+        # text are combined here, in code, so that they never depend on what a
+        # model chose to repeat. Citations are re-verified by create_node,
+        # which is deterministic and cheap.
+        _, cite_to_key = _source_maps(self.project)
+        merged_sources: list[str] = []
+        merged_citations: list[dict[str, Any]] = []
+        seen: set[tuple[str, str, str]] = set()
+
+        def add_citation(raw: dict[str, Any] | SourceCitation) -> None:
+            data = (
+                raw.model_dump(mode="json")
+                if isinstance(raw, SourceCitation)
+                else dict(raw)
+            )
+            skey = str(data.get("source_key") or "").strip() or cite_to_key.get(
+                str(data.get("cite_key") or "").strip(), ""
+            )
+            ident = (
+                skey or str(data.get("cite_key") or "").strip(),
+                str(data.get("loc") or data.get("location") or "").strip(),
+                str(data.get("quote") or "").strip(),
+            )
+            if ident in seen:
+                return
+            seen.add(ident)
+            merged_citations.append(data)
+
+        originals: list[str] = []
+        for oid in cleaned_old:
+            node = state[oid]
+            for skey in node.source_keys:
+                if skey not in merged_sources:
+                    merged_sources.append(skey)
+            for cit in node.citations:
+                add_citation(cit)
+            originals.append(_consolidation_section(node))
+        # Anything the caller supplies goes on top.
+        for item in _strings(sources):
+            if item not in merged_sources:
+                merged_sources.append(item)
+        for raw in citations or []:
+            if isinstance(raw, SourceCitation | dict):
+                add_citation(raw)
+
+        carried = "---\nConsolidated from:\n" + "\n\n".join(originals)
+        new_body = f"{str(body or '').strip()}\n\n{carried}".strip()
         return self.create_node(
             title=title,
             abstract=abstract,
-            body=body,
+            body=new_body,
             kind=kind,
-            sources=sources,
-            citations=citations,
+            sources=merged_sources,
+            citations=merged_citations,
             links=merged_links,
             supersedes=cleaned_old,
         )
@@ -1640,6 +1688,24 @@ class KnowledgeStore:
 # Derived Knowledge Index & Hybrid Search -------------------------------------
 def _node_embed_text(node: KnowledgeNode) -> str:
     return f"{node.title}\n\n{node.abstract}"
+
+
+def _consolidation_section(node: KnowledgeNode) -> str:
+    """A node's own text, for carrying into the node that supersedes it."""
+    parts = [node.abstract, node.body]
+    if node.episode:
+        for label, field in (
+            ("Discussed", "discussed"),
+            ("Understandings", "understandings"),
+            ("Left off", "left_off"),
+        ):
+            value = node.episode.get(field)
+            if isinstance(value, list):
+                value = "; ".join(str(v) for v in value)
+            if value:
+                parts.append(f"{label}: {value}")
+    text = "\n\n".join(p.strip() for p in parts if p and p.strip())
+    return f"{node.id} — {node.title}\n{text}".rstrip()
 
 
 def node_content_hash(node: KnowledgeNode) -> str:

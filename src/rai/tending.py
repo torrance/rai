@@ -21,6 +21,7 @@ from .config import ConfigError, Project
 from .llm import LLMError, chat_json, load_prompt
 from .memory import (
     CommitmentsStore,
+    KnowledgeNode,
     KnowledgeStore,
     NodeKind,
     NodeLifecycle,
@@ -223,6 +224,24 @@ def dismiss_tend_plan(project: Project) -> dict[str, Any]:
     return {"ok": True, "dismissed": count}
 
 
+def _union(*lists: list[str]) -> list[str]:
+    out: list[str] = []
+    for items in lists:
+        for item in items:
+            if item not in out:
+                out.append(item)
+    return out
+
+
+def _merge_links(
+    current: dict[str, list[str]], extra: dict[str, list[str]]
+) -> dict[str, list[str]]:
+    merged = {key: list(values) for key, values in current.items()}
+    for key, values in extra.items():
+        merged[key] = _union(merged.get(key, []), values)
+    return merged
+
+
 def _norm_text(text: str) -> str:
     return " ".join(text.casefold().split())
 
@@ -327,6 +346,52 @@ def _normalise_operation(
     )
 
 
+# How much of each note the planner is shown, and how many notes. It cannot
+# merge or revise what it cannot read, but the prompt has to stay small.
+PLANNER_NODE_LIMIT = 10
+PLANNER_BODY_CHARS = 3000
+
+
+def _node_payload(node: KnowledgeNode) -> dict[str, Any]:
+    body = node.body.strip()
+    if len(body) > PLANNER_BODY_CHARS:
+        body = body[:PLANNER_BODY_CHARS].rstrip() + " […clipped]"
+    return {
+        "id": node.id,
+        "kind": node.kind.value,
+        "title": node.title,
+        "abstract": node.abstract,
+        "body": body,
+        "sources": node.sources,
+        "citations": [
+            {"cite_key": c.cite_key, "loc": c.loc, "quote": c.quote}
+            for c in node.citations
+        ],
+        "links": node.links,
+    }
+
+
+def _project_context(project: Project) -> dict[str, Any]:
+    """The writer's thesis and open questions, with the ids notes link to."""
+    from .brief import _first_paragraph, _section
+    from .cards import open_questions
+
+    text = (
+        project.project_md.read_text(encoding="utf-8")
+        if project.project_md.exists()
+        else ""
+    )
+    thesis = _section(text, "Thesis") or _first_paragraph(text)
+    if thesis.startswith("One paragraph: what you intend to argue"):
+        thesis = ""  # template placeholder, not the writer's thesis
+    return {
+        "thesis": thesis,
+        "open_questions": [
+            {"id": f"Q{i}", "text": q} for i, q in enumerate(open_questions(project), 1)
+        ],
+    }
+
+
 def _build_plan(
     project: Project,
     *,
@@ -427,9 +492,13 @@ class TendEngine:
             if query_text and non_episodes
             else []
         )
+        # Most relevant first, so the cap drops the least relevant notes.
+        by_id = {n.id: n for n in non_episodes}
+        ranked = [by_id[h["id"]] for h in overlaps if h["id"] in by_id]
         commitments = CommitmentsStore(self.project)
         payload = {
             "trigger": "wrap",
+            "project_context": _project_context(self.project),
             "episode": {
                 "id": episode.id,
                 "title": episode.title,
@@ -437,17 +506,8 @@ class TendEngine:
                 "linked_nodes": episode.links.get("nodes", []),
             },
             "overlapping_active_nodes": [
-                {
-                    "id": n.id,
-                    "kind": n.kind.value,
-                    "title": n.title,
-                    "abstract": n.abstract,
-                    "sources": n.sources,
-                    "links": n.links,
-                }
-                for n in non_episodes
-                if not overlaps or n.id in {h["id"] for h in overlaps}
-            ][:10],
+                _node_payload(n) for n in (ranked or non_episodes)[:PLANNER_NODE_LIMIT]
+            ],
             "active_decisions": commitments.list_decisions(),
         }
         built = _build_plan(
@@ -502,18 +562,9 @@ class TendEngine:
 
         payload = {
             "trigger": "refresh",
+            "project_context": _project_context(self.project),
             "refreshed_sources": source_summaries,
-            "active_nodes": [
-                {
-                    "id": n.id,
-                    "kind": n.kind.value,
-                    "title": n.title,
-                    "abstract": n.abstract,
-                    "sources": n.sources,
-                    "links": n.links,
-                }
-                for n in related[:20]
-            ],
+            "active_nodes": [_node_payload(n) for n in related[:PLANNER_NODE_LIMIT]],
         }
         try:
             built = _build_plan(
@@ -551,16 +602,9 @@ class TendEngine:
         commitments = CommitmentsStore(self.project)
         payload = {
             "trigger": "manual",
+            "project_context": _project_context(self.project),
             "active_nodes": [
-                {
-                    "id": n.id,
-                    "kind": n.kind.value,
-                    "title": n.title,
-                    "abstract": n.abstract,
-                    "sources": n.sources,
-                    "links": n.links,
-                }
-                for n in non_episodes[:20]
+                _node_payload(n) for n in non_episodes[:PLANNER_NODE_LIMIT]
             ],
             "active_decisions": commitments.list_decisions(),
         }
@@ -708,15 +752,50 @@ def apply_tend_plan(
                 links=links or None,
             )
         elif op.action == "revise_node" and op.target_id:
+            current = ks.node(op.target_id)
+            if current is None:
+                errors.append(f"{op.op_id}: {op.target_id} no longer exists")
+                continue
+            # A revision adds to a note; it never silently replaces what the
+            # note holds. Only a field the writer set explicitly in `edits`
+            # replaces the stored value.
+            if "body" in edits:
+                new_body: str | None = str(edits["body"])
+            elif op.body:
+                new_body = (
+                    f"{current.body}\n\nUpdate {utc_now()[:10]} "
+                    f"(proposed by tend, approved by writer): {op.body}"
+                ).strip()
+            else:
+                new_body = None
+            if "sources" in edits:
+                new_sources = sources or None
+            else:
+                new_sources = (
+                    _union(current.source_keys, sources) if sources else None
+                )
+            if "citations" in edits:
+                new_citations = citations or None
+            else:
+                new_citations = (
+                    [c.model_dump(mode="json") for c in current.citations]
+                    + list(citations)
+                    if citations
+                    else None
+                )
+            if "links" in edits:
+                new_links = links or None
+            else:
+                new_links = _merge_links(current.links, links) if links else None
             res = ks.revise_node(
                 op.target_id,
                 kind=kind if "kind" in edits else None,
                 title=title or None,
                 abstract=abstract or None,
-                body=body if "body" in edits or op.body else None,
-                sources=sources if sources else None,
-                citations=citations if citations else None,
-                links=links if links else None,
+                body=new_body,
+                sources=new_sources,
+                citations=new_citations,
+                links=new_links,
             )
         elif op.action == "consolidate_nodes":
             res = ks.consolidate_nodes(
