@@ -222,7 +222,7 @@ OpenCode opens directly into **`peer`** (`opencode.jsonc` sets `"default_agent":
 Every `<session_briefing>` block and MCP `ToolResult` declares:
 
 - `writer_prose` / `writer_record` (`authoritative`, `voice=writer`): `project.md`, `drafts/`, decisions `D*`, writer reading log, candidate decisions.
-- `primary_source_excerpt` (`verified_quote` / `unverified`, `voice=source_author`): primary text from `read_location`, `verify_quote`, and verified passages from `deep_read`.
+- `primary_source_excerpt` (`verified_quote` / `unverified`, `voice=source_author`): primary text from `read_location` and `verify_quote`. A `deep_read` result as a whole is a `pipeline_summary` (its summary and claims are a reading model's synthesis); each of its passages is tagged individually, and only those marked verified are the source's own words.
 - `pipeline_summary` (`orientation_only`, `voice=pipeline_model`): cards, project notes, corpus map, chapter notes, manuscript map. Signposts only—never cited as primary proof or treated as writer reading history.
 - `agent_memory` (`synthesis`, `voice=research_agent`): `K*` working-memory nodes, session episodes, pending tend operations, and un-disposed Critic objections.
 - `external_candidate` (`unverified`, `voice=external`): candidate records (`C*`), open-access web/paper reads, and external `deep_read` findings until ingested into the library.

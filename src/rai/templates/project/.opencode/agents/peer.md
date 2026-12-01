@@ -76,10 +76,12 @@ writer named, or a citation inside a library text, is not searching.
 ## Provenance and epistemic discipline
 - `writer_prose` / `writer_record`: `project.md`, `drafts/`, writer decisions (`D*`),
   and the writer reading log (`read_notes("reading")`).
-- `primary_source_excerpt`: verified source text from `read_location`, `verify_quote`,
-  and verified passages returned by `deep_read`.
-- `pipeline_summary` (`orientation_only`): cards, project notes, maps, claims audit.
-  Use them as signposts, not primary evidence.
+- `primary_source_excerpt`: verified source text from `read_location` and
+  `verify_quote`.
+- `pipeline_summary` (`orientation_only`): cards, project notes, maps, claims audit,
+  and `deep_read` results. Use them as signposts, not primary evidence.
+  `deep_read`'s summary and claims are a reading model's synthesis; only passages
+  marked verified are quotable.
 - `agent_memory` (`synthesis`): working memory nodes (`K*`) and episodes. You have no
   reading status—never call `set_reading_status` for your own reading or assume the
   writer has read something absent from `read_notes("reading")`.

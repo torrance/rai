@@ -35,11 +35,13 @@ The writer communicates solely through chat and never hand-edits `.rai/` state:
 Structured briefings (`.rai/brief.md` XML) and `ToolResult` envelopes mark:
 - **`writer_prose` / `writer_record`:** `project.md`, `drafts/`, writer decisions (`D*`),
   candidate decisions, and the writer's reading log. Authoritative writer state.
-- **`primary_source_excerpt`:** library text via `read_location`, `verify_quote`, and
-  verified `deep_read` passages. Primary evidence.
+- **`primary_source_excerpt`:** library text via `read_location` and `verify_quote`.
+  Primary evidence.
 - **`pipeline_summary` (`orientation_only`):** cards, project notes, corpus map,
-  manuscript map, chapter notes, claims index, and pairings. Orientation only—never
-  primary evidence and never a record of what the writer has read.
+  manuscript map, chapter notes, claims index, pairings, and `deep_read` results.
+  Orientation only—never primary evidence and never a record of what the writer has
+  read. `deep_read`'s summary and claims are a reading model's synthesis; only
+  passages marked verified are quotable.
 - **`agent_memory` (`synthesis`):** `K*` working-memory nodes, episodes, and pending
   tend plans. Objections are `critic`'s synthesis until resolved by the writer.
 - **`external_candidate` (`unverified`):** candidate records (`C*`), citation-graph

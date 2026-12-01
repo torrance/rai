@@ -21,15 +21,14 @@ from .memory import CommitmentsStore
 from .provenance import (
     EpistemicStatus,
     Origin,
-    Provenance,
     ToolResult,
     VoiceOwner,
     candidate_provenance,
+    pipeline_summary_provenance,
     render_xml_block,
-    utc_now,
 )
 from .search import read_location as _read_location
-from .search import search
+from .search import resolve_location, search
 from .store import Store
 from .verify import verify_quote
 
@@ -76,6 +75,9 @@ class DeepReadPassage(BaseModel):
     relevance: str = ""
     verified: bool = False
     match_note: str = ""
+    # Where the quoted words come from. The result as a whole is a reading
+    # model's synthesis; only a passage marked verified is the source's own text.
+    origin: str = Origin.PRIMARY_SOURCE_EXCERPT.value
 
 
 class DeepReadClaim(BaseModel):
@@ -84,6 +86,9 @@ class DeepReadClaim(BaseModel):
     claim: str
     evidence: str = ""
     location: str = ""
+    # Whether the location the model gave resolves to a real place in the
+    # source. It says nothing about whether the claim is true.
+    location_ok: bool = False
 
 
 class DeepReadPayload(BaseModel):
@@ -116,6 +121,16 @@ def _verify_candidate_quote(inspected_text: str, quote: str) -> tuple[bool, str]
     if _norm_ws(q) in _norm_ws(inspected_text):
         return True, q
     return False, ""
+
+
+def _location_resolves(store: Store, source_id: int, loc: str) -> bool:
+    loc = loc.strip()
+    if not loc:
+        return False
+    try:
+        return resolve_location(store, source_id, loc) is not None
+    except (ValueError, IndexError):  # a malformed location is simply not located
+        return False
 
 
 def _gather_library_context(
@@ -209,12 +224,11 @@ def _deep_read_library(
             error=f"No readable passages found for {cite_key}.",
         )
         return ToolResult(
-            provenance=Provenance(
-                origin=Origin.PRIMARY_SOURCE_EXCERPT,
-                epistemic_status=EpistemicStatus.UNVERIFIED,
-                voice=VoiceOwner.SOURCE_AUTHOR,
+            provenance=pipeline_summary_provenance(
+                stage="reading",
                 source_key=source_key,
-                model_stage="reading",
+                warning="Nothing could be read, so nothing here is the source's own "
+                "wording.",
             ),
             data=payload,
             warnings=warnings,
@@ -285,10 +299,15 @@ def _deep_read_library(
             claim=str(c.get("claim", "")).strip(),
             evidence=str(c.get("evidence", "")).strip(),
             location=str(c.get("location", "")).strip(),
+            location_ok=_location_resolves(
+                store, source["id"], str(c.get("location", ""))
+            ),
         )
         for c in raw.get("claims", [])
         if str(c.get("claim", "")).strip()
     ]
+    # Claims whose location checks out come first; none are dropped.
+    claims.sort(key=lambda c: not c.location_ok)
     payload = DeepReadPayload(
         target=target,
         target_kind="library",
@@ -305,23 +324,15 @@ def _deep_read_library(
         ],
         table_of_contents=toc,
     )
-    all_verified = bool(verified_passages) and all(
-        p.verified for p in verified_passages
-    )
-    prov = Provenance(
-        origin=Origin.PRIMARY_SOURCE_EXCERPT,
-        epistemic_status=(
-            EpistemicStatus.VERIFIED_QUOTE
-            if all_verified
-            else EpistemicStatus.SYNTHESIS
-        ),
-        voice=VoiceOwner.SOURCE_AUTHOR,
+    # The summary and claims are the reading model's words, so the result as a
+    # whole is a pipeline summary, whatever its passages are.
+    prov = pipeline_summary_provenance(
+        stage="reading",
         source_key=source_key,
-        model_stage="reading",
-        verified_at=utc_now() if verified_passages else None,
         warning=(
-            "Bounded reading synthesis on [models].reading; "
-            "passages marked verified=True passed verify_quote."
+            "Reading-model synthesis of the passages listed. Only passages with "
+            "verified=True are the source's own words; the summary and claims "
+            "are the model's reading."
         ),
     )
     return ToolResult(provenance=prov, data=payload, warnings=warnings)
@@ -474,7 +485,12 @@ def _deep_read_candidate(
         rel = str(item.get("relevance", "")).strip()
         if not quote:
             verified_passages.append(
-                DeepReadPassage(location=loc, relevance=rel, verified=False)
+                DeepReadPassage(
+                    location=loc,
+                    relevance=rel,
+                    verified=False,
+                    origin=Origin.EXTERNAL_CANDIDATE.value,
+                )
             )
             continue
         ok, exact = _verify_candidate_quote(inspected_text, quote)
@@ -486,6 +502,7 @@ def _deep_read_candidate(
                     relevance=rel,
                     verified=True,
                     match_note="exact_in_excerpt",
+                    origin=Origin.EXTERNAL_CANDIDATE.value,
                 )
             )
         else:

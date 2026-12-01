@@ -68,11 +68,17 @@ def test_deep_read_library_verifies_quotes_and_drops_fabricated(
     assert seen["stage"] == "reading"
     assert '<epistemic_boundary>' in seen["system"]
     assert 'origin="primary_source_excerpt"' in seen["user"]
-    assert result.provenance.origin == Origin.PRIMARY_SOURCE_EXCERPT
-    assert result.provenance.epistemic_status == EpistemicStatus.VERIFIED_QUOTE
-    assert result.provenance.voice == VoiceOwner.SOURCE_AUTHOR
+    # The summary and claims are the reading model's words, not the source's.
+    assert result.provenance.origin == Origin.PIPELINE_SUMMARY
+    assert result.provenance.epistemic_status == EpistemicStatus.ORIENTATION_ONLY
+    assert result.provenance.voice == VoiceOwner.PIPELINE_MODEL
+    assert result.provenance.model_stage == "reading"
+    assert result.provenance.source_key == result.data.source_key
+    assert "verified=True" in (result.provenance.warning or "")
     assert result.data.target_kind == "library"
     assert len(result.data.passages) == 1
+    # Only a verified passage carries the source's own voice, per item.
+    assert result.data.passages[0].origin == "primary_source_excerpt"
     assert result.data.passages[0].verified is True
     assert "largely illusory" in result.data.passages[0].quote
     assert any("Dropped unverified quotation" in w for w in result.warnings)
@@ -171,6 +177,8 @@ def test_deep_read_long_external_candidate_by_candidate_id(project, monkeypatch)
     assert res.data.candidate_id == "cand1234"
     assert len(res.data.passages) == 1
     assert res.data.passages[0].verified is True
+    # A passage from a candidate is external text, never "primary source".
+    assert res.data.passages[0].origin == "external_candidate"
     assert any("Dropped unverified candidate quote" in w for w in res.warnings)
 
 
@@ -211,7 +219,8 @@ def test_deep_read_candidate_delegates_to_library_when_in_library(
     res = dr.deep_read(project, target="10.9999/in-lib", question="Main argument?")
     assert res.data.target_kind == "library"
     assert res.data.cite_key == "writer2024"
-    assert res.provenance.origin == Origin.PRIMARY_SOURCE_EXCERPT
+    assert res.provenance.origin == Origin.PIPELINE_SUMMARY
+    assert res.data.passages[0].origin == "primary_source_excerpt"
 
 
 def test_deep_read_missing_target_and_mcp_tool(project, fake_ollama, monkeypatch):
@@ -238,5 +247,52 @@ def test_deep_read_missing_target_and_mcp_tool(project, fake_ollama, monkeypatch
         )
     )
     envelope = json.loads(raw.content[0].text)
-    assert envelope["provenance"]["origin"] == "primary_source_excerpt"
+    assert envelope["provenance"]["origin"] == "pipeline_summary"
+    assert envelope["provenance"]["voice"] == "pipeline_model"
     assert envelope["data"]["summary"] == "Brief synthesis."
+
+
+def test_deep_read_claims_say_whether_their_location_resolves(
+    project, fake_ollama, monkeypatch
+):
+    _ingest_sample(project)
+
+    def fake_chat_json(proj, system, user, schema, *, think=True, stage="reading"):
+        return {
+            "summary": "s",
+            "claims": [
+                {"claim": "Invented place", "evidence": "e", "location": "p. 999"},
+                {"claim": "Real place", "evidence": "e", "location": "para 3"},
+                {"claim": "No place", "evidence": "e", "location": ""},
+                {"claim": "Malformed", "evidence": "e", "location": "seq:oops"},
+            ],
+            "passages": [],
+            "caveats": [],
+            "further_reading": [],
+        }
+
+    monkeypatch.setattr(dr, "chat_json", fake_chat_json)
+    res = dr.deep_read(project, target="writer2024", question="Anything?")
+    by_claim = {c.claim: c.location_ok for c in res.data.claims}
+    assert by_claim == {
+        "Real place": True,
+        "Invented place": False,
+        "No place": False,
+        "Malformed": False,
+    }
+    # Located claims come first and none are dropped.
+    assert res.data.claims[0].claim == "Real place"
+    assert len(res.data.claims) == 4
+
+
+def test_deep_read_with_nothing_to_read_does_not_claim_source_voice(
+    project, fake_ollama, monkeypatch
+):
+    _ingest_sample(project)
+    monkeypatch.setattr(
+        dr, "_gather_library_context", lambda *a, **k: ("", "none", [], [])
+    )
+    res = dr.deep_read(project, target="writer2024", question="Anything?")
+    assert res.data.error
+    assert res.provenance.origin == Origin.PIPELINE_SUMMARY
+    assert res.provenance.voice != VoiceOwner.SOURCE_AUTHOR

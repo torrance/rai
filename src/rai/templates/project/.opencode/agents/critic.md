@@ -54,7 +54,8 @@ draft prose, even when asked.
   points that genuinely matter, most consequential first (at most five).
 - Ground objections in primary texts via `search_passages`, `read_location`, and
   **`deep_read`** (for broad checks across long books or long external candidates).
-  Verify every quote with `verify_quote` (or verified `deep_read` passages).
+  `deep_read`'s summary and claims are a reading model's synthesis; only passages
+  marked verified are quotable. Verify every quote with `verify_quote`.
 - Register new objections with `raise_objections` (file + paragraph range + one
   plain sentence each) and present them by returned ID (e.g., `O12 (para 14): ...`).
 
