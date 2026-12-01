@@ -31,6 +31,8 @@ from .status import Status, compute
 from .tending import pending_tend_plan
 
 BUDGET_TOKENS = 3000
+# The briefing lists at most this many decisions (fewer when it must shrink).
+MAX_DECISIONS = 25
 # The briefing shows at most this many open threads and tensions among its notes.
 MAX_OPEN_ISSUES = 3
 OPEN_ISSUES = (NodeKind.TENSION, NodeKind.THREAD)
@@ -254,16 +256,22 @@ class ContextCompiler:
             "state", _esc("\n".join(lines)), origin=Origin.HARNESS.value
         )
 
-    def _changed_cite_keys(self, since: str) -> set[str]:
-        """Cite keys used in drafts that were mapped on or after ``since``."""
+    def _changed_drafts(self, since: str) -> set[str]:
+        """Draft files (relative paths) mapped on or after ``since``."""
         if not since:
             return set()
-        changed_files = {
+        return {
             self.project.rel(path)
             for path in draft_files(self.project)
             if str(read_json(chapter_json_path(self.project, path)).get("mapped", ""))
             >= since
         }
+
+    def _changed_cite_keys(self, since: str) -> set[str]:
+        """Cite keys used in drafts that were mapped on or after ``since``."""
+        changed_files = self._changed_drafts(since)
+        if not changed_files:
+            return set()
         index = read_json(self.project.state_dir / "citations.json")
         return {
             key
@@ -489,7 +497,39 @@ class ContextCompiler:
             count=str(pending_cnt),
         )
 
-    def _decisions_block(self, decisions: list[dict], limit: int) -> str:
+    def _pick_decisions(
+        self, decisions: list[dict], max_items: int
+    ) -> tuple[list[dict], int]:
+        """The decisions to list, and how many are left out.
+
+        First those that mention a draft changed since the last session (by path,
+        file name or chapter name), then the most recent, each group in id order.
+        A long project gathers hundreds, and the briefing is read every turn.
+        """
+        if len(decisions) <= max_items:
+            return decisions, 0
+        episodes = self.knowledge.episodes()
+        changed = self._changed_drafts(episodes[0]["date"] if episodes else "")
+        names = {name.lower() for path in changed for name in (path, Path(path).name)}
+        names |= {Path(path).stem.lower() for path in changed}
+
+        def mentions_a_changed_draft(decision: dict) -> bool:
+            text = f"{decision.get('refs') or ''} {decision['text']}".lower()
+            return any(name in text for name in names)
+
+        newest_first = sorted(decisions, key=lambda d: -_id_number(d["id"]))
+        relevant = [d for d in newest_first if mentions_a_changed_draft(d)]
+        relevant = relevant[:max_items]
+        rest = [d for d in newest_first if d not in relevant]
+        recent = rest[: max_items - len(relevant)]
+        by_id = lambda group: sorted(group, key=lambda d: _id_number(d["id"]))  # noqa: E731
+        picked = by_id(relevant) + by_id(recent)
+        return picked, len(decisions) - len(picked)
+
+    def _decisions_block(
+        self, decisions: list[dict], limit: int, max_items: int = MAX_DECISIONS
+    ) -> str:
+        decisions, left_out = self._pick_decisions(decisions, max_items)
         lines: list[str] = []
         for decision in decisions:
             text = _clip(" ".join(decision["text"].split()), limit)
@@ -500,6 +540,14 @@ class ContextCompiler:
                     _esc(text),
                     id=decision["id"],
                     refs=refs or None,
+                )
+            )
+        if left_out:
+            lines.append(
+                render_xml_block(
+                    "more",
+                    _esc('Older decisions: read_notes("decisions")'),
+                    count=str(left_out),
                 )
             )
         return render_xml_block(
@@ -651,6 +699,13 @@ class ContextCompiler:
                     break
                 sections[decision_index] = self._decisions_block(decisions, limit)
                 text = render()
+            for max_items in (10, 5):
+                if not over():
+                    break
+                sections[decision_index] = self._decisions_block(
+                    decisions, 60, max_items
+                )
+                text = render()
 
         if episode_index is not None:
             for limit in (300, 120):
@@ -666,6 +721,26 @@ class ContextCompiler:
             if shrunk is not None:
                 sections[objections_index] = shrunk
                 text = render()
+
+        if over():
+            # Never overrun in silence: say so, and name what is taking the room.
+            sizes = {
+                (re.match(r"<(\w+)", block) or [None, "text"])[1]: estimate_tokens(
+                    block
+                )
+                for block in sections
+            }
+            largest = max(sizes, key=lambda name: sizes[name])
+            sections.append(
+                "<warning>"
+                + _esc(
+                    f"This briefing is over its budget ({estimate_tokens(text)} "
+                    f"tokens against {BUDGET_TOKENS}); the largest block is "
+                    f"{largest}. Tell the writer."
+                )
+                + "</warning>"
+            )
+            text = render()
 
         return text
 

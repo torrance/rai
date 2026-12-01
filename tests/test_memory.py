@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
 
@@ -331,7 +332,61 @@ def test_many_long_decisions_stay_within_the_briefing_budget(project):
         cs.record_decision(f"Decision {n} " + "word " * 300)
     text = build_brief(project)
     assert estimate_tokens(text) < BUDGET_TOKENS
-    assert 'id="D1"' in text and 'id="D30"' in text
+    assert 'id="D30"' in text  # the newest are kept
+    listed = text.count("<decision ")
+    assert listed <= 25
+    assert f'<more count="{30 - listed}">' in text
+
+
+def test_two_hundred_decisions_fit_the_budget_and_say_how_many_are_left_out(project):
+    cs = CommitmentsStore(project)
+    for n in range(200):
+        cs.record_decision(f"Decision number {n}: keep the argument about riders.")
+    text = build_brief(project)
+    assert estimate_tokens(text) <= BUDGET_TOKENS
+    listed = text.count("<decision ")
+    assert 5 <= listed <= 25
+    assert f'<more count="{200 - listed}">' in text
+    assert "Older decisions: read_notes(" in text
+    # The newest are the ones listed, in id order.
+    ids = [int(m) for m in re.findall(r'<decision id="D(\d+)"', text)]
+    assert ids == sorted(ids) and ids[-1] == 200
+
+
+def test_a_short_list_of_decisions_is_shown_whole(project):
+    cs = CommitmentsStore(project)
+    for n in range(25):
+        cs.record_decision(f"Decision {n}.")
+    text = build_brief(project)
+    assert text.count("<decision ") == 25 and "<more" not in text
+
+
+def test_an_old_decision_about_a_changed_draft_is_listed(project, monkeypatch):
+    from rai.brief import ContextCompiler
+
+    cs = CommitmentsStore(project)
+    cs.record_decision("Open chapter 2 with the courier's story", refs="ch2")
+    for n in range(60):
+        cs.record_decision(f"Unrelated decision {n}.")
+    episode(project, left_off="Done.")
+    quiet = build_brief(project)
+    assert 'id="D1"' not in quiet  # old and unrelated to anything that changed
+    monkeypatch.setattr(
+        ContextCompiler, "_changed_drafts", lambda self, since: {"drafts/ch2.md"}
+    )
+    text = build_brief(project)
+    assert 'id="D1"' in text and text.count("<decision ") <= 25
+
+
+def test_an_overrun_that_cannot_be_shrunk_away_is_reported(project):
+    project.project_md.write_text(
+        "# T\n\n## Thesis\nT.\n\n## Open questions\n"
+        + "".join(f"- [q-{i}] {'A long question. ' * 30}\n" for i in range(60))
+    )
+    text = build_brief(project)
+    assert estimate_tokens(text) > BUDGET_TOKENS  # the questions are never dropped
+    assert "<warning>" in text and "over its budget" in text
+    assert "the largest block is open_questions" in text
 
 
 def test_a_very_long_episode_is_clipped_in_the_briefing(project):
