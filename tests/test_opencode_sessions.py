@@ -206,3 +206,77 @@ def test_a_timeout_or_garbage_output_is_an_error_not_a_crash(project, monkeypatc
     with pytest.raises(OpenCodeUnavailable, match="unreadable"):
         list_sessions(project)
     assert current_session_id(project) == ""
+
+
+# wrap_session records the session it is called from -----------------------------
+def wrap(server, **extra):
+    import anyio
+
+    raw = anyio.run(
+        lambda: server.call_tool(
+            "wrap_session",
+            {"discussed": "d", "understandings": [], "left_off": "l",
+             "agent": "peer", **extra},
+        )
+    )
+    return json.loads(raw.content[0].text)
+
+
+def test_a_wrap_records_the_session_it_is_called_from(
+    project, fake_ollama, monkeypatch
+):
+    from rai.memory import KnowledgeStore
+    from rai.server import make_server
+
+    monkeypatch.setattr("rai.server.current_session_id", lambda p: "ses_b")
+    res = wrap(make_server(project))
+    assert res["data"]["ok"]
+    node = KnowledgeStore(project).node("K1")
+    assert node.session == "ses_b"
+    assert node.episode["session_inferred"] is True
+    episode = KnowledgeStore(project).episodes()[0]
+    assert episode["session"] == "ses_b" and episode["session_inferred"] is True
+
+
+def test_a_wrap_still_succeeds_when_the_session_cannot_be_found(
+    project, fake_ollama, monkeypatch
+):
+    from rai.memory import KnowledgeStore
+    from rai.server import make_server
+
+    monkeypatch.setattr("rai.server.current_session_id", lambda p: "")
+    assert wrap(make_server(project))["data"]["ok"]
+    node = KnowledgeStore(project).node("K1")
+    assert node.session == "" and "session_inferred" not in node.episode
+
+
+def test_a_wrap_survives_opencode_being_missing_or_broken(
+    project, fake_ollama, monkeypatch
+):
+    from rai.memory import KnowledgeStore
+    from rai.server import make_server
+
+    # The real inference, with the binary missing, and then with it failing.
+    assert wrap(make_server(project))["data"]["ok"]
+    FakeOpenCode(monkeypatch, project, fail="database is locked")
+    assert wrap(make_server(project))["data"]["ok"]
+    assert [n.session for n in KnowledgeStore(project).nodes_state().values()] == [
+        "",
+        "",
+    ]
+
+
+def test_an_explicit_session_is_kept_and_not_marked_inferred(
+    project, fake_ollama, monkeypatch
+):
+    from rai.memory import KnowledgeStore
+    from rai.server import make_server
+
+    def never(p):
+        raise AssertionError("must not ask OpenCode when a session is given")
+
+    monkeypatch.setattr("rai.server.current_session_id", never)
+    assert wrap(make_server(project), session="ses_given")["data"]["ok"]
+    node = KnowledgeStore(project).node("K1")
+    assert node.session == "ses_given"
+    assert "session_inferred" not in node.episode

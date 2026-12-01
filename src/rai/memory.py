@@ -1771,6 +1771,8 @@ class KnowledgeStore:
             out.append(
                 {
                     "id": n.id,
+                    "session": n.session,
+                    "session_inferred": bool(ep.get("session_inferred")),
                     "rollup": bool(ep.get("rollup")),
                     "month": str(ep.get("month", "")),
                     "body": n.body,
@@ -1993,6 +1995,7 @@ class KnowledgeStore:
         session: str = "",
         author: str | None = None,
         recorded_by: str | None = None,
+        session_inferred: bool = False,
     ) -> dict[str, Any]:
         discussed_clean = str(discussed or "").strip()
         left_off_clean = str(left_off or "").strip()
@@ -2065,6 +2068,8 @@ class KnowledgeStore:
                 "left_off": left_off_clean,
                 "reports": clean_reports,
                 "replaces": replaces_clean,
+                # The session was worked out by rai, not given by the caller.
+                **({"session_inferred": True} if session and session_inferred else {}),
             },
             author=author or agent_author(clean_agent),
             recorded_by=clean_agent if recorded_by is None else recorded_by,

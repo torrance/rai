@@ -29,6 +29,7 @@ from .memory import (
     search_knowledge,
     sync_knowledge_index,
 )
+from .opencode_sessions import current_session_id
 from .provenance import (
     EpistemicStatus,
     Origin,
@@ -933,7 +934,7 @@ def make_server(project: Project) -> FastMCP:
     ) -> dict[str, Any]:
         """Record a summary of this conversation (what /wrap asks for).
 
-        session: this conversation's session id, if you know it.
+        session: normally omitted; rai finds the session itself.
 
         understandings: each is {"text": "...", "author": "writer" | "agent"},
         saying whose idea it was; a plain string means the author is unknown.
@@ -944,6 +945,13 @@ def make_server(project: Project) -> FastMCP:
         warranted to stage candidate memory consolidations, and rebuilds the
         session briefing. Returns a ToolResult envelope.
         """
+        # Neither the agent nor this server knows which OpenCode session is calling,
+        # so unless one is given, take this project's most recently updated one.
+        # Best effort: "" on any failure, and a wrap is never blocked by it.
+        inferred = False
+        if not session.strip():
+            session = current_session_id(project)
+            inferred = bool(session)
         res = TendEngine(project).wrap_session(
             discussed=discussed,
             understandings=understandings,
@@ -954,6 +962,7 @@ def make_server(project: Project) -> FastMCP:
             note_ids=notes,
             title=title,
             session=session,
+            session_inferred=inferred,
         )
         return _wrap_result(
             agent_memory_provenance(),
