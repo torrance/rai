@@ -256,6 +256,47 @@ def _open_question_items(project: Project) -> list[str]:
     return [q for q in questions if q]
 
 
+# The parts of project.md that decide how a source bears on the project. The
+# outline, say, does not: fixing a typo there should not re-run relevance for the
+# whole library.
+RELEVANCE_SECTIONS = ("Thesis", "Reader", "Open questions", "Scope notes")
+
+
+def _section_body(text: str, heading: str) -> str:
+    match = re.search(
+        rf"^#+\s*{re.escape(heading)}\s*$(.*?)(?=^#+\s|\Z)",
+        text,
+        re.MULTILINE | re.DOTALL | re.IGNORECASE,
+    )
+    return match.group(1).strip() if match else ""
+
+
+def relevance_spec(project: Project) -> str:
+    """What the relevance and corpus-map prompts are shown of project.md.
+
+    The thesis, reader, open questions and scope notes. A project.md with none
+    of those headings is shown whole.
+    """
+    text = project.project_text.strip()
+    parts = [
+        f"## {heading}\n{body}"
+        for heading in RELEVANCE_SECTIONS
+        if (body := _section_body(text, heading))
+    ]
+    return "\n\n".join(parts) if parts else text
+
+
+def relevance_spec_text(project: Project) -> str:
+    """The spec with whitespace collapsed: what staleness hashes cover."""
+    return " ".join(relevance_spec(project).split())
+
+
+def legacy_project_hash(project: Project) -> str:
+    """The hash of the whole of project.md, which notes built before the spec was
+    narrowed recorded. A note with this hash is current if the file is unchanged."""
+    return text_hash(project.project_text.strip())
+
+
 QUESTION_TAG = re.compile(r"^\[([a-z][a-z0-9-]{1,40})\]\s*")
 
 
@@ -766,15 +807,16 @@ def build_project_note(
     card_digest = json_hash(card_record)
     questions = open_questions(project)
     questions_digest = text_hash(questions_digest_text(questions))
-    project_text = project.project_text.strip()
-    project_digest = text_hash(project_text)
+    project_text = relevance_spec(project)
+    project_digest = text_hash(relevance_spec_text(project))
 
     existing = read_json(json_file)
     reuse = (
         bool(existing)
         and existing.get("card_hash") == card_digest
         and existing.get("questions_hash") == questions_digest
-        and existing.get("project_hash") == project_digest
+        and existing.get("project_hash")
+        in (project_digest, legacy_project_hash(project))
         and same_model(existing.get("model"), project.models.summarising)
         and store.note_prompt_current(project.rel(json_file), "project_note")
     )
@@ -912,7 +954,8 @@ def stale_project_note_details(
 ) -> list[tuple[Any, list[str]]]:
     """Sources whose project note is stale, with the reasons."""
     questions_hash = text_hash(questions_digest_text(open_questions(project)))
-    project_hash = text_hash(project.project_text.strip())
+    project_hash = text_hash(relevance_spec_text(project))
+    accepted_hashes = {project_hash, legacy_project_hash(project)}
     out = []
     for source in store.sources():
         c_json = card_json_path(project, source["cite_key"])
@@ -933,7 +976,7 @@ def stale_project_note_details(
         if meta.get("questions_hash") != questions_hash:
             reasons.append("open questions changed")
         if (
-            meta.get("project_hash") != project_hash
+            meta.get("project_hash") not in accepted_hashes
             and "open questions changed" not in reasons
         ):
             reasons.append("project.md changed")

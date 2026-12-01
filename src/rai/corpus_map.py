@@ -14,10 +14,13 @@ from .cards import (
     card_json_path,
     format_questions,
     json_hash,
+    legacy_project_hash,
     open_questions,
     project_note_json_path,
     questions_digest_text,
     read_json,
+    relevance_spec,
+    relevance_spec_text,
     text_hash,
     write_json,
 )
@@ -156,7 +159,7 @@ def map_hashes(project: Project, store: Store) -> dict[str, str]:
     cards = _cards(project, store)
     if not cards:
         return {}
-    return _hashes(cards, open_questions(project), project.project_text.strip())
+    return _hashes(cards, open_questions(project), relevance_spec_text(project))
 
 
 def corpus_map_stale_reasons(project: Project, store: Store) -> list[str]:
@@ -169,6 +172,9 @@ def corpus_map_stale_reasons(project: Project, store: Store) -> list[str]:
     if note is None:
         return ["no corpus map build record" if path.exists() else "no corpus map yet"]
     recorded = read_input_hashes(note)
+    if recorded.get("_project") == legacy_project_hash(project):
+        # Built before the spec was narrowed; project.md is unchanged since.
+        recorded = {**recorded, "_project": current.get("_project", "")}
     reasons: list[str] = []
     if recorded != current:
         if recorded.get("_questions") != current.get("_questions"):
@@ -325,8 +331,8 @@ def build_map(
         store.close()
         raise RuntimeError("No cards yet. Run `rai cards` first.")
     questions = open_questions(project)
-    project_text = project.project_text.strip()
-    input_hashes = _hashes(cards, questions, project_text)
+    project_text = relevance_spec(project)
+    input_hashes = _hashes(cards, questions, relevance_spec_text(project))
     coverage_hits = _coverage_hits(store, questions) if questions else "(none)"
     question_text = format_questions(questions)
     spec_prov = Provenance(

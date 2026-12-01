@@ -804,6 +804,13 @@ def refresh(
     ingest_sources: Annotated[
         bool, typer.Option("--ingest/--no-ingest", help="Ingest first")
     ] = True,
+    dry_run: Annotated[
+        bool,
+        typer.Option(
+            "--dry-run",
+            help="Show what would be rebuilt and its model calls; change nothing",
+        ),
+    ] = False,
 ) -> None:
     """Ingest, then bring every stale note up to date, then rebuild the briefing."""
     from .brief import build_brief
@@ -823,6 +830,11 @@ def refresh(
     from .zotero import ZoteroError
 
     project = _project()
+    if dry_run:
+        from .refresh_plan import compute_refresh_plan, format_refresh_plan
+
+        say(format_refresh_plan(compute_refresh_plan(project)))
+        return
     if ingest_sources:
         if project.zotero.collection or project.zotero.tags:
             try:

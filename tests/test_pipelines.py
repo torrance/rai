@@ -987,3 +987,116 @@ def test_question_links_accept_tags_and_still_upper_case_positions(project):
 
 def test_new_project_template_shows_a_tagged_question(project):
     assert cards.open_questions(project)[0][0] == "q-example"
+
+
+# Cheaper project.md edits and a refresh cost preview ----------------------------
+FULL_PROJECT = (
+    "# T\n\n## Thesis\nPlatforms are less free than claimed.\n\n"
+    "## Reader\nGeneral readers.\n\n## Outline\n1. Intro\n2. Evidence\n\n"
+    "## Open questions\n- [q-flex] Is it flexible?\n\n## Scope notes\nGig work only.\n"
+)
+
+
+def _build_with(built, text):
+    built.project.project_md.write_text(text)
+    manuscript.build_manuscript(built.project, say=lambda _: None)
+    store = built.store
+    cards.build_project_note(
+        built.project, store, built.source, say=lambda _: None
+    )
+    corpus_map.build_map(built.project, say=lambda _: None)
+
+
+def test_editing_the_outline_does_not_stale_relevance_but_the_thesis_does(built):
+    _build_with(built, FULL_PROJECT)
+    assert not _stale_everything(built)["project_notes"]
+    assert not _stale_everything(built)["corpus_map"]
+
+    built.project.project_md.write_text(
+        FULL_PROJECT.replace("2. Evidence", "2. Evidence, and a typo fixed")
+    )
+    stale = _stale_everything(built)
+    assert not stale["project_notes"] and not stale["corpus_map"]
+
+    for old, new in (
+        ("less free than claimed", "no freer than claimed"),
+        ("General readers.", "Policy readers."),
+        ("Gig work only.", "Gig work and care work."),
+        ("Is it flexible?", "Is it really flexible?"),
+    ):
+        built.project.project_md.write_text(FULL_PROJECT.replace(old, new))
+        stale = _stale_everything(built)
+        assert stale["project_notes"] == ["writer2024"], old
+        assert stale["corpus_map"], old
+    built.project.project_md.write_text(FULL_PROJECT)
+    assert not _stale_everything(built)["project_notes"]
+
+
+def test_whitespace_in_the_relevance_sections_does_not_matter(built):
+    _build_with(built, FULL_PROJECT)
+    built.project.project_md.write_text(
+        FULL_PROJECT.replace("Gig work only.", "Gig   work\nonly.\n\n")
+    )
+    assert not _stale_everything(built)["project_notes"]
+
+
+def test_notes_built_against_the_whole_file_stay_current_until_it_changes(built):
+    from rai.cards import json_hash, legacy_project_hash, read_json, write_json
+
+    _build_with(built, FULL_PROJECT)
+    project = built.project
+    # Rewrite the records as an older rai would have: hashes of the whole file.
+    note_json = cards.project_note_json_path(project, "writer2024")
+    record = read_json(note_json)
+    record["project_hash"] = legacy_project_hash(project)
+    write_json(note_json, record)
+    row = built.store.note(project.rel(project.corpus_dir / "map.json"))
+    hashes = json.loads(row["input_hashes"])
+    hashes["_project"] = legacy_project_hash(project)
+    hashes["writer2024:note"] = json_hash(read_json(note_json))
+    built.store.conn.execute(
+        "UPDATE notes SET input_hashes=? WHERE path=?",
+        (json.dumps(hashes), row["path"]),
+    )
+    built.store.conn.commit()
+    assert not any(_stale_everything(built).values())
+
+    # Touching the file at all makes an old whole-file hash differ, as before.
+    project.project_md.write_text(FULL_PROJECT.replace("2. Evidence", "2. Evidence!"))
+    stale = _stale_everything(built)
+    assert stale["project_notes"] == ["writer2024"] and stale["corpus_map"]
+
+    # And a rebuild moves the record onto the narrower hash.
+    project.project_md.write_text(FULL_PROJECT)
+    cards.build_project_note(project, built.store, built.source, say=lambda _: None)
+    assert read_json(note_json)["project_hash"] != legacy_project_hash(project)
+
+
+def test_refresh_dry_run_prices_the_rebuild_without_calling_a_model(built):
+    from typer.testing import CliRunner
+
+    from rai.cli import app
+
+    runner = CliRunner()
+    args = ["--project", str(built.project.root), "refresh", "--dry-run"]
+    out = runner.invoke(app, args)
+    assert out.exit_code == 0 and "Nothing is stale" in out.output
+
+    _edit(built, "card_combine")
+    STAGES.clear()
+    out = runner.invoke(app, args)
+    assert out.exit_code == 0 and STAGES == []
+    assert "Cards: 1" in out.output
+    assert "writer2024: 1 unit(s), 1 already read" in out.output
+    assert "(prompt version changed)" in out.output
+    assert "Corpus map: yes" in out.output
+    assert "about 0 on the reading model" in out.output
+    # combine + relevance for the card, plus the corpus map
+    assert "3 on the summarising model" in out.output
+
+    _edit(built, "card_unit")
+    out = runner.invoke(app, args)
+    assert "1 unit(s), 0 already read" in out.output
+    assert "about 1 on the reading model" in out.output
+    assert STAGES == []
+    assert cards.stale_sources(built.project, built.store)  # and nothing was rebuilt
