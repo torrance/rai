@@ -2239,8 +2239,33 @@ class KnowledgeStore:
 
 
 # Derived Knowledge Index & Hybrid Search -------------------------------------
+# How much of a note's body is embedded with its title and abstract. Detail
+# below the abstract is otherwise reachable only by keyword.
+EMBED_BODY_CHARS = 1500
+
+
 def _node_embed_text(node: KnowledgeNode) -> str:
-    return f"{node.title}\n\n{node.abstract}"
+    return f"{node.title}\n\n{node.abstract}\n\n{node.body[:EMBED_BODY_CHARS]}"
+
+
+def source_notes(project: Project, cite_key: str) -> list[KnowledgeNode]:
+    """Active durable notes that cite a source, most recently revised first."""
+    return [
+        n
+        for n in KnowledgeStore(project).list_nodes(lifecycle="active")
+        if n.kind != NodeKind.EPISODE and cite_key in n.sources
+    ]
+
+
+def notes_by_source(project: Project) -> dict[str, list[str]]:
+    """cite_key -> ids of the active durable notes citing it, most recent first."""
+    out: dict[str, list[str]] = {}
+    for node in KnowledgeStore(project).list_nodes(lifecycle="active"):
+        if node.kind == NodeKind.EPISODE:
+            continue
+        for key in node.sources:
+            out.setdefault(key, []).append(node.id)
+    return out
 
 
 def _consolidation_section(node: KnowledgeNode) -> str:

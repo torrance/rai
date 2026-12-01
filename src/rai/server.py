@@ -24,6 +24,7 @@ from .memory import (
     KnowledgeStore,
     agent_author,
     draft_rel,
+    notes_by_source,
     search_knowledge,
     sync_knowledge_index,
 )
@@ -198,7 +199,12 @@ def make_server(project: Project) -> FastMCP:
             }
             # Whose words each hit holds. One response can mix a book and the
             # writer's own notes, so the label belongs to the hit.
+            by_source = notes_by_source(project)
             for hit in hits:
+                related = by_source.get(hit.get("cite_key"), [])
+                if related:
+                    # Prior thinking about this source, at the moment it is relevant.
+                    hit["related_notes"] = related[:3]
                 if kind != "card":
                     marks = s.conn.execute(
                         "SELECT comment FROM writer_annotations WHERE source_id=? "

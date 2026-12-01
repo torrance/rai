@@ -17,7 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from . import candidates as cand
 from .config import Project
 from .llm import chat_json, load_prompt
-from .memory import CommitmentsStore
+from .memory import CommitmentsStore, source_notes
 from .provenance import (
     EpistemicStatus,
     Origin,
@@ -107,6 +107,9 @@ class DeepReadPayload(BaseModel):
     caveats: list[str] = Field(default_factory=list)
     further_reading: list[str] = Field(default_factory=list)
     table_of_contents: list[dict[str, Any]] = Field(default_factory=list)
+    # Working notes that already discuss this source (K* ids, agent synthesis
+    # unless the note is the writer's).
+    related_notes: list[str] = Field(default_factory=list)
     error: str = ""
 
 
@@ -323,6 +326,7 @@ def _deep_read_library(
             str(x).strip() for x in raw.get("further_reading", []) if str(x).strip()
         ],
         table_of_contents=toc,
+        related_notes=[n.id for n in source_notes(project, cite_key)][:5],
     )
     # The summary and claims are the reading model's words, so the result as a
     # whole is a pipeline summary, whatever its passages are.

@@ -830,3 +830,117 @@ def test_rai_open_rebuilds_the_briefing_and_reports_what_changed(
 
     first = since_last_session(project)[0]
     assert first.startswith("Since 20") and "0 source(s) ingested" in first
+
+
+# Related notes where the work happens -------------------------------------------
+def _ingest_two(project):
+    _ingest(project)
+    other = project.sources_local_dir / "other.md"
+    other.write_text(SAMPLE.replace("Platform work", "Warehouse work"))
+    (project.sources_local_dir / "other.md.yaml").write_text("cite_key: other2020\n")
+    from rai.ingest import ingest_local as _ingest_local
+
+    _ingest_local(project, say=lambda _: None)
+
+
+def test_search_hits_name_the_notes_that_already_discuss_their_source(
+    project, fake_ollama
+):
+    from rai.memory import notes_by_source
+
+    _ingest_two(project)
+    note(project, title="Old", sources=["writer2024"])
+    note(project, title="Other source", sources=["other2020"])
+    note(project, title="Newer", sources=["writer2024"])
+    note(project, title="Newest", sources=["writer2024"])
+    note(project, title="Newest still", sources=["writer2024", "other2020"])
+    KnowledgeStore(project).record_episode("d", [], "l")  # cites nothing
+    ks = KnowledgeStore(project)
+    ks.archive_node("K3")
+
+    by_source = notes_by_source(project)
+    assert by_source["writer2024"][0] == "K5"  # most recently revised first
+    assert "K3" not in by_source["writer2024"]  # archived
+    assert not any("K6" in ids for ids in by_source.values())  # episodes excluded
+
+    server = make_server(project)
+    hits = payload(
+        call(
+            server,
+            "search_passages",
+            query="flexibility illusory riders",
+            sources=["writer2024"],
+            limit=3,
+        )
+    )["data"]
+    assert hits and all(len(h["related_notes"]) <= 3 for h in hits)
+    assert hits[0]["related_notes"] == by_source["writer2024"][:3]
+    other = payload(
+        call(
+            server,
+            "search_passages",
+            query="flexibility",
+            sources=["other2020"],
+            limit=1,
+        )
+    )["data"]
+    assert other[0]["related_notes"] == ["K5", "K2"]
+
+
+def test_read_card_and_deep_read_mention_related_notes(
+    project, fake_ollama, monkeypatch
+):
+    import rai.deep_read as dr
+    from rai.cards import read_card
+
+    _ingest(project)
+    note(project, title="Mine", sources=["writer2024"], author="writer",
+         writer_utterance="my idea", confirmed_by_writer=True)
+    note(project, title="Theirs", sources=["writer2024"])
+    text = read_card(project, "writer2024")
+    assert "Working notes that discuss this source: K2, K1 (yours)" in text
+    assert "agent synthesis unless marked yours" in text
+    assert "Working notes that discuss" not in read_card(project, "nobody2000")
+
+    monkeypatch.setattr(
+        dr,
+        "chat_json",
+        lambda *a, **k: {"summary": "s", "claims": [], "passages": [],
+                         "caveats": [], "further_reading": []},
+    )
+    res = dr.deep_read(project, target="writer2024", question="Anything?")
+    assert res.data.related_notes == ["K2", "K1"]
+
+
+def test_the_body_of_a_note_is_embedded_not_just_its_gist(project, fake_ollama):
+    import numpy as np
+
+    from rai.memory import EMBED_BODY_CHARS, _node_embed_text
+    from tests.conftest import fake_vectors
+
+    note(project, title="Alpha", abstract="A short gist.",
+         body="quixotic detail " + "x" * 2000)
+    node = KnowledgeStore(project).node("K1")
+    embedded = _node_embed_text(node)
+    assert "quixotic" in embedded and len(node.body) > EMBED_BODY_CHARS
+    assert embedded.endswith(node.body[:EMBED_BODY_CHARS])
+
+    sync_knowledge_index(project)
+    store = Store(project)
+    blob = store.conn.execute(
+        "SELECT embedding FROM knowledge_nodes WHERE node_id='K1'"
+    ).fetchone()[0]
+    store.close()
+    vector = np.frombuffer(blob, dtype=np.float32)
+    query = fake_vectors(["quixotic"])[0]
+    assert float(vector @ query) > 0  # nothing but the body mentions it
+
+    # Editing the body re-embeds the note on the next sync.
+    KnowledgeStore(project).revise_node("K1", body="entirely different words")
+    sync_knowledge_index(project)
+    store = Store(project)
+    blob = store.conn.execute(
+        "SELECT embedding FROM knowledge_nodes WHERE node_id='K1'"
+    ).fetchone()[0]
+    store.close()
+    assert float(np.frombuffer(blob, dtype=np.float32) @ query) == 0.0
