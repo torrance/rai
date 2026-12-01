@@ -617,28 +617,6 @@ def test_each_map_and_chapter_prompt_stales_only_its_own_artefact(built):
     assert _stale_everything(built)["corpus_map"]
 
 
-def test_version_5_records_stay_current_until_their_prompts_change(built, monkeypatch):
-    from rai import llm
-
-    monkeypatch.setattr(
-        llm,
-        "LEGACY_PROMPT_VERSIONS",
-        {"5": {k: llm.artefact_prompt_version(k) for k in llm.ARTEFACT_PROMPTS}},
-    )
-    built.store.conn.execute("UPDATE notes SET prompt_version='5'")
-    built.store.conn.execute("UPDATE units SET prompt_version='5'")
-    built.store.conn.commit()
-    assert not any(_stale_everything(built).values())
-
-    _edit(built, "card_unit")
-    stale = _stale_everything(built)
-    assert stale["cards"] == ["writer2024"]
-    assert stale["project_notes"] == [] and stale["chapters"] == []
-    STAGES.clear()
-    cards.build_card(built.project, built.store, built.source, say=lambda _: None)
-    assert "reading" in STAGES
-
-
 def test_prompt_version_invalidates_every_generated_note(project, scripted):
     project.project_md.write_text("# T\n\n## Open questions\n- Is it flexible?\n")
     (project.sources_local_dir / "r.md").write_text(SAMPLE)
@@ -926,16 +904,6 @@ def test_models_are_shown_the_question_ids(project, fake_ollama, monkeypatch):
     assert "q-pay: How is pay set?" in seen[0]
 
 
-def test_untagged_questions_hash_as_before_so_existing_notes_stay_current(project):
-    project.project_md.write_text("# T\n\n## Open questions\n- One?\n- Two?\n")
-    qs = cards.open_questions(project)
-    assert cards.questions_digest_text(qs) == "One?\nTwo?"
-    project.project_md.write_text(TAGGED)
-    assert cards.questions_digest_text(cards.open_questions(project)).startswith(
-        "q-autonomy: "
-    )
-
-
 def test_retagging_a_question_makes_project_notes_stale(built):
     assert not _stale_everything(built)["project_notes"]
     built.project.project_md.write_text(
@@ -1038,38 +1006,6 @@ def test_whitespace_in_the_relevance_sections_does_not_matter(built):
         FULL_PROJECT.replace("Gig work only.", "Gig   work\nonly.\n\n")
     )
     assert not _stale_everything(built)["project_notes"]
-
-
-def test_notes_built_against_the_whole_file_stay_current_until_it_changes(built):
-    from rai.cards import json_hash, legacy_project_hash, read_json, write_json
-
-    _build_with(built, FULL_PROJECT)
-    project = built.project
-    # Rewrite the records as an older rai would have: hashes of the whole file.
-    note_json = cards.project_note_json_path(project, "writer2024")
-    record = read_json(note_json)
-    record["project_hash"] = legacy_project_hash(project)
-    write_json(note_json, record)
-    row = built.store.note(project.rel(project.corpus_dir / "map.json"))
-    hashes = json.loads(row["input_hashes"])
-    hashes["_project"] = legacy_project_hash(project)
-    hashes["writer2024:note"] = json_hash(read_json(note_json))
-    built.store.conn.execute(
-        "UPDATE notes SET input_hashes=? WHERE path=?",
-        (json.dumps(hashes), row["path"]),
-    )
-    built.store.conn.commit()
-    assert not any(_stale_everything(built).values())
-
-    # Touching the file at all makes an old whole-file hash differ, as before.
-    project.project_md.write_text(FULL_PROJECT.replace("2. Evidence", "2. Evidence!"))
-    stale = _stale_everything(built)
-    assert stale["project_notes"] == ["writer2024"] and stale["corpus_map"]
-
-    # And a rebuild moves the record onto the narrower hash.
-    project.project_md.write_text(FULL_PROJECT)
-    cards.build_project_note(project, built.store, built.source, say=lambda _: None)
-    assert read_json(note_json)["project_hash"] != legacy_project_hash(project)
 
 
 def test_refresh_dry_run_prices_the_rebuild_without_calling_a_model(built):
@@ -1275,27 +1211,6 @@ def test_the_sources_view_shows_each_sources_role(built):
     assert "| Role |" in text and "| primary |" in text
 
 
-def test_refresh_after_upgrading_rereads_nothing_but_the_notes_that_changed(built):
-    """A project built at 4e95988 (every record stamped "5") keeps its readings."""
-    from typer.testing import CliRunner
-
-    from rai.cli import app
-
-    built.store.conn.execute("UPDATE notes SET prompt_version='5'")
-    built.store.conn.execute("UPDATE units SET prompt_version='5'")
-    built.store.conn.commit()
-    stale = _stale_everything(built)
-    assert stale["cards"] == []  # no unit is re-read, no card rebuilt
-    # What did change substantively is rebuilt (one summarising call per source).
-    assert stale["project_notes"] == ["writer2024"] and stale["corpus_map"]
-    out = CliRunner().invoke(
-        app, ["--project", str(built.project.root), "refresh", "--dry-run"]
-    )
-    assert "Cards:" not in out.output
-    assert "about 0 on the reading model" in out.output
-    assert "Corpus map: yes" in out.output
-
-
 def test_a_tag_that_looks_like_a_position_is_not_a_tag(project):
     project.project_md.write_text(
         "# T\n\n## Open questions\n"
@@ -1323,13 +1238,10 @@ def test_bumping_the_global_prompt_version_forces_a_rebuild_of_everything(
 ):
     from rai import llm
 
-    built.store.conn.execute("UPDATE notes SET prompt_version='5'")
-    built.store.conn.execute("UPDATE units SET prompt_version='5'")
-    built.store.conn.commit()
-    assert _stale_everything(built)["cards"] == []  # the upgrade keeps the readings
+    assert _stale_everything(built)["cards"] == []
     monkeypatch.setattr(llm, "PROMPT_VERSION", "6")
     stale = _stale_everything(built)
-    assert stale["cards"] == ["writer2024"]  # the lever works again
+    assert stale["cards"] == ["writer2024"]
     STAGES.clear()
     cards.build_card(built.project, built.store, built.source, say=lambda _: None)
     assert "reading" in STAGES  # the unit readings were redone, not reused

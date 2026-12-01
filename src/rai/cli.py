@@ -386,8 +386,6 @@ def sync(
             continue
         for rel in result.written:
             say(f"{project.name}: updated {rel}")
-        for rel in result.retired:
-            say(f"{project.name}: removed {rel} (rai no longer ships it)")
         for rel in result.conflicts:
             typer.secho(
                 f"{project.name}: {rel} was edited by hand, so it was left alone; "
@@ -397,7 +395,7 @@ def sync(
             failed = True
         if result.kept:
             say(f"{project.name}: kept your edits to {', '.join(result.kept)}")
-        if not (result.written or result.conflicts or result.retired):
+        if not (result.written or result.conflicts):
             say(f"{project.name}: already up to date")
     raise typer.Exit(1 if failed else 0)
 

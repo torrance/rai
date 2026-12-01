@@ -179,7 +179,7 @@ Three focused OpenCode commands ship in `.opencode/commands/`:
 | `extract.py` | CPU Docling / PyMuPDF / ebooklib / trafilatura extractors |
 | `chunk.py` | Chunking for vector retrieval & larger units for reading pipelines |
 | `embed.py` | Ollama / OpenCode Go embedding client |
-| `store.py` | SQLite schema, migrations, block/source/chunk queries |
+| `store.py` | SQLite schema, block/source/chunk queries |
 | `search.py` | Hybrid RRF search, location parser (`p.`, `ch. para`, headings, `toc`), `read_location` |
 | `verify.py` | Verbatim, elided, & RapidFuzz quote verifier |
 | `cards.py` | Canonical JSON card & project note builders + Markdown renderers |

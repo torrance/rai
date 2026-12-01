@@ -522,7 +522,6 @@ def reembed(project: Project, say: Callable[[str], None] = print) -> int:
             store.replace_vector(row["id"], vec)
         ref = parse_ref(project.models.embedding)
         store.set_meta("embed_ref", str(ref))
-        store.set_meta("embed_model", ref.model)
         store.set_meta("embed_dims", str(project.models.embedding_dims))
         store.set_meta("embed_doc_template", project.models.document_template)
         # Knowledge nodes use the same embedding setup; rebuild their derived

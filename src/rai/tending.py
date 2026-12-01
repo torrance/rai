@@ -15,7 +15,7 @@ import re
 from collections.abc import Callable
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field
 
 from .cards import read_card_data, read_project_note_data
 from .config import ConfigError, Project
@@ -140,42 +140,6 @@ class TendPlan(BaseModel):
     operations: list[TendOperation] = Field(default_factory=list)
     provenance: Provenance = Field(default_factory=agent_memory_provenance)
 
-    @model_validator(mode="after")
-    def _next_op_follows_existing_ops(self) -> TendPlan:
-        # A plan file from before ids were allocated here has no next_op.
-        highest = max((_op_number(op.op_id) for op in self.operations), default=0)
-        if self.next_op <= highest:
-            self.next_op = highest + 1
-        return self
-
-
-def _migrate_legacy_plan(raw: Any) -> Any:
-    """Bring a plan file written by an older version up to the current shape.
-
-    ``TendOperation`` forbids unknown fields and values, and a plan that fails
-    validation is treated as absent, so a stale file would silently hide every
-    proposal in it. The planner never sees the writer's words, so it must not
-    mint decisions: a legacy ``propose_decision`` becomes an ``ask_writer``
-    question. Operations with any other unknown action are dropped.
-    """
-    if not isinstance(raw, dict) or not isinstance(raw.get("operations"), list):
-        return raw
-    ops: list[Any] = []
-    for op in raw["operations"]:
-        if not isinstance(op, dict):
-            continue
-        op = dict(op)
-        decision_text = str(op.pop("decision_text", "") or "").strip()
-        op.pop("decision_refs", None)
-        if op.get("action") == "propose_decision":
-            if not decision_text:
-                continue
-            op["action"] = "ask_writer"
-            op["question"] = f"Should I record: {decision_text}?"
-        if op.get("action") not in TEND_ACTIONS:
-            continue
-        ops.append(op)
-    return {**raw, "operations": ops}
 
 
 def load_tend_plan(project: Project) -> TendPlan | None:
@@ -185,7 +149,7 @@ def load_tend_plan(project: Project) -> TendPlan | None:
         return None
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
-        return TendPlan.model_validate(_migrate_legacy_plan(raw))
+        return TendPlan.model_validate(raw)
     except Exception:  # noqa: BLE001
         return None
 

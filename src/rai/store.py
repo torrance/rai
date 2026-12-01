@@ -18,8 +18,6 @@ import numpy as np
 from .config import Project, parse_ref
 from .llm import prompt_current
 
-SCHEMA_VERSION = "2"
-
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS sources (
   id INTEGER PRIMARY KEY,
@@ -29,7 +27,8 @@ CREATE TABLE IF NOT EXISTS sources (
   file_path TEXT, file_sha256 TEXT,
   tags TEXT, collections TEXT,
   status TEXT, status_detail TEXT,
-  ingested_at TEXT
+  ingested_at TEXT,
+  role TEXT                      -- primary | secondary | theory | writer_notes
 );
 CREATE INDEX IF NOT EXISTS sources_cite_key ON sources(cite_key);
 
@@ -170,13 +169,6 @@ class Store:
         self.has_vec = _load_vec(self.conn)
         self.dims = dims or project.models.embedding_dims
         self.conn.executescript(SCHEMA)
-        # Columns added after the first schema. The database is rebuildable but
-        # re-ingesting and re-embedding is slow, so add them in place.
-        source_columns = {
-            r["name"] for r in self.conn.execute("PRAGMA table_info(sources)")
-        }
-        if "role" not in source_columns:
-            self.conn.execute("ALTER TABLE sources ADD COLUMN role TEXT")
         if self.has_vec:
             self.conn.execute(
                 "CREATE VIRTUAL TABLE IF NOT EXISTS chunks_vec "
@@ -186,7 +178,6 @@ class Store:
                 "CREATE VIRTUAL TABLE IF NOT EXISTS knowledge_nodes_vec "
                 f"USING vec0(embedding float[{self.dims}])"
             )
-        self.set_meta("schema_version", SCHEMA_VERSION)
         self.conn.commit()
 
     def close(self) -> None:
@@ -214,7 +205,6 @@ class Store:
     ) -> None:
         parsed = parse_ref(ref, field="[models] embedding")
         self.set_meta("embed_ref", str(parsed))
-        self.set_meta("embed_model", parsed.model)
         self.set_meta("embed_dims", str(dims))
         self.set_meta("embed_doc_template", doc_template)
         self.conn.commit()
@@ -227,34 +217,18 @@ class Store:
         if self.conn.execute("SELECT 1 FROM chunks LIMIT 1").fetchone() is None:
             return ""
         stored_ref = self.get_meta("embed_ref")
-        stored_model = self.get_meta("embed_model")
+        if stored_ref is None:
+            return ""  # nothing has been recorded about the vectors yet
         stored_dims = self.get_meta("embed_dims")
         stored_template = self.get_meta("embed_doc_template")
-        if stored_ref is None and stored_model is None:
-            return ""
-        if stored_template is None:
-            stored_template = "{text}"  # indexes built before this was configurable
-        if stored_ref is None:
-            # An index from before the embedding provider was recorded. It can
-            # only have been Ollama, so don't force a needless re-embed.
-            matches = (
-                parsed.provider == "ollama"
-                and stored_model == parsed.model
-                and int(stored_dims or 0) == dims
-                and stored_template == doc_template
-            )
-            stored_label = f"ollama/{stored_model}"
-        else:
-            matches = (
-                stored_ref == str(parsed)
-                and int(stored_dims or 0) == dims
-                and stored_template == doc_template
-            )
-            stored_label = stored_ref
-        if matches:
+        if (
+            stored_ref == str(parsed)
+            and int(stored_dims or 0) == dims
+            and stored_template == doc_template
+        ):
             return ""
         return (
-            f"Index was built with {stored_label} ({stored_dims} dims, document "
+            f"Index was built with {stored_ref} ({stored_dims} dims, document "
             f"template {stored_template!r}) but the settings now say {parsed} "
             f"({dims} dims, {doc_template!r}). "
             "Run `rai ingest --reembed` to rebuild the vectors."
@@ -271,8 +245,6 @@ class Store:
         problem = self.embedding_mismatch(ref, dims, doc_template)
         if problem:
             raise RuntimeError(problem)
-        if self.get_meta("embed_ref") is None:  # upgrade the metadata in place
-            self._set_embedding_meta(str(parsed), dims, doc_template)
 
     # Sources -----------------------------------------------------------------
     def source_by_key(self, key: str) -> sqlite3.Row | None:

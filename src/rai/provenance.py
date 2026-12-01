@@ -53,7 +53,7 @@ class Author(StrEnum):
     WRITER = "writer"
     PEER = "peer"
     CRITIC = "critic"
-    AGENT = "agent"  # an agent, unknown which (legacy, or not supplied)
+    AGENT = "agent"  # an agent, unknown which (none was named)
     PIPELINE = "pipeline"  # a pipeline stage; the stage goes in model_stage
     TEND = "tend"  # the background tending planner
     HARNESS = "harness"  # deterministic rai text

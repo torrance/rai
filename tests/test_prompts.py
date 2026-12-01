@@ -33,14 +33,6 @@ def test_every_artefact_prompt_exists_and_none_is_forgotten():
     assert EXPECTED_PROMPTS - named == {"deep_read", "tend_plan", "wrap_recover"}
 
 
-def test_legacy_table_covers_every_artefact_that_existed_then():
-    assert set(llm.LEGACY_PROMPT_VERSIONS) == {PROMPT_VERSION}
-    legacy = set(llm.LEGACY_PROMPT_VERSIONS[PROMPT_VERSION])
-    # Primary-source cards did not exist: anything built before them is stale.
-    assert set(llm.ARTEFACT_PROMPTS) - legacy == {"unit_primary", "card_primary"}
-    assert legacy <= set(llm.ARTEFACT_PROMPTS)
-
-
 def test_prompt_version_depends_only_on_the_named_prompts(tmp_path, monkeypatch):
     copy = tmp_path / "prompts"
     shutil.copytree(PROMPT_DIR, copy)
@@ -56,28 +48,6 @@ def test_prompt_version_depends_only_on_the_named_prompts(tmp_path, monkeypatch)
         fh.write("\nA tuning edit.\n")
     after = {k: llm.artefact_prompt_version(k) for k in before}
     assert {k for k in before if after[k] != before[k]} == {"card", "card_primary"}
-
-
-def test_prompt_current_accepts_legacy_only_while_prompts_are_unchanged(
-    tmp_path, monkeypatch
-):
-    copy = tmp_path / "prompts"
-    shutil.copytree(PROMPT_DIR, copy)
-    monkeypatch.setattr(llm, "PROMPT_DIR", copy)
-    monkeypatch.setattr(
-        llm,
-        "LEGACY_PROMPT_VERSIONS",
-        {"5": {k: llm.artefact_prompt_version(k) for k in llm.ARTEFACT_PROMPTS}},
-    )
-    assert llm.prompt_current("5", "card")
-    assert not llm.prompt_current(None, "card")
-    assert not llm.prompt_current("old", "card")
-    assert llm.prompt_current(llm.artefact_prompt_version("card"), "card")
-
-    (copy / "card_unit.md").write_text("changed\n", encoding="utf-8")
-    assert not llm.prompt_current("5", "card")
-    assert not llm.prompt_current("5", "unit")
-    assert llm.prompt_current("5", "project_note")
 
 
 def test_every_prompt_follows_context_first_contract():
@@ -155,22 +125,6 @@ def test_prompt_glossaries_only_name_things_the_stage_handles():
             assert word not in text, (name, word)
 
 
-def test_a_library_read_before_the_optional_fields_is_not_re_read():
-    # What a project built at 4e95988 stored: the old global version.
-    for kind in ("unit", "card"):
-        assert llm.prompt_current(PROMPT_VERSION, kind), kind
-    assert llm.prompt_current("5:49afbdd85a", "unit")
-    assert llm.prompt_current("5:79d6fb2019", "card")
-    # Substantive changes, and artefacts that did not exist, do rebuild.
-    rebuilt = ("project_note", "corpus_map", "chapter", "unit_primary", "card_primary")
-    for kind in rebuilt:
-        assert not llm.prompt_current(PROMPT_VERSION, kind), kind
-    assert not llm.prompt_current("5:something-else", "unit")
-    # The rule: compatible versions are only ever listed for what was read.
-    assert set(llm.COMPATIBLE_PROMPT_VERSIONS) == {"unit", "card"}
-    assert llm.artefact_prompt_version("unit") not in {"5:49afbdd85a"}  # it did change
-
-
 def test_the_tending_prompt_gives_one_rule_about_citations():
     text = (PROMPT_DIR / "tend_plan.md").read_text(encoding="utf-8")
     # One rule, not two that overlap: the planner writes no citations at all.
@@ -178,26 +132,15 @@ def test_the_tending_prompt_gives_one_rule_about_citations():
     assert "Cite only" not in text
 
 
-def test_bumping_the_global_version_rebuilds_even_what_is_compatible(monkeypatch):
-    # Today: a library read at 4e95988 is accepted.
-    assert llm.prompt_current("5:49afbdd85a", "unit")
-    assert llm.prompt_current("5", "card")
-    assert llm.prompt_current("5:79d6fb2019", "card")
 
-    # Bump the lever: nothing built under version 5 is current any more, however
-    # compatible its prompts were, and nothing is accepted through the legacy table.
-    monkeypatch.setattr(llm, "PROMPT_VERSION", "6")
-    assert not llm.prompt_current("5:49afbdd85a", "unit")
-    assert not llm.prompt_current("5:79d6fb2019", "card")
-    assert not llm.prompt_current("5", "card")
+
+def test_an_artefact_is_current_only_at_its_exact_prompt_version(monkeypatch):
+    version = llm.artefact_prompt_version("unit")
+    assert llm.prompt_current(version, "unit")
+    assert not llm.prompt_current(None, "unit")
     assert not llm.prompt_current("5", "unit")
-    assert not llm.prompt_current("5", "project_note")
-    # What is built after the bump is current, and compatible versions of the new
-    # global version would be honoured.
+    assert not llm.prompt_current(llm.artefact_prompt_version("card"), "unit")
+    # Bumping the global version makes everything built before it stale.
+    monkeypatch.setattr(llm, "PROMPT_VERSION", "99")
+    assert not llm.prompt_current(version, "unit")
     assert llm.prompt_current(llm.artefact_prompt_version("unit"), "unit")
-    assert llm.artefact_prompt_version("unit").startswith("6:")
-    monkeypatch.setitem(
-        llm.COMPATIBLE_PROMPT_VERSIONS, "unit", {"6:abc", "5:49afbdd85a"}
-    )
-    assert llm.prompt_current("6:abc", "unit")
-    assert not llm.prompt_current("5:49afbdd85a", "unit")

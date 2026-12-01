@@ -135,7 +135,6 @@ class SyncResult:
     kept: list[str] = field(default_factory=list)  # your edits; nothing new from rai
     conflicts: list[str] = field(default_factory=list)  # both changed
     drift: list[str] = field(default_factory=list)  # with check=True: what would change
-    retired: list[str] = field(default_factory=list)  # files rai no longer ships
 
 
 def managed_paths() -> list[str]:
@@ -168,10 +167,7 @@ def _load_records(project: Project) -> dict[str, dict[str, str]]:
     path = _records_path(project)
     if not path.exists():
         return {}
-    raw = json.loads(path.read_text(encoding="utf-8")).get("files", {})
-    return {
-        k: v if isinstance(v, dict) else {"sha": v, "body": ""} for k, v in raw.items()
-    }
+    return json.loads(path.read_text(encoding="utf-8")).get("files", {})
 
 
 def _save_records(project: Project, records: dict[str, dict[str, str]]) -> None:
@@ -254,24 +250,6 @@ def sync_project(
                 path.write_text(patched, encoding="utf-8")
             alt.write_text(rendered, encoding="utf-8")
             result.conflicts.append(rel)
-
-    for rel in sorted(set(records) - set(managed_paths())):  # rai dropped these
-        path = project.root / rel
-        if not path.exists():
-            if not check:
-                records.pop(rel, None)
-        elif _sha(path.read_text(encoding="utf-8")) == records[rel].get("sha"):
-            if check:
-                result.drift.append(rel)  # untouched, so it would be removed
-            else:
-                path.unlink()
-                path.with_name(path.name + ".rai-new").unlink(missing_ok=True)
-                records.pop(rel, None)
-                result.retired.append(rel)
-        else:
-            result.kept.append(rel)  # you edited it, so it's yours now
-            if not check:
-                records.pop(rel, None)
 
     if not check:
         _save_records(project, records)

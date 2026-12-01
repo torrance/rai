@@ -18,6 +18,8 @@ TEMPLATE_DIR = PACKAGE_DIR / "templates" / "project"
 PROMPT_DIR = PACKAGE_DIR / "prompts"
 PROJECTS_DIR = HARNESS_ROOT / "projects"
 
+# Bump this to make every generated artefact stale at once; editing a prompt makes
+# only the artefacts built from it stale (see llm.ARTEFACT_PROMPTS).
 PROMPT_VERSION = "5"
 
 # The five model slots. Each is a single model reference; there is no fallback.
@@ -202,11 +204,8 @@ def model_identity(value: str) -> str:
 
 
 def same_model(left: str | None, right: str | None) -> bool:
-    """Whether two stored/configured names mean the same underlying model.
-
-    This also lets an old database that stored a bare Ollama name match the
-    new explicit ``ollama/<name>`` form without a needless rebuild.
-    """
+    """Whether two stored/configured names mean the same underlying model
+    (``ollama/x`` and a bare ``x`` do; a ``#variant`` is ignored)."""
     if not left or not right:
         return False
     try:

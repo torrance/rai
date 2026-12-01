@@ -122,8 +122,6 @@ class Authorship(BaseModel):
     writer_utterance: str = ""
     confirmed_by_writer: bool = False
     session: str = ""
-    # True when the event predates these fields and its authorship is assumed.
-    legacy: bool = False
 
 
 class Decision(Authorship):
@@ -252,8 +250,6 @@ def ledger_lock(path: Path) -> Iterator[None]:
         return
     lock = _lock_path(path)
     lock.parent.mkdir(parents=True, exist_ok=True)
-    # An earlier version put the lock next to the ledger. Tidy it away.
-    path.with_name(path.name + ".lock").unlink(missing_ok=True)
     with lock.open("a") as fh:
         try:
             import fcntl
@@ -468,25 +464,14 @@ def _stamp(
     return out
 
 
-def _authorship(
-    event: dict[str, Any], *, author: str, confirmed: bool
-) -> dict[str, Any]:
-    """Authorship of an event.
-
-    Old events, written before these fields existed, get the meaning given by
-    ``author`` and ``confirmed``.
-    """
+def _authorship(event: dict[str, Any]) -> dict[str, Any]:
+    """The authorship an event was stamped with (see ``_stamp``)."""
     return {
-        "author": str(event.get("author") or author),
+        "author": str(event.get("author") or Author.AGENT.value),
         "recorded_by": str(event.get("recorded_by", "")),
         "writer_utterance": str(event.get("writer_utterance", "")),
-        "confirmed_by_writer": (
-            bool(event["confirmed_by_writer"])
-            if "confirmed_by_writer" in event
-            else confirmed
-        ),
+        "confirmed_by_writer": bool(event.get("confirmed_by_writer", False)),
         "session": str(event.get("session", "")),
-        "legacy": "author" not in event,
     }
 
 
@@ -512,7 +497,7 @@ class CommitmentsStore:
                 continue
             did = str(e.get("id", "")).strip().upper()
             if e.get("event") == "decide" and did:
-                auth = _authorship(e, author=Author.WRITER.value, confirmed=True)
+                auth = _authorship(e)
                 state[did] = Decision(
                     id=did,
                     text=str(e.get("text", "")),
@@ -538,7 +523,6 @@ class CommitmentsStore:
                 "author": d.author,
                 "recorded_by": d.recorded_by,
                 "writer_utterance": d.writer_utterance,
-                "legacy": d.legacy,
                 "provenance": d.provenance.model_dump(mode="json"),
             }
             for d in self.decisions_state().values()
@@ -686,7 +670,7 @@ class CommitmentsStore:
             status = str(e.get("status", "not read"))
             if status not in READING_STATUSES:
                 continue
-            auth = _authorship(e, author=Author.WRITER.value, confirmed=True)
+            auth = _authorship(e)
             by_key[canonical_skey] = WriterReadingRecord(
                 source_key=canonical_skey,
                 cite_key=current_ckey,
@@ -744,7 +728,7 @@ class CommitmentsStore:
                     provenance=agent_memory_provenance(
                         epistemic_status=EpistemicStatus.SYNTHESIS
                     ),
-                    **_authorship(e, author=Author.CRITIC.value, confirmed=False),
+                    **_authorship(e),
                 )
             elif ev == "resolve_objection" and aid in state:
                 anchor = state[aid]
@@ -755,22 +739,14 @@ class CommitmentsStore:
                 # Whatever the status (dismissed, answered, will_address, or open
                 # again), this is the writer's disposition. The objection itself
                 # stays the Critic's.
-                auth = _authorship(e, author=Author.WRITER.value, confirmed=True)
+                auth = _authorship(e)
                 anchor.disposition_utterance = auth["writer_utterance"]
                 anchor.disposition_recorded_by = auth["recorded_by"]
                 anchor.disposition_provenance = provenance_for(
                     auth["author"], confirmed_by_writer=auth["confirmed_by_writer"]
                 )
             elif ev == "upsert_claim" and aid:
-                carries_check = bool(e.get("evidence")) or (
-                    str(e.get("status", "unchecked")) != "unchecked"
-                )
-                # An old event that carries a status copied it forward from an
-                # agent's check; the pipeline only wrote the claim text.
-                legacy_author = (
-                    Author.AGENT.value if carries_check else Author.PIPELINE.value
-                )
-                up_auth = _authorship(e, author=legacy_author, confirmed=False)
+                up_auth = _authorship(e)
                 up_auth["confirmed_by_writer"] = False
                 state[aid] = DraftAnchor(
                     id=aid,
@@ -810,7 +786,7 @@ class CommitmentsStore:
                 anchor.decided = str(e.get("checked_at", e.get("ts", "")))
                 # A claim check is the agent's reading of the library, not
                 # the writer's word.
-                auth = _authorship(e, author=Author.PEER.value, confirmed=False)
+                auth = _authorship(e)
                 auth["confirmed_by_writer"] = False
                 for key, value in auth.items():
                     setattr(anchor, key, value)
@@ -1225,7 +1201,7 @@ class CommitmentsStore:
                 continue
             cid = str(e.get("id", ""))
             if e.get("event") == "propose" and cid:
-                auth = _authorship(e, author=Author.AGENT.value, confirmed=False)
+                auth = _authorship(e)
                 state[cid] = {
                     **{k: e.get(k, "") for k in CANDIDATE_FIELDS},
                     "id": cid,
@@ -1242,7 +1218,7 @@ class CommitmentsStore:
                     "decision_provenance": None,
                 }
             elif e.get("event") == "decide" and cid in state:
-                auth = _authorship(e, author=Author.WRITER.value, confirmed=True)
+                auth = _authorship(e)
                 state[cid].update(
                     status=e["decision"],
                     note=e.get("note", ""),
@@ -1591,7 +1567,7 @@ class KnowledgeStore:
                     if LINK_ALIASES.get(k, k) in CANONICAL_LINK_KEYS
                 }
                 ts_date = str(event.get("ts", ""))[:10]
-                auth = _authorship(event, author=Author.AGENT.value, confirmed=False)
+                auth = _authorship(event)
                 state[nid] = KnowledgeNode(
                     id=nid,
                     kind=kind,
@@ -1645,9 +1621,7 @@ class KnowledgeStore:
                 node.links = links
                 node.revised = str(event.get("ts", ""))[:10]
                 if "author" in event:
-                    auth = _authorship(
-                        event, author=Author.AGENT.value, confirmed=False
-                    )
+                    auth = _authorship(event)
                     by_writer = (
                         auth["author"] == Author.WRITER
                         and auth["confirmed_by_writer"]
@@ -1763,10 +1737,8 @@ class KnowledgeStore:
             ep = n.episode or {}
             texts = list(ep.get("understandings", []))
             authors = list(ep.get("understanding_authors") or [])
-            authors += ["unknown"] * (len(texts) - len(authors))
             understandings_by = [
-                {"text": t, "author": a}
-                for t, a in zip(texts, authors, strict=False)
+                {"text": t, "author": a} for t, a in zip(texts, authors, strict=True)
             ]
             out.append(
                 {
@@ -1839,8 +1811,7 @@ class KnowledgeStore:
                 ep = node.episode or {}
                 texts = [str(u) for u in ep.get("understandings") or []]
                 authors = list(ep.get("understanding_authors") or [])
-                authors += ["unknown"] * (len(texts) - len(authors))
-                pairs = list(zip(texts, authors, strict=False))
+                pairs = list(zip(texts, authors, strict=True))
                 if ep.get("rollup"):
                     sections.append(node.body)
                     count += int(ep.get("sessions", 1))
@@ -2022,8 +1993,8 @@ class KnowledgeStore:
             if not text:
                 continue
             clean_understandings.append(text)
-            # Whose idea it was, as the agent attributes it. Older episodes,
-            # and plain strings, do not say.
+            # Whose idea it was, as the agent attributes it. A plain string
+            # does not say.
             understanding_authors.append(
                 who if who in {"writer", "agent"} else "unknown"
             )
@@ -2554,7 +2525,7 @@ def _embedding_mismatch(store: Store, project: Project) -> str:
     if (
         stored_ref == str(parsed)
         and int(stored_dims or 0) == project.models.embedding_dims
-        and (stored_template or "{text}") == project.models.document_template
+        and stored_template == project.models.document_template
     ):
         return ""
     return (

@@ -304,16 +304,6 @@ def test_reading_status_is_writer_only(project):
     assert "x: read" in text
 
 
-def test_an_old_corpus_map_gets_a_provenance_line_on_read(project):
-    project.corpus_dir.mkdir(parents=True, exist_ok=True)
-    (project.corpus_dir / "map.md").write_text(
-        "# Corpus map\n\n## Overview\nOld assessment.\n"
-    )
-    text = read_notes(project, "corpus_map")
-    assert text.startswith("> Provenance:")
-    assert "not a record of what the writer has read" in text
-
-
 def test_citation_match_states_are_canonicalised():
     entries = _normalise_citations(
         [

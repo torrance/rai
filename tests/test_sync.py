@@ -105,27 +105,3 @@ def retire(project, text, *, record_text=None):
     return path
 
 
-def test_an_untouched_retired_agent_is_removed(project):
-    path = retire(project, "the old scout\n")
-    assert RETIRED in sync_project(project, check=True).drift
-    result = sync_project(project)
-    assert RETIRED in result.retired and not path.exists()
-    assert sync_project(project, check=True).drift == []
-    assert RETIRED not in _load_records(project)
-
-
-def test_a_retired_agent_you_edited_is_left_as_yours(project):
-    path = retire(project, "my edited scout\n", record_text="the old scout\n")
-    assert sync_project(project, check=True).drift == []  # nothing rai would change
-    result = sync_project(project)
-    assert RETIRED in result.kept and RETIRED not in result.retired
-    assert path.read_text() == "my edited scout\n"
-    assert RETIRED not in _load_records(project)  # rai stops tracking it
-    assert RETIRED not in sync_project(project).kept
-
-
-def test_a_retired_agent_you_already_deleted_is_forgotten(project):
-    path = retire(project, "the old scout\n")
-    path.unlink()
-    result = sync_project(project)
-    assert not result.retired and RETIRED not in _load_records(project)

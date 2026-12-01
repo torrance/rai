@@ -15,7 +15,6 @@ from .cards import (
     format_questions,
     has_card,
     json_hash,
-    legacy_project_hash,
     open_questions,
     project_note_json_path,
     questions_digest_text,
@@ -175,9 +174,6 @@ def corpus_map_stale_reasons(project: Project, store: Store) -> list[str]:
     if note is None:
         return ["no corpus map build record" if path.exists() else "no corpus map yet"]
     recorded = read_input_hashes(note)
-    if recorded.get("_project") == legacy_project_hash(project):
-        # Built before the spec was narrowed; project.md is unchanged since.
-        recorded = {**recorded, "_project": current.get("_project", "")}
     reasons: list[str] = []
     if recorded != current:
         if recorded.get("_questions") != current.get("_questions"):

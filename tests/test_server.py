@@ -314,6 +314,7 @@ def test_tend_memory_tool_inspects_approves_and_dismisses(project, fake_ollama):
         TendPlan(
             plan_id="TP1",
             trigger="wrap",
+            next_op=3,
             operations=[
                 TendOperation(
                     op_id="T1",

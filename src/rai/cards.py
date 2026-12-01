@@ -310,12 +310,6 @@ def relevance_spec_text(project: Project) -> str:
     return " ".join(relevance_spec(project).split())
 
 
-def legacy_project_hash(project: Project) -> str:
-    """The hash of the whole of project.md, which notes built before the spec was
-    narrowed recorded. A note with this hash is current if the file is unchanged."""
-    return text_hash(project.project_text.strip())
-
-
 QUESTION_TAG = re.compile(r"^\[([a-z][a-z0-9-]{1,40})\]\s*")
 # A tag that looks like a position (`q3`) would be indistinguishable from the
 # positional id Q3, and a link to it would silently mean whatever is third.
@@ -363,14 +357,8 @@ def format_questions(questions: list[tuple[str, str]]) -> str:
 
 
 def questions_digest_text(questions: list[tuple[str, str]]) -> str:
-    """What the questions hash covers.
-
-    With no tags this is the plain texts, as before tags existed, so projects
-    that do not use them keep their notes. Tags and positions are covered once
-    any question is tagged, since the models are shown the ids.
-    """
-    if all(re.fullmatch(r"Q\d+", qid) for qid, _ in questions):
-        return "\n".join(text for _, text in questions)
+    """What the questions hash covers: the ids as well as the texts, since the
+    models are shown both."""
     return format_questions(questions)
 
 
@@ -592,10 +580,7 @@ def render_project_note(note_data: dict[str, Any]) -> str:
 
 # Pipeline --------------------------------------------------------------------
 def raw_role(source: Any) -> str:
-    try:
-        return str(source["role"] or "")
-    except (KeyError, IndexError, TypeError):
-        return ""
+    return str(source["role"] or "")
 
 
 def has_card(source: Any) -> bool:
@@ -984,8 +969,7 @@ def build_project_note(
         bool(existing)
         and existing.get("card_hash") == card_digest
         and existing.get("questions_hash") == questions_digest
-        and existing.get("project_hash")
-        in (project_digest, legacy_project_hash(project))
+        and existing.get("project_hash") == project_digest
         and same_model(existing.get("model"), project.models.summarising)
         and store.note_prompt_current(project.rel(json_file), "project_note")
     )
@@ -1109,8 +1093,7 @@ def stale_card_details(project: Project, store: Store) -> list[tuple[Any, list[s
             reasons.append("source file changed")
         if not prompt_current(note["prompt_version"], card_prompt_kinds(source)[1]):
             reasons.append("prompt version changed")
-        built_role = read_json(json_file).get("role", "secondary")
-        if built_role != card_role(source):
+        if read_json(json_file).get("role") != card_role(source):
             reasons.append("source role changed")
         if note["model"] != card_model_signature(project):
             reasons.append("card model changed")
@@ -1129,7 +1112,6 @@ def stale_project_note_details(
     """Sources whose project note is stale, with the reasons."""
     questions_hash = text_hash(questions_digest_text(open_questions(project)))
     project_hash = text_hash(relevance_spec_text(project))
-    accepted_hashes = {project_hash, legacy_project_hash(project)}
     out = []
     for source in store.sources():
         if not has_card(source):
@@ -1152,7 +1134,7 @@ def stale_project_note_details(
         if meta.get("questions_hash") != questions_hash:
             reasons.append("open questions changed")
         if (
-            meta.get("project_hash") not in accepted_hashes
+            meta.get("project_hash") != project_hash
             and "open questions changed" not in reasons
         ):
             reasons.append("project.md changed")

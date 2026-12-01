@@ -309,50 +309,6 @@ def test_approve_all_leaves_writer_questions_pending(project, fake_ollama):
     assert CommitmentsStore(project).list_decisions() == []
 
 
-def test_legacy_propose_decision_plan_loads_as_a_question(project):
-    legacy = {
-        "plan_id": "TP-2026-11-30",
-        "trigger": "wrap",
-        "created": "2026-11-30T00:00:00+00:00",
-        "episode_id": None,
-        "provenance": {
-            "origin": "agent_memory",
-            "epistemic_status": "synthesis",
-            "voice": "research_agent",
-        },
-        "operations": [
-            {
-                "op_id": "T1",
-                "action": "propose_decision",
-                "rationale": "r",
-                "decision_text": "Centre chapter 2 on deactivation",
-                "decision_refs": "ch. 2",
-                "status": "pending",
-            },
-            {"op_id": "T2", "action": "mystery", "rationale": "r"},
-            {
-                "op_id": "T3",
-                "action": "create_node",
-                "rationale": "r",
-                "title": "t",
-                "abstract": "a",
-            },
-        ],
-    }
-    project.pending_tend_path.parent.mkdir(parents=True, exist_ok=True)
-    project.pending_tend_path.write_text(json.dumps(legacy), encoding="utf-8")
-    plan = pending_tend_plan(project)
-    assert plan is not None
-    assert [(op.op_id, op.action) for op in plan.operations] == [
-        ("T1", "ask_writer"),
-        ("T3", "create_node"),
-    ]
-    assert plan.operations[0].question == (
-        "Should I record: Centre chapter 2 on deactivation?"
-    )
-    assert CommitmentsStore(project).list_decisions() == []
-
-
 # Cumulative plans ----------------------------------------------------------
 def _planner(monkeypatch, *replies):
     """Fake the planner model: each call returns the next reply."""
@@ -557,26 +513,6 @@ def test_a_consolidation_goes_stale_when_a_source_note_was_superseded(
     assert res["applied"] == 1
     assert any("T2: K1 is no longer active" in e for e in res["errors"])
     assert KnowledgeStore(project).node("K1").abstract == "First."
-
-
-def test_plan_files_without_next_op_get_one_past_the_highest_id(project):
-    project.pending_tend_path.parent.mkdir(parents=True, exist_ok=True)
-    project.pending_tend_path.write_text(
-        json.dumps(
-            {
-                "plan_id": "TP-old",
-                "trigger": "wrap",
-                "operations": [
-                    {"op_id": "T1", "action": "ask_writer", "rationale": "r",
-                     "question": "q1?"},
-                    {"op_id": "T4", "action": "ask_writer", "rationale": "r",
-                     "question": "q2?"},
-                ],
-            }
-        ),
-        encoding="utf-8",
-    )
-    assert pending_tend_plan(project).next_op == 5
 
 
 def test_refresh_tending_needs_a_changed_card_that_a_note_cites(

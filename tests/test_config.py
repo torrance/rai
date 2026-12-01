@@ -321,10 +321,6 @@ def test_index_refuses_a_changed_embedding_setup(project):
         store.check_embedding_model("ollama/m", 1024, "{text}")
     with pytest.raises(RuntimeError, match="--reembed"):
         store.check_embedding_model("opencode-go/m", 1024, "search_document: {text}")
-    # An index from before the provider was recorded still counts as Ollama.
-    store.conn.execute("DELETE FROM meta WHERE key='embed_ref'")
-    store.check_embedding_model("ollama/m", 1024, "search_document: {text}")
-    assert store.get_meta("embed_ref") == "ollama/m"
     store.close()
 
 

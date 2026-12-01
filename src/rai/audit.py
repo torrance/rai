@@ -33,7 +33,6 @@ class AuditRow:
     author: str
     recorded_by: str
     writer_utterance: str
-    legacy: bool
     summary: str = ""
     detail: str = ""
 
@@ -48,8 +47,8 @@ class AuditReport:
     missing_utterance: list[AuditRow] = field(default_factory=list)
     # writer-authored notes whose text was changed by someone else (FAILS)
     altered_writer_notes: list[AuditRow] = field(default_factory=list)
-    # decisions from before authorship was tracked, and candidate decisions made
-    # without a quote: listed, not failures
+    # candidate decisions and objection dispositions recorded without a quote:
+    # listed, not failures
     unquoted: list[AuditRow] = field(default_factory=list)
     # writer notes an agent has added to, openly (fine; listed)
     added_to: list[AuditRow] = field(default_factory=list)
@@ -62,11 +61,6 @@ class AuditReport:
             self.mislabelled or self.missing_utterance or self.altered_writer_notes
         )
 
-    # Kept for callers of the earlier report.
-    @property
-    def decisions_without_utterance(self) -> list[AuditRow]:
-        return [r for r in self.unquoted if r.kind == "decision"]
-
 
 def _row(kind: str, rec: Any, summary: str = "", detail: str = "") -> AuditRow:
     return AuditRow(
@@ -75,7 +69,6 @@ def _row(kind: str, rec: Any, summary: str = "", detail: str = "") -> AuditRow:
         author=rec.author,
         recorded_by=rec.recorded_by,
         writer_utterance=rec.writer_utterance,
-        legacy=rec.legacy,
         summary=" ".join(summary.split())[:80],
         detail=detail,
     )
@@ -156,7 +149,6 @@ def audit(project: Project) -> AuditReport:
             author="writer",
             recorded_by=a.disposition_recorded_by,
             writer_utterance=a.disposition_utterance,
-            legacy=a.legacy,
             summary=" ".join(f"{a.status}: {a.summary_or_claim}".split())[:80],
         )
         report.writer_records.append(row)
@@ -171,8 +163,7 @@ def audit(project: Project) -> AuditReport:
         if rec.author != Author.WRITER:
             report.mislabelled.append(row)
         if kind in {"decision", "note"} and not rec.writer_utterance.strip():
-            # A decision from before authorship was tracked cannot have one.
-            (report.unquoted if rec.legacy else report.missing_utterance).append(row)
+            report.missing_utterance.append(row)
 
     # The writer's decisions on candidates are theirs too, and are not in the
     # lists above: show them, and say which carry no quote.
@@ -186,7 +177,6 @@ def audit(project: Project) -> AuditReport:
             author="writer",
             recorded_by=str(c.get("decision_recorded_by") or ""),
             writer_utterance=quote,
-            legacy=False,
             summary=f"{c['status']}: {str(c.get('title', ''))[:60]}",
         )
         report.writer_records.append(row)
@@ -228,8 +218,6 @@ def format_audit(report: AuditReport) -> str:
         who = f"author={r.author}"
         if r.recorded_by:
             who += f", recorded by {r.recorded_by}"
-        if r.legacy:
-            who += ", legacy (authorship assumed)"
         lines.append(f"  {r.kind} {r.id}: {who}")
         if r.writer_utterance:
             lines.append(f'      writer said: "{r.writer_utterance[:100]}"')
@@ -239,9 +227,8 @@ def format_audit(report: AuditReport) -> str:
             return
         lines.extend(["", title])
         for r in rows:
-            tag = " (legacy)" if r.legacy else ""
             extra = f" - {r.detail}" if r.detail else ""
-            lines.append(f"  {r.kind} {r.id}{tag}: {r.summary}{extra}")
+            lines.append(f"  {r.kind} {r.id}: {r.summary}{extra}")
 
     section(
         "PROBLEM: in the writer's name with none of their words behind it:",
@@ -256,8 +243,8 @@ def format_audit(report: AuditReport) -> str:
         report.mislabelled,
     )
     section(
-        "Recorded without a quote of the writer's words (older decisions, or "
-        "candidate decisions):",
+        "Recorded without a quote of the writer's words (candidate decisions, "
+        "objection dispositions):",
         report.unquoted,
     )
     section("The writer's notes that agents have added to (openly):", report.added_to)

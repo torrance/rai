@@ -53,40 +53,6 @@ ARTEFACT_PROMPTS: dict[str, tuple[str, ...]] = {
     "corpus_map": ("corpus_map", "corpus_theme"),
 }
 
-# What the old single global PROMPT_VERSION ("5") meant for each artefact, as
-# versions computed from the prompt files as they stood when per-prompt
-# versioning was introduced. A stored "5" is accepted as current only while
-# the artefact's prompts still hash to these values, so existing projects are
-# not rebuilt by the switch, but the first real prompt edit invalidates them.
-# These values are history: do not update them when a prompt changes.
-LEGACY_PROMPT_VERSIONS: dict[str, dict[str, str]] = {
-    "5": {
-        "unit": "5:49afbdd85a",
-        "card": "5:79d6fb2019",
-        "project_note": "5:e7fe156016",
-        "chapter": "5:7e772908a8",
-        "book_map": "5:2d81daa737",
-        "corpus_map": "5:ef3124bc05",
-    },
-}
-
-
-# Earlier versions of an artefact's prompts that are still good enough: what was
-# built with them is accepted as current rather than rebuilt. List a version only
-# when every later change to those prompts added optional output (or trimmed the
-# prompt's own wording) and left the meaning of the existing fields alone; a
-# substantive change must not be listed, so the artefact rebuilds.
-#
-# unit, card: the 4e95988 prompts. Later edits only added the optional `method`,
-# `framework` and `original_terms` fields and trimmed glossaries, so a library
-# read before them is not re-read just for that. (project_note and corpus_map
-# changed substantively, to carry open-question ids, and do rebuild.)
-COMPATIBLE_PROMPT_VERSIONS: dict[str, set[str]] = {
-    "unit": {"5:49afbdd85a"},
-    "card": {"5:79d6fb2019"},
-}
-
-
 def prompt_version(*names: str) -> str:
     """Version string for the prompts an artefact was built with.
 
@@ -108,24 +74,10 @@ def artefact_prompt_version(kind: str) -> str:
 def prompt_current(stored: str | None, kind: str) -> bool:
     """Whether an artefact stored with version ``stored`` is up to date.
 
-    Bumping the global PROMPT_VERSION is the lever that forces everything to be
-    rebuilt, so compatible and legacy versions count only while they belong to the
-    current global version: a compatible version is "<global>:<hash>", and the
-    legacy bare stamps ("5") are honoured only while PROMPT_VERSION is that value.
+    Bumping the global PROMPT_VERSION, or editing any prompt the artefact is built
+    from, makes everything built before it stale.
     """
-    if stored is None:
-        return False
-    prefix = f"{PROMPT_VERSION}:"
-    compatible = {
-        v for v in COMPATIBLE_PROMPT_VERSIONS.get(kind, ()) if v.startswith(prefix)
-    }
-    acceptable = {artefact_prompt_version(kind), *compatible}
-    if stored in acceptable:
-        return True
-    if stored == PROMPT_VERSION:
-        legacy = LEGACY_PROMPT_VERSIONS.get(stored)
-        return legacy is not None and legacy.get(kind) in acceptable
-    return False
+    return stored is not None and stored == artefact_prompt_version(kind)
 
 
 def stage_ref(project: Project, stage: str) -> ModelRef:

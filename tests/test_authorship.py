@@ -101,7 +101,7 @@ def test_nothing_an_agent_authors_is_labelled_a_writer_record(project, fake_olla
         ("objection disposition", "O1", "writer", "critic"),
         ("candidate decision", "C1", "writer", "peer"),
     }
-    assert report.ok and report.decisions_without_utterance == []
+    assert report.ok and not report.missing_utterance
 
     cand = CommitmentsStore(project).candidates()[0]
     assert cand["assessment_provenance"]["origin"] == "agent_memory"
@@ -139,69 +139,6 @@ def test_record_decision_without_the_writers_words_warns_but_records(project):
     assert d2["recorded_by"] == "peer" and d2["author"] == "writer"
 
 
-def test_old_events_without_authorship_fields_replay_with_sensible_defaults(project):
-    write_events(
-        project.commitments_path,
-        [
-            {"entity": "decision", "event": "decide", "id": "D1", "text": "Old call"},
-            {"entity": "reading", "event": "set", "source_key": "k", "cite_key": "k",
-             "status": "read"},
-            {"entity": "candidate", "event": "propose", "id": "C1", "ref": "10.1/z"},
-            {"entity": "candidate", "event": "decide", "id": "C1",
-             "decision": "shortlisted"},
-            {"entity": "anchor", "event": "raise_objection", "id": "O1",
-             "file": "drafts/a.md", "summary": "s"},
-            {"entity": "anchor", "event": "resolve_objection", "id": "O1",
-             "status": "dismissed"},
-            {"entity": "anchor", "event": "raise_objection", "id": "O2",
-             "file": "drafts/a.md", "summary": "s2"},
-            {"entity": "anchor", "event": "upsert_claim", "id": "a-c01",
-             "chapter": "a", "claim": "c", "status": "unchecked"},
-            {"entity": "anchor", "event": "upsert_claim", "id": "a-c02",
-             "chapter": "a", "claim": "c2", "status": "supported",
-             "evidence": [{"note": "n"}]},
-            {"entity": "anchor", "event": "update_claim", "id": "a-c01",
-             "status": "contradicted", "evidence": []},
-        ],
-    )
-    cs = CommitmentsStore(project)
-    d = cs.decisions_state()["D1"]
-    assert (d.author, d.confirmed_by_writer, d.legacy) == ("writer", True, True)
-    assert d.provenance.origin == Origin.WRITER_RECORD
-    r = cs.reading_records()[0]
-    assert (r.author, r.provenance.origin) == ("writer", Origin.WRITER_RECORD)
-    cand = cs.candidates()[0]
-    assert cand["assessment_provenance"]["origin"] == "agent_memory"
-    assert cand["decision_provenance"]["origin"] == "writer_record"
-    anchors = cs._anchors_state()
-    # The objection is the critic's; the writer's dismissal of it is theirs.
-    assert anchors["O1"].author == "critic"
-    assert anchors["O1"].provenance.origin == Origin.AGENT_MEMORY
-    assert anchors["O1"].disposition_provenance.origin == Origin.WRITER_RECORD
-    assert anchors["O2"].disposition_provenance is None  # never resolved
-    assert (anchors["O2"].author, anchors["O2"].provenance.origin) == (
-        "critic",
-        Origin.AGENT_MEMORY,
-    )
-    assert anchors["a-c02"].provenance.origin == Origin.AGENT_MEMORY  # carried check
-    assert anchors["a-c01"].author == "peer"
-    assert anchors["a-c01"].provenance.origin == Origin.AGENT_MEMORY
-    assert all(a.legacy for a in anchors.values())
-
-
-def test_old_knowledge_events_are_agent_notes(project):
-    write_events(
-        project.knowledge_path,
-        [{"event": "create", "id": "K1", "kind": "concept_note", "title": "T",
-          "abstract": "A.", "body": "", "source_keys": [], "citations": [],
-          "links": {}}],
-    )
-    node = KnowledgeStore(project).node("K1")
-    assert (node.author, node.confirmed_by_writer) == ("agent", False)
-    assert node.legacy
-    assert node.provenance.origin == Origin.AGENT_MEMORY
-
-
 def test_a_superseded_note_keeps_its_authors_voice(project, fake_ollama):
     ks = KnowledgeStore(project)
     ks.create_node(title="One", abstract="1.", author="writer",
@@ -225,21 +162,15 @@ def test_a_superseded_note_keeps_its_authors_voice(project, fake_ollama):
 def test_decisions_view_and_audit_command_show_who_said_what(project):
     cs = CommitmentsStore(project)
     cs.record_decision("Keep Weber", writer_utterance="Keep Weber in", agent="peer")
-    with project.commitments_path.open("a") as fh:
-        fh.write(json.dumps({"entity": "decision", "event": "decide", "id": "D2",
-                             "text": "Old call"}) + "\n")
     from rai.notes import read_notes
 
     view = read_notes(project, "decisions")
     assert 'writer said: "Keep Weber in"' in view and "recorded by: peer" in view
-    assert "recorded before authorship was tracked" in view
 
     out = runner.invoke(app, ["--project", str(project.root), "audit"])
     assert out.exit_code == 0
     assert "decision D1: author=writer, recorded by peer" in out.output
-    assert "decision D2: author=writer, legacy" in out.output
-    assert "Recorded without a quote of the writer's words" in out.output
-    assert "decision D2 (legacy): Old call" in out.output
+    assert 'writer said: "Keep Weber in"' in out.output
 
 
 # What `rai audit` can actually catch ----------------------------------------------
@@ -273,16 +204,6 @@ def test_a_writer_note_with_none_of_their_words_fails_the_audit(project, fake_ol
     assert out.exit_code == 1
     assert "in the writer's name with none of their words" in out.output
     assert "note K1: Mine?" in out.output
-
-
-def test_an_older_decision_without_a_quote_is_listed_but_not_a_failure(project):
-    write_events(
-        project.commitments_path,
-        [{"entity": "decision", "event": "decide", "id": "D1", "text": "Old call"}],
-    )
-    report = audit(project)
-    assert report.ok and [r.id for r in report.unquoted] == ["D1"]
-    assert report.unquoted[0].legacy
 
 
 def test_a_writers_note_changed_by_someone_else_fails_but_an_addition_does_not(

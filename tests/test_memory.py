@@ -487,11 +487,7 @@ def test_lock_files_stay_out_of_the_git_tracked_ledger(project):
     server_cs = CommitmentsStore(project)
     server_cs.record_decision("A decision")
     KnowledgeStore(project).create_node(title="N", abstract="a.")
-    # A lock left beside the ledger by the previous version is removed.
-    stale = project.ledger_dir / "commitments.jsonl.lock"
-    stale.write_text("")
     server_cs.record_decision("Another")
-    assert not stale.exists()
     assert sorted(p.name for p in project.ledger_dir.iterdir()) == [
         "commitments.jsonl",
         "knowledge.jsonl",
