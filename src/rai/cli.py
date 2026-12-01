@@ -1154,20 +1154,40 @@ def wrap(
         _link_sessions(project)
         try:
             if from_session == "latest":
+                from datetime import UTC, datetime, timedelta
+
+                from .opencode_sessions import verdict
+
                 done = recorded_sessions(project)
+                quiet_since = datetime.now(UTC) - timedelta(minutes=10)
+                told = False
                 found = None
                 for s in project_sessions(project):
                     if s.id in done:
                         continue
-                    data = export_session(project, s.id)
-                    turns = export_turns(data)
-                    if any(t.who == "writer" for t in turns) and not called_wrap(data):
-                        found = (s.id, data, turns)
+                    if s.updated is not None and s.updated > quiet_since:
+                        # It may still be open elsewhere, and a /wrap there would
+                        # then record a second episode for it.
+                        if not told:
+                            say(
+                                f"Skipping {s.id}: it was active in the last 10 "
+                                "minutes and may still be open. Name it explicitly "
+                                "to recover it."
+                            )
+                            told = True
+                        continue
+                    try:
+                        data = export_session(project, s.id)
+                    except OpenCodeUnavailable:
+                        continue  # one session that will not export is not the end
+                    # Only a session that did not run /wrap and was not slight.
+                    if verdict(data) == (False, True):
+                        found = (s.id, data, export_turns(data))
                         break
                 if found is None:
                     typer.secho(
                         "No session without /wrap to recover (every recent session "
-                        "ran it, is trivial, or is already recorded).",
+                        "ran it, is slight, is still active, or is already recorded).",
                         fg="red",
                     )
                     raise typer.Exit(1)

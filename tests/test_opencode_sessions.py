@@ -544,7 +544,7 @@ def test_latest_skips_wrapped_trivial_and_recorded_sessions(
         "ses_empty": {"info": {"id": "ses_empty"}, "messages": [
             {"type": "idle"}]},  # no user turn
         "ses_wanted": make_export("ses_wanted", ["Let's think.", "More."]),
-        "ses_older": make_export("ses_older", ["Older."]),
+        "ses_older": make_export("ses_older", ["Older.", "And more."]),
     }
     FakeOpenCode(monkeypatch, project, listing=listing, exports=exports)
     out = wrap_cli(project, "--from-session", "latest")
@@ -746,3 +746,45 @@ def test_none_of_this_runs_on_the_briefing_path():
         assert "cached_unwrapped" not in inspect.getsource(module)
     # The server never asks OpenCode: nothing on the MCP path may.
     assert "opencode_sessions" not in inspect.getsource(server_module)
+
+
+def test_latest_skips_one_turn_and_still_active_sessions(
+    project, fake_ollama, monkeypatch
+):
+    recovering(monkeypatch)
+    now_ms = int(datetime.now(UTC).timestamp() * 1000)
+    listing = [
+        session(project, "ses_active", now_ms - 2 * 60_000),  # two minutes ago
+        session(project, "ses_oneline", now_ms - 3_600_000),
+        session(project, "ses_real", now_ms - 7_200_000),
+    ]
+    exports = {
+        "ses_active": make_export("ses_active", ["Still going.", "More."]),
+        "ses_oneline": make_export("ses_oneline", ["hi"]),
+        "ses_real": make_export("ses_real", ["A proper session.", "With two turns."]),
+    }
+    fake = FakeOpenCode(monkeypatch, project, listing=listing, exports=exports)
+    out = wrap_cli(project, "--from-session", "latest")
+    assert out.exit_code == 0, out.output
+    assert "Skipping ses_active: it was active in the last 10 minutes" in out.output
+    assert out.output.count("Skipping") == 1
+    assert KnowledgeStore(project).node("K1").session == "ses_real"
+    # The active one is not even exported, and naming it still works.
+    assert "ses_active" not in exports_made(fake)
+    assert wrap_cli(project, "--from-session", "ses_active").exit_code == 0
+    assert KnowledgeStore(project).node("K2").session == "ses_active"
+
+
+def test_a_session_that_will_not_export_does_not_stop_latest(
+    project, fake_ollama, monkeypatch
+):
+    recovering(monkeypatch)
+    listing = [
+        session(project, "ses_broken", T0 + 5000),
+        session(project, "ses_next", T0 + 3000),
+    ]
+    exports = {"ses_next": make_export("ses_next", ["One thought.", "Two thoughts."])}
+    FakeOpenCode(monkeypatch, project, listing=listing, exports=exports)
+    out = wrap_cli(project, "--from-session", "latest")  # ses_broken: export fails
+    assert out.exit_code == 0, out.output
+    assert KnowledgeStore(project).node("K1").session == "ses_next"
