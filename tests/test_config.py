@@ -285,7 +285,7 @@ def test_embedding_templates_wrap_queries_and_documents(project, monkeypatch):
     seen = []
     dims = project.models.embedding_dims
 
-    def fake_request(p, batch):
+    def fake_request(p, batch, interactive=False):
         seen.append(list(batch))
         return [[1.0] * dims for _ in batch]
 

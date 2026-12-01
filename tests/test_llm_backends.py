@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 
+import httpx
 import pytest
 
 from rai import embed, llm
@@ -149,12 +150,17 @@ def test_chat_json_strips_think_tags_and_prose_around_json(project, monkeypatch)
 
 def test_embedding_dispatch_follows_the_stage_ref(project, monkeypatch):
     seen: list[str] = []
-    monkeypatch.setattr(
-        embed, "_ollama_request", lambda p, batch: seen.append("ollama") or [[1.0]]
-    )
-    monkeypatch.setattr(
-        embed, "_go_request", lambda p, batch: seen.append("go") or [[1.0]]
-    )
+
+    def ollama(p, batch, interactive=False):
+        seen.append("ollama")
+        return [[1.0]]
+
+    def go(p, batch, interactive=False):
+        seen.append("go")
+        return [[1.0]]
+
+    monkeypatch.setattr(embed, "_ollama_request", ollama)
+    monkeypatch.setattr(embed, "_go_request", go)
     project.models.embedding = "ollama/e"
     embed._request(project, ["x"])
     project.models.embedding = "opencode-go/e"
@@ -229,3 +235,85 @@ def test_go_embeddings_retry_without_dimensions(project, monkeypatch):
     vectors = embed.embed_texts(project, ["a"])
     assert vectors.shape == (1, 3)
     assert len(calls) == 2 and "dimensions" not in calls[1]
+
+
+# Embedding calls have timeouts, and interactive ones are short ----------------------
+def _recording_client(monkeypatch, vectors):
+    timeouts: list[httpx.Timeout] = []
+
+    class Client:
+        def __init__(self, timeout=None, **kwargs):
+            timeouts.append(timeout)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def post(self, url, json=None, headers=None):
+            request = httpx.Request("POST", url)
+            body = {"embeddings": vectors, "data": [
+                {"index": i, "embedding": v} for i, v in enumerate(vectors)
+            ]}
+            return httpx.Response(200, json=body, request=request)
+
+    monkeypatch.setattr("rai.embed.httpx.Client", Client)
+    return timeouts
+
+
+def test_a_query_embedding_has_a_short_finite_timeout(project, monkeypatch):
+    dims = project.models.embedding_dims
+    timeouts = _recording_client(monkeypatch, [[1.0] * dims])
+    embed.embed_query(project, "a question")
+    (timeout,) = timeouts
+    assert isinstance(timeout, httpx.Timeout)
+    limits = (timeout.connect, timeout.read, timeout.write, timeout.pool)
+    assert limits == (5, 90, 30, 5)
+
+
+def test_bulk_embedding_is_patient_but_not_unlimited(project, monkeypatch):
+    dims = project.models.embedding_dims
+    timeouts = _recording_client(monkeypatch, [[1.0] * dims])
+    embed.embed_texts(project, ["a passage"])
+    embed.embed_texts(project, ["a note"], interactive=True)
+    bulk, interactive = timeouts
+    limits = (bulk.connect, bulk.read, bulk.write, bulk.pool)
+    assert limits == (10, 600, 60, 10)
+    assert (interactive.connect, interactive.read) == (5, 90)
+    assert None not in (bulk.read, bulk.connect, interactive.read)
+
+
+def test_a_stalled_embedding_service_fails_with_a_reason_not_silence(
+    project, monkeypatch
+):
+    class Stalled:
+        def __init__(self, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def post(self, *args, **kwargs):
+            raise httpx.ReadTimeout("")
+
+    monkeypatch.setattr("rai.embed.httpx.Client", Stalled)
+    with pytest.raises(RuntimeError, match="ReadTimeout"):
+        embed.embed_query(project, "a question")
+
+
+def test_the_opencode_go_path_keeps_its_read_limit_and_gains_a_connect_limit(
+    project, monkeypatch
+):
+    monkeypatch.setenv("OPENCODE_API_KEY", "k")
+    project.models.embedding = "opencode-go/e"
+    project.models.embedding_dims = 2
+    timeouts = _recording_client(monkeypatch, [[1.0, 0.0]])
+    embed.embed_query(project, "q")
+    embed.embed_texts(project, ["t"])
+    interactive, bulk = timeouts
+    assert (interactive.read, interactive.connect) == (120, 5)
+    assert (bulk.read, bulk.connect) == (120, 10)

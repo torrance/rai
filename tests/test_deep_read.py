@@ -545,3 +545,27 @@ def test_units_the_question_does_not_point_at_do_not_fill_the_slots(
 def test_the_default_token_budget_lets_several_long_units_fit(project):
     limits = project.limits
     assert limits.deep_read_max_tokens >= 2 * limits.unit_max_tokens
+
+
+def test_deep_read_still_chooses_chapters_when_the_embedding_service_is_down(
+    project, fake_ollama, monkeypatch
+):
+    _book(project, deep_read_max_units=2)
+
+    def down(*args, **kwargs):
+        raise RuntimeError("Ollama embeddings failed: ConnectError")
+
+    monkeypatch.setattr("rai.search.embed_query", down)
+    reader = Reader()
+    monkeypatch.setattr(dr, "chat_json", reader)
+    res = dr.deep_read(
+        project,
+        target="book2024",
+        question="How does deactivation and customer ratings work?",
+    )
+    assert not res.data.error
+    assert res.data.read_depth.startswith("units ")
+    # With no meaning-based hits the cached summaries still point at the chapters.
+    assert "Chapter Two" in res.data.read_depth
+    assert "Chapter Three" in res.data.read_depth
+    assert len(reader.users) == 2

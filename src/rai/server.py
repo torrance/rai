@@ -42,7 +42,7 @@ from .provenance import (
     writer_record_provenance,
 )
 from .search import read_location as _read_location
-from .search import search
+from .search import search_with_status
 from .store import Store
 from .tending import (
     TendEngine,
@@ -128,6 +128,12 @@ def _node_authorship(
             "",
         )
     return {"author": agent_author(agent), "recorded_by": agent}, ""
+
+
+SEARCH_DEGRADED_WARNING = (
+    "Meaning-based search is unavailable (embedding service unreachable); these are "
+    "keyword matches only."
+)
 
 
 def _recorded(result: Any) -> bool:
@@ -231,7 +237,7 @@ def make_server(project: Project) -> FastMCP:
         )
         s = store()
         try:
-            hits = search(
+            hits, degraded = search_with_status(
                 s,
                 query,
                 kind=kind,
@@ -284,7 +290,11 @@ def make_server(project: Project) -> FastMCP:
                         voice=VoiceOwner.SOURCE_AUTHOR,
                         warning="mixed sources; see per-hit voice and origin",
                     )
-            return _wrap_result(prov, hits)
+            return _wrap_result(
+                prov,
+                hits,
+                warnings=[SEARCH_DEGRADED_WARNING] if degraded else None,
+            )
         except (ValueError, RuntimeError) as exc:
             return _wrap_result(prov, [{"error": str(exc)}], warnings=[str(exc)])
         finally:

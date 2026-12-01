@@ -198,7 +198,7 @@ def test_search_passages_reports_index_errors(project, monkeypatch):
     def broken(*args, **kwargs):
         raise RuntimeError("Index was built with another embedding setup.")
 
-    monkeypatch.setattr(server_module, "search", broken)
+    monkeypatch.setattr(server_module, "search_with_status", broken)
     server = make_server(project)
     env = payload(call(server, "search_passages", query="x"))
     assert "another embedding setup" in str(env["data"])
@@ -496,3 +496,93 @@ def test_a_failing_rebuild_never_fails_the_tool(project, fake_ollama, monkeypatc
     result = payload(call(server, "record_decision", text="Keep it",
                           writer_utterance="keep it"))
     assert result["data"]["ok"]
+
+
+# Library search survives an embedding outage ---------------------------------------
+def _outage(monkeypatch):
+    def down(*args, **kwargs):
+        raise RuntimeError("Ollama embeddings failed: ConnectError")
+
+    monkeypatch.setattr("rai.search.embed_query", down)
+
+
+def test_search_passages_falls_back_to_keywords_and_says_so(
+    project, fake_ollama, monkeypatch
+):
+    from rai.ingest import ingest_local
+
+    from .conftest import SAMPLE
+
+    (project.sources_local_dir / "r.md").write_text(SAMPLE)
+    (project.sources_local_dir / "r.md.yaml").write_text("cite_key: writer2024\n")
+    ingest_local(project, say=lambda _: None)
+    server = make_server(project)
+    _outage(monkeypatch)
+
+    env = payload(call(server, "search_passages", query="flexibility"))
+    assert env["data"] and "error" not in env["data"][0]
+    assert env["data"][0]["cite_key"] == "writer2024"
+    assert env["data"][0]["degraded"].startswith("keyword only: ")
+    assert any("keyword matches only" in w for w in env["warnings"])
+    assert any("embedding service unreachable" in w for w in env["warnings"])
+
+    # Nothing matched, and the agent is still told why.
+    nothing = payload(call(server, "search_passages", query="zzzxxqq"))
+    assert nothing["data"] == []
+    assert any("keyword matches only" in w for w in nothing["warnings"])
+
+
+def test_search_passages_has_no_warning_when_embedding_works(
+    project, fake_ollama
+):
+    from rai.ingest import ingest_local
+
+    from .conftest import SAMPLE
+
+    (project.sources_local_dir / "r.md").write_text(SAMPLE)
+    ingest_local(project, say=lambda _: None)
+    env = payload(call(make_server(project), "search_passages", query="flexibility"))
+    assert env["data"] and not env.get("warnings")
+    assert "degraded" not in env["data"][0]
+
+
+def test_saving_notes_during_an_outage_waits_on_the_service_only_once(
+    project, fake_ollama, monkeypatch
+):
+    import rai.memory as memory
+
+    attempts: list[int] = []
+
+    def down(*args, **kwargs):
+        attempts.append(1)
+        raise RuntimeError("Ollama embeddings failed: ReadTimeout")
+
+    monkeypatch.setattr(memory, "embed_texts", down)
+    monkeypatch.setattr(memory, "_EMBED_FAILED", {})
+    clock = [1000.0]
+
+    class FakeTime:
+        monotonic = staticmethod(lambda: clock[0])
+
+    monkeypatch.setattr(memory, "time", FakeTime)
+    server = make_server(project)
+
+    first = payload(call(server, "save_note", title="One", abstract="a."))
+    second = payload(call(server, "save_note", title="Two", abstract="b."))
+    assert first["data"]["ok"] and second["data"]["ok"]  # saved, keyword-indexed
+    assert len(attempts) == 1  # the second did not wait on the dead service
+
+    clock[0] += 30
+    call(server, "save_note", title="Three", abstract="c.")
+    assert len(attempts) == 1  # still within the minute
+    clock[0] += 31
+    call(server, "save_note", title="Four", abstract="d.")
+    assert len(attempts) == 2  # tried again after a minute
+
+    # And when the service comes back, it embeds the backlog and forgets the failure.
+    monkeypatch.setattr(
+        memory, "embed_texts", lambda project, texts, **kw: fake_ollama(project, texts)
+    )
+    clock[0] += 61
+    call(server, "save_note", title="Five", abstract="e.")
+    assert memory._EMBED_FAILED == {}

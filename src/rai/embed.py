@@ -42,9 +42,26 @@ def _session_id(project: Project) -> str:
     return f"ses_rai_{digest}"
 
 
-def _ollama_request(project: Project, batch: list[str]) -> list[list[float]]:
+# Bulk work (ingest, re-embedding) is slow and the writer is waiting at a terminal, so
+# it is allowed to be. Interactive calls (a search, a note index) sit inside an
+# agent's tool call, so they are not: a stalled connection, for example an SSH
+# tunnel whose far end has gone quiet, must fail in a minute or two rather than hold
+# the call until OpenCode's execution limit. 90 s of read allows for Ollama loading a
+# cold model.
+BULK_TIMEOUT = httpx.Timeout(connect=10, read=600, write=60, pool=10)
+INTERACTIVE_TIMEOUT = httpx.Timeout(connect=5, read=90, write=30, pool=5)
+
+
+def _why(exc: Exception) -> str:
+    return str(exc) or type(exc).__name__
+
+
+def _ollama_request(
+    project: Project, batch: list[str], interactive: bool = False
+) -> list[list[float]]:
+    timeout = INTERACTIVE_TIMEOUT if interactive else BULK_TIMEOUT
     try:
-        with httpx.Client(timeout=None) as client:
+        with httpx.Client(timeout=timeout) as client:
             resp = client.post(
                 f"{ollama_host(project)}/api/embed",
                 json={
@@ -55,7 +72,7 @@ def _ollama_request(project: Project, batch: list[str]) -> list[list[float]]:
         resp.raise_for_status()
         data = resp.json()
     except httpx.HTTPError as exc:
-        raise RuntimeError(f"Ollama embeddings failed: {exc}") from exc
+        raise RuntimeError(f"Ollama embeddings failed: {_why(exc)}") from exc
     except ValueError as exc:
         raise RuntimeError("Ollama embeddings returned invalid JSON.") from exc
     if not isinstance(data, dict):
@@ -66,7 +83,9 @@ def _ollama_request(project: Project, batch: list[str]) -> list[list[float]]:
     return rows
 
 
-def _go_request(project: Project, batch: list[str]) -> list[list[float]]:
+def _go_request(
+    project: Project, batch: list[str], interactive: bool = False
+) -> list[list[float]]:
     key = opencode_go_key()
     if not key:
         raise RuntimeError(
@@ -85,7 +104,8 @@ def _go_request(project: Project, batch: list[str]) -> list[list[float]]:
         "dimensions": project.models.embedding_dims,
     }
     try:
-        with httpx.Client(timeout=120) as client:
+        connect = 5 if interactive else 10
+        with httpx.Client(timeout=httpx.Timeout(120, connect=connect)) as client:
             resp = client.post(
                 OPENCODE_GO_EMBEDDINGS_URL, json=payload, headers=headers
             )
@@ -97,7 +117,9 @@ def _go_request(project: Project, batch: list[str]) -> list[list[float]]:
                     OPENCODE_GO_EMBEDDINGS_URL, json=payload, headers=headers
                 )
     except httpx.HTTPError as exc:
-        raise RuntimeError(f"Could not reach OpenCode Go embeddings: {exc}") from exc
+        raise RuntimeError(
+            f"Could not reach OpenCode Go embeddings: {_why(exc)}"
+        ) from exc
     if resp.status_code != 200:
         raise RuntimeError(
             f"OpenCode Go embeddings returned {resp.status_code}: {resp.text[:500]}"
@@ -112,22 +134,28 @@ def _go_request(project: Project, batch: list[str]) -> list[list[float]]:
         ) from exc
 
 
-def _request(project: Project, batch: list[str]) -> list[list[float]]:
+def _request(
+    project: Project, batch: list[str], interactive: bool = False
+) -> list[list[float]]:
     ref = parse_ref(project.models.embedding, field="[models] embedding")
     if ref.provider == "ollama":
-        return _ollama_request(project, batch)
+        return _ollama_request(project, batch, interactive)
     if ref.provider == "opencode-go":
-        return _go_request(project, batch)
+        return _go_request(project, batch, interactive)
     raise RuntimeError(f"No embedding backend for provider {ref.provider!r}.")
 
 
-def _embed(project: Project, texts: Sequence[str]) -> np.ndarray:
+def _embed(
+    project: Project, texts: Sequence[str], interactive: bool = False
+) -> np.ndarray:
     dims = project.models.embedding_dims
     if not texts:
         return np.zeros((0, dims), dtype=np.float32)
     out: list[list[float]] = []
     for start in range(0, len(texts), BATCH):
-        out.extend(_request(project, list(texts[start : start + BATCH])))
+        out.extend(
+            _request(project, list(texts[start : start + BATCH]), interactive)
+        )
     vectors = np.asarray(out, dtype=np.float32)
     if vectors.ndim != 2 or vectors.shape[1] != dims:
         got = vectors.shape[1] if vectors.ndim == 2 else "no"
@@ -138,13 +166,18 @@ def _embed(project: Project, texts: Sequence[str]) -> np.ndarray:
     return _normalise(vectors)
 
 
-def embed_texts(project: Project, texts: Sequence[str]) -> np.ndarray:
-    """Embed documents (chunks, card sections). Returns unit-length rows."""
+def embed_texts(
+    project: Project, texts: Sequence[str], *, interactive: bool = False
+) -> np.ndarray:
+    """Embed documents (chunks, card sections). Returns unit-length rows.
+
+    ``interactive`` is for calls made inside an agent's tool call: short timeouts.
+    """
     template = project.models.document_template
-    return _embed(project, [_fill(template, text=t) for t in texts])
+    return _embed(project, [_fill(template, text=t) for t in texts], interactive)
 
 
 def embed_query(project: Project, query: str) -> np.ndarray:
     m = project.models
     text = _fill(m.query_template, instruction=m.query_instruction, query=query)
-    return _embed(project, [text])[0]
+    return _embed(project, [text], interactive=True)[0]

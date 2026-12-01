@@ -109,7 +109,29 @@ def search(
     sources: list[str] | tuple[str, ...] | None = None,
     per_source_limit: int = 0,
 ) -> list[dict[str, Any]]:
-    """Hybrid search, optionally inside named sources and balanced across sources."""
+    """Hybrid search, optionally inside named sources and balanced across sources.
+
+    If the embedding service cannot be reached it falls back to keyword matches
+    alone, and each hit says so in `degraded`.
+    """
+    return search_with_status(
+        store, query, kind, limit, sources, per_source_limit
+    )[0]
+
+
+def search_with_status(
+    store: Store,
+    query: str,
+    kind: str = "text",
+    limit: int = 8,
+    sources: list[str] | tuple[str, ...] | None = None,
+    per_source_limit: int = 0,
+) -> tuple[list[dict[str, Any]], str]:
+    """``search``, and why it was degraded to keyword matching ("" if it was not).
+
+    An empty result list cannot carry a flag, so callers that report to an agent use
+    this and say so even when nothing matched.
+    """
     store.check_embedding_model(
         store.project.models.embedding,
         store.project.models.embedding_dims,
@@ -121,9 +143,17 @@ def search(
     exact = bool(source_ids) or kind == "card" or per_source_limit > 0
     vector_pool = None if per_source_limit else pool
     scores: dict[int, float] = {}
-    qvec = embed_query(store.project, query)
+    degraded = ""
+    try:
+        qvec = embed_query(store.project, query)
+    except RuntimeError as exc:
+        # The full-text index alone still gives useful results.
+        qvec = None
+        degraded = f"keyword only: {str(exc)[:160]}"
     for hits in (
-        _vector_hits(store, qvec, kind, source_ids, vector_pool, exact),
+        _vector_hits(store, qvec, kind, source_ids, vector_pool, exact)
+        if qvec is not None
+        else [],
         _keyword_hits(store, query, kind, source_ids, pool),
     ):
         for rank, cid in enumerate(hits):
@@ -157,7 +187,10 @@ def search(
         per_source[source_id] = per_source.get(source_id, 0) + 1
         if len(results) >= limit:
             break
-    return results
+    if degraded:
+        for hit in results:
+            hit["degraded"] = degraded
+    return results, degraded
 
 
 # Locations -------------------------------------------------------------------

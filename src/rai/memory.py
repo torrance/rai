@@ -22,6 +22,7 @@ import json
 import re
 import sqlite3
 import threading
+import time
 from collections import Counter
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
@@ -2629,6 +2630,22 @@ def _set_kn_meta(store: Store, project: Project) -> None:
     store.conn.commit()
 
 
+# When embedding the note index last failed, per project (monotonic seconds). A burst of
+# tool calls (save_note, search_notes, wrap_session) would otherwise each wait on the
+# same dead service.
+_EMBED_FAILED: dict[str, float] = {}
+EMBED_RETRY_SECONDS = 60
+
+
+def _embedding_pause(project: Project) -> float | None:
+    """Seconds since the last failure if it is within the retry window, else None."""
+    failed = _EMBED_FAILED.get(str(project.root))
+    if failed is None:
+        return None
+    ago = time.monotonic() - failed
+    return ago if ago < EMBED_RETRY_SECONDS else None
+
+
 def sync_knowledge_index(
     project: Project, store: Store | None = None, rebuild: bool = False
 ) -> dict[str, Any]:
@@ -2666,13 +2683,24 @@ def sync_knowledge_index(
         ]
         vectors: dict[str, np.ndarray] = {}
         warning = ""
-        if need_vectors:
+        pause = _embedding_pause(project)
+        if need_vectors and pause is not None and not rebuild:
+            warning = (
+                "Knowledge-node vectors were not built: the embedding service "
+                f"failed {pause:.0f} s ago, so it is not tried again yet. Keyword "
+                "search still works."
+            )
+        elif need_vectors:
             try:
                 matrix = embed_texts(
-                    project, [_node_embed_text(n) for n in need_vectors]
+                    project,
+                    [_node_embed_text(n) for n in need_vectors],
+                    interactive=True,
                 )
                 vectors = {node.id: matrix[i] for i, node in enumerate(need_vectors)}
+                _EMBED_FAILED.pop(str(project.root), None)
             except Exception as exc:  # noqa: BLE001 - keyword search must survive
+                _EMBED_FAILED[str(project.root)] = time.monotonic()
                 warning = (
                     "Knowledge-node vectors could not be built "
                     f"({exc}); keyword search still works and `rai refresh` "

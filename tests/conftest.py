@@ -79,7 +79,7 @@ def _hermetic_config(request, monkeypatch, tmp_path):
 
 @pytest.fixture
 def fake_ollama(monkeypatch):
-    def embed_texts(project, texts):
+    def embed_texts(project, texts, *, interactive=False):
         return fake_vectors(list(texts))
 
     def embed_query(project, query):
