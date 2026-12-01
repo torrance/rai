@@ -1005,7 +1005,7 @@ def note_add() -> None:
 
 @note_app.command("edit")
 def note_edit(note_id: str) -> None:
-    """Edit a note in your editor. The edit is yours; the note becomes yours."""
+    """Edit a note in your editor; you are asked whether it becomes yours."""
     import yaml
 
     from .memory import KnowledgeStore

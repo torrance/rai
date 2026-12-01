@@ -76,7 +76,7 @@ An agent cannot mark something as yours unless you said it. `rai audit` lists ev
 
 ### 5. The agents work through a fixed set of actions
 
-Inside OpenCode the agents can only do what rai allows. Both can search and read your library, read your notes, and record what you tell them. Neither can edit your drafts or anything inside `.rai/`. Peer can write plans and research reports into `reports/` and keep working notes; Critic can save feedback to `reports/feedback/` if you ask. Both can search the web and scholarly databases, but only when you ask them to.
+Inside OpenCode the agents can only do what rai allows. Both can search and read your library, read your notes, and record what you tell them. Neither can edit your drafts or anything inside `.rai/`. Peer can write plans and research reports into `reports/` and keep working notes; Critic can save feedback to `reports/feedback/` if you ask. Both can search the web and scholarly databases; they are instructed to do so only when you ask.
 
 ### Quick guide: when do I run what?
 
@@ -180,7 +180,7 @@ rai has sensible defaults and you only change what you need. Settings are read i
 5. `config.local.toml` inside the project (optional; keep it out of git)
 6. the `RAI_OLLAMA_HOST` environment variable (Ollama's address only)
 
-Secrets in `.env` files are found the same way, with this priority: your shell's environment, then the project's `.env`, then your writing folder's, then `rai/.env`. rai only looks in the project folder and the folder directly above it, so a stray `~/.env` is never picked up.
+Secrets in `.env` files are found the same way, with this priority: your shell's environment, then the project's `.env`, then your writing folder's, then `rai/.env`. rai only looks in the project folder and the folder directly above it (normally your writing folder), plus `rai/.env`. So as long as your projects live in a writing folder rather than directly in your home folder, a stray `~/.env` is not picked up.
 
 `rai config` prints what is in force and where each value came from.
 
@@ -417,7 +417,7 @@ Archiving takes a note out of search and the briefing but keeps it in history.
 
 `/wrap` is how a session becomes memory. The agent first records any decision, disposition or reading status you voiced but it had not yet recorded; then it writes a summary (a short title, what was discussed, any new understandings with whose idea each was, and where you left off) and offers up to three ideas to keep as notes. The next session opens with a sentence about where you left off.
 
-You can use `rai show sessions` to read past summaries. Summaries older than about six weeks can be folded into one per month with `rai tend --rollup-episodes` (nothing is lost; the originals stay in history).
+You can use `rai show sessions` to read past summaries; each shows the OpenCode session it came from. (The wrap itself cannot know that, so rai links the two the next time you run `rai status` or `rai open`.) Summaries older than about six weeks can be folded into one per month with `rai tend --rollup-episodes` (nothing is lost; the originals stay in history).
 
 **If a session ended without `/wrap`**, nothing from it was recorded. `rai status` lists such sessions (and `rai open` then reminds you). To recover one:
 
@@ -456,7 +456,15 @@ rai tend --dismiss               # throw the whole batch away
 
 **Zotero.** Whatever matches your project's collection and tags is ingested: PDFs, EPUBs, HTML and so on. PDFs without enough readable text are flagged ("needs OCR"; run `ocrmypdf in.pdf out.pdf`, re-attach it in Zotero, and run `rai ingest`). `rai inspect KEY` shows the text rai extracted from a source with its page locations, which is the place to look if a page number seems wrong.
 
-**Local files.** Put anything not in Zotero (your own notes, interview transcripts, fieldwork) in `sources-local/` (`.pdf`, `.epub`, `.html`, `.md`, `.txt`) and run `rai ingest --local` or `rai refresh`. An optional sidecar file named `<file>.yaml` gives the title, authors, year, a `cite_key` and a `role`.
+**Local files.** Put anything not in Zotero (your own notes, interview transcripts, fieldwork) in `sources-local/` (`.pdf`, `.epub`, `.html`, `.md`, `.txt`) and run `rai ingest --local` or `rai refresh`. An optional sidecar beside the file, named after it with `.yaml` added (`interview-03.pdf.yaml` for `interview-03.pdf`), gives the title, authors, year, a `cite_key` and a `role`:
+
+```yaml
+title: Interview with a courier, March 2025
+authors: [Fieldwork]
+year: 2025
+cite_key: interview03
+role: primary
+```
 
 **Source roles.** A source's *role* decides how rai summarises it:
 
@@ -496,7 +504,7 @@ You will use a handful of these constantly and the rest rarely. Everything accep
 | `rai open` | Rebuild the briefing and start OpenCode in the project |
 | `rai refresh [--no-ingest] [--dry-run]` | Bring everything up to date: ingest sources, map drafts, rebuild stale cards and maps, stage note tidy-ups, rebuild the briefing. `--dry-run` shows what it would do and how many model calls it would make |
 | `rai status` | What is flagged or out of date, claims and objections at a glance, tidy-ups waiting, sessions that ended without `/wrap`, and how the tools are being used |
-| `rai tend [--approve ID ...] [--skip ID ...] [--approve-all [--yes]] [--dismiss]` | Review and apply proposed note tidy-ups |
+| `rai tend [--approve ID ...] [--skip ID ...] [--approve-all [--yes \| -y]] [--dismiss] [--rollup-episodes [--older-than N]]` | Review and apply proposed note tidy-ups; `--rollup-episodes` folds old session summaries into one per month |
 
 **Your notes and records**
 
@@ -512,7 +520,7 @@ You will use a handful of these constantly and the rest rarely. Everything accep
 
 | Command | What it does |
 | --- | --- |
-| `rai ingest [--local] [--reembed] [--dry-run] [--tag T] [--collection C] [--all]` | Read sources from Zotero (or `sources-local/`) into the search index. `--reembed` recomputes the index after changing the embedding model |
+| `rai ingest [--local] [--reembed] [--dry-run] [--tag T ...] [--match any\|all] [--collection C] [--all]` | Read sources from Zotero (or `sources-local/`) into the search index. `--reembed` recomputes the index after changing the embedding model |
 | `rai cards [KEY ...] [--all] [--notes-only] [--diff KEY]` | Build or rebuild source cards and relevance notes; `--diff` shows what changed in a card; `--notes-only` redoes only the relevance notes (for example after editing open questions) |
 | `rai map [--rebuild]` | Update the corpus map |
 | `rai refs KEY` | What a source cites, and which sources in your library cite it |

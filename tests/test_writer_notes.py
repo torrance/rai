@@ -469,3 +469,9 @@ def test_recovered_understandings_name_who_attributed_them(project, fake_ollama)
     )
     inner = build_brief(project).split("<writer_understandings", 1)[1].split(">", 1)[0]
     assert 'reported_by="peer"' in inner
+
+
+def test_note_edit_help_says_you_are_asked(project):
+    out = runner.invoke(app, ["note", "edit", "--help"])
+    assert "you are asked whether it becomes yours" in " ".join(out.output.split())
+    assert "the note becomes yours" not in out.output
