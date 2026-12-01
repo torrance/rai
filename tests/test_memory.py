@@ -802,3 +802,79 @@ def test_a_failing_vector_stage_still_leaves_keyword_search(
     monkeypatch.setattr(memory, "_vector_hits", broken)
     hits = search_knowledge(project, "deactivation riders appeal")
     assert hits and {h["kind"] for h in hits} == {"concept_note"}
+
+
+# Decisions are matched to changed drafts as whole words ---------------------------
+def _decisions_around(project, texts, changed, monkeypatch):
+    from rai.brief import ContextCompiler
+
+    cs = CommitmentsStore(project)
+    for text in texts:
+        cs.record_decision(text)
+    for n in range(40):
+        cs.record_decision(f"Filler decision number {n} about nothing in particular.")
+    episode(project, left_off="Done.")
+    monkeypatch.setattr(ContextCompiler, "_changed_drafts", lambda self, since: changed)
+    compiler = ContextCompiler(project)
+    picked, _ = compiler._pick_decisions(
+        compiler.commitments.list_decisions(), 5
+    )
+    return {d["text"] for d in picked}
+
+
+def test_a_decision_naming_a_changed_draft_is_relevant_but_lookalikes_are_not(
+    project, monkeypatch
+):
+    picked = _decisions_around(
+        project,
+        [
+            "In ch1 we drop Weber",
+            "ch10 opens with the strike",
+            "See drafts/ch1.md for the opening",
+            "Chapter ch11 is shortened",
+        ],
+        {"drafts/ch1.md"},
+        monkeypatch,
+    )
+    assert "In ch1 we drop Weber" in picked
+    assert "See drafts/ch1.md for the opening" in picked
+    assert "ch10 opens with the strike" not in picked
+    assert "Chapter ch11 is shortened" not in picked
+
+
+def test_a_word_that_merely_begins_with_a_draft_name_is_not_a_mention(
+    project, monkeypatch
+):
+    picked = _decisions_around(
+        project,
+        ["We introduce the survey early", "The intro stays short", "Introduction last"],
+        {"drafts/intro.md"},
+        monkeypatch,
+    )
+    assert "The intro stays short" in picked
+    assert "We introduce the survey early" not in picked
+    assert "Introduction last" not in picked
+
+
+def test_a_draft_with_a_very_short_name_matches_only_its_path(project, monkeypatch):
+    picked = _decisions_around(
+        project,
+        ["Add a paragraph on pay", "Keep 1 as the example", "Edit drafts/a.md heavily"],
+        {"drafts/a.md", "drafts/1.md"},
+        monkeypatch,
+    )
+    assert "Add a paragraph on pay" not in picked
+    assert "Keep 1 as the example" not in picked
+    assert "Edit drafts/a.md heavily" in picked  # the full path still counts
+
+
+def test_with_no_usable_names_nothing_is_relevant(project, monkeypatch):
+    picked = _decisions_around(
+        project, ["Anything at all about a"], {"a.md"}, monkeypatch
+    )
+    # No name of 3 or more characters is left, so the full path "a.md" is the only
+    # one, and the decision does not contain it: only the recent ones are listed.
+    assert "Anything at all about a" not in picked
+    assert _decisions_around(project, [], set(), monkeypatch) <= {
+        f"Filler decision number {n} about nothing in particular." for n in range(40)
+    }

@@ -31,6 +31,8 @@ from .status import Status, compute
 from .tending import pending_tend_plan
 
 BUDGET_TOKENS = 3000
+# A draft's file name or stem shorter than this is not used to find decisions about it.
+MIN_DRAFT_NAME = 3
 # The briefing lists at most this many decisions (fewer when it must shrink).
 MAX_DECISIONS = 25
 # The briefing shows at most this many open threads and tensions among its notes.
@@ -509,19 +511,39 @@ class ContextCompiler:
         """The decisions to list, and how many are left out.
 
         First those that mention a draft changed since the last session (by path,
-        file name or chapter name), then the most recent, each group in id order.
-        A long project gathers hundreds, and the briefing is read every turn.
+        file name or chapter name, as a whole word: "ch1" is not "ch10" and "intro"
+        is not "introduce"), then the most recent, each group in id order. A long
+        project gathers hundreds, and the briefing is read every turn.
         """
         if len(decisions) <= max_items:
             return decisions, 0
         episodes = self.knowledge.episodes()
         changed = self._changed_drafts(episodes[0]["date"] if episodes else "")
-        names = {name.lower() for path in changed for name in (path, Path(path).name)}
-        names |= {Path(path).stem.lower() for path in changed}
+        # Full paths always; file names and stems only if they are long enough to
+        # mean something (a draft called "a.md" or "1.md" must not match everything).
+        names = set(changed)
+        for path in changed:
+            names |= {
+                name
+                for name in (Path(path).name, Path(path).stem)
+                if len(name) >= MIN_DRAFT_NAME
+            }
+        pattern = (
+            re.compile(
+                r"(?<![\w./-])(?:"
+                + "|".join(re.escape(n) for n in sorted(names, key=len, reverse=True))
+                + r")(?![\w-])",
+                re.IGNORECASE,
+            )
+            if names
+            else None
+        )
 
         def mentions_a_changed_draft(decision: dict) -> bool:
-            text = f"{decision.get('refs') or ''} {decision['text']}".lower()
-            return any(name in text for name in names)
+            if pattern is None:
+                return False
+            text = f"{decision.get('refs') or ''} {decision['text']}"
+            return bool(pattern.search(text))
 
         newest_first = sorted(decisions, key=lambda d: -_id_number(d["id"]))
         relevant = [d for d in newest_first if mentions_a_changed_draft(d)]
