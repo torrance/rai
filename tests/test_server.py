@@ -547,42 +547,42 @@ def test_search_passages_has_no_warning_when_embedding_works(
 
 
 def test_saving_notes_during_an_outage_waits_on_the_service_only_once(
-    project, fake_ollama, monkeypatch
+    project, monkeypatch
 ):
-    import rai.memory as memory
+    import rai.embed as embed
 
     attempts: list[int] = []
+    up = [False]
+    dims = project.models.embedding_dims
 
-    def down(*args, **kwargs):
+    def request(project, batch, interactive=False):
         attempts.append(1)
-        raise RuntimeError("Ollama embeddings failed: ReadTimeout")
+        if not up[0]:
+            raise RuntimeError("Ollama embeddings failed: ReadTimeout")
+        return [[1.0] * dims for _ in batch]
 
-    monkeypatch.setattr(memory, "embed_texts", down)
-    monkeypatch.setattr(memory, "_EMBED_FAILED", {})
+    monkeypatch.setattr(embed, "_ollama_request", request)
     clock = [1000.0]
 
     class FakeTime:
         monotonic = staticmethod(lambda: clock[0])
 
-    monkeypatch.setattr(memory, "time", FakeTime)
+    monkeypatch.setattr(embed, "time", FakeTime)
     server = make_server(project)
 
     first = payload(call(server, "save_note", title="One", abstract="a."))
     second = payload(call(server, "save_note", title="Two", abstract="b."))
     assert first["data"]["ok"] and second["data"]["ok"]  # saved, keyword-indexed
     assert len(attempts) == 1  # the second did not wait on the dead service
+    # A search embeds its query too, and does not wait either.
+    payload(call(server, "search_notes", query="One"))
+    assert len(attempts) == 1
 
-    clock[0] += 30
-    call(server, "save_note", title="Three", abstract="c.")
-    assert len(attempts) == 1  # still within the minute
-    clock[0] += 31
+    clock[0] += 61
     call(server, "save_note", title="Four", abstract="d.")
     assert len(attempts) == 2  # tried again after a minute
 
-    # And when the service comes back, it embeds the backlog and forgets the failure.
-    monkeypatch.setattr(
-        memory, "embed_texts", lambda project, texts, **kw: fake_ollama(project, texts)
-    )
+    up[0] = True  # the service is back: the backlog is embedded and the pause lifts
     clock[0] += 61
     call(server, "save_note", title="Five", abstract="e.")
-    assert memory._EMBED_FAILED == {}
+    assert embed._FAILED_AT == {}

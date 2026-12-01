@@ -75,6 +75,8 @@ def _hermetic_config(request, monkeypatch, tmp_path):
     # No fast test runs the real `opencode`, whatever is installed on this machine;
     # a test that wants sessions fakes the binary (see test_opencode_sessions.py).
     monkeypatch.setattr("rai.opencode_sessions._find_binary", lambda: None)
+    # What a test learns about an embedding outage must not follow it to the next.
+    monkeypatch.setattr("rai.embed._FAILED_AT", {})
 
 
 @pytest.fixture

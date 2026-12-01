@@ -8,6 +8,7 @@ The wrapping is configured as [models] query_template and document_template.
 from __future__ import annotations
 
 import hashlib
+import time
 from collections.abc import Sequence
 
 import httpx
@@ -50,6 +51,21 @@ def _session_id(project: Project) -> str:
 # cold model.
 BULK_TIMEOUT = httpx.Timeout(connect=10, read=600, write=60, pool=10)
 INTERACTIVE_TIMEOUT = httpx.Timeout(connect=5, read=90, write=30, pool=5)
+
+
+# When each embedding endpoint last failed (monotonic seconds). A dead service is
+# waited on once, not once per call: for RETRY_SECONDS after a failure, interactive
+# calls (a search, a note index sync inside an agent's tool call) fail at once instead
+# of each waiting out its timeout. Bulk calls always try, and a success clears it.
+RETRY_SECONDS = 60
+_FAILED_AT: dict[str, float] = {}
+
+
+def _endpoint(project: Project) -> str:
+    ref = parse_ref(project.models.embedding, field="[models] embedding")
+    if ref.provider == "ollama":
+        return f"{ref.provider}:{ollama_host(project)}"
+    return ref.provider
 
 
 def _why(exc: Exception) -> str:
@@ -151,11 +167,23 @@ def _embed(
     dims = project.models.embedding_dims
     if not texts:
         return np.zeros((0, dims), dtype=np.float32)
+    endpoint = _endpoint(project)
+    if interactive and endpoint in _FAILED_AT:
+        ago = time.monotonic() - _FAILED_AT[endpoint]
+        if ago < RETRY_SECONDS:
+            raise RuntimeError(
+                f"the embedding service failed {ago:.0f} s ago; not retried yet"
+            )
     out: list[list[float]] = []
-    for start in range(0, len(texts), BATCH):
-        out.extend(
-            _request(project, list(texts[start : start + BATCH]), interactive)
-        )
+    try:
+        for start in range(0, len(texts), BATCH):
+            out.extend(
+                _request(project, list(texts[start : start + BATCH]), interactive)
+            )
+    except RuntimeError:
+        _FAILED_AT[endpoint] = time.monotonic()
+        raise
+    _FAILED_AT.pop(endpoint, None)
     vectors = np.asarray(out, dtype=np.float32)
     if vectors.ndim != 2 or vectors.shape[1] != dims:
         got = vectors.shape[1] if vectors.ndim == 2 else "no"
