@@ -94,3 +94,11 @@ def test_read_candidate_full_text_and_profile(project, monkeypatch, fake_ollama)
     heading = profile["table_of_contents"][0]["heading"]
     section = candidates.read_candidate_section(project, cid, heading)
     assert "couriers" in section["text"]
+
+
+def test_the_reading_list_header_reads_correctly(project):
+    from rai import candidates as cand
+
+    text = cand.render_reading_list(project).read_text()
+    assert "Written by the agents from the works they proposed" in text
+    assert "works it proposed" not in text

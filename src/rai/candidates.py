@@ -371,7 +371,7 @@ def render_reading_list(project: Project) -> Path:
     lines = [
         "# Reading list",
         "",
-        "Written by the agents from the works it proposed and your decisions. "
+        "Written by the agents from the works they proposed and your decisions. "
         "This is a candidate list, not a record of what you have read: reading "
         "status lives in the ledger and only ever records the writer's reading. "
         "Don't edit "

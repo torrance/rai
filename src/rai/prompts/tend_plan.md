@@ -33,8 +33,6 @@ small and easy to check.
 - Consolidate or revise only when notes genuinely duplicate the same idea or a
   new episode/refreshed card materially updates an active node. Return an empty
   operations list when the graph is already clean.
-- Cite only `source_key`/`cite_key` values and locations present in inputs;
-  never invent quotes or page/paragraph coordinates.
 - A note with `"author": "writer"` is the writer's own idea. You may link to it or
   ask about it (`ask_writer`), and propose adding to its body, but never merge it
   into another note, retitle it or reword its abstract. Such proposals are discarded.

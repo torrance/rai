@@ -169,3 +169,10 @@ def test_a_library_read_before_the_optional_fields_is_not_re_read():
     # The rule: compatible versions are only ever listed for what was read.
     assert set(llm.COMPATIBLE_PROMPT_VERSIONS) == {"unit", "card"}
     assert llm.artefact_prompt_version("unit") not in {"5:49afbdd85a"}  # it did change
+
+
+def test_the_tending_prompt_gives_one_rule_about_citations():
+    text = (PROMPT_DIR / "tend_plan.md").read_text(encoding="utf-8")
+    # One rule, not two that overlap: the planner writes no citations at all.
+    assert "Do not write citations or quotations at all" in text
+    assert "Cite only" not in text
