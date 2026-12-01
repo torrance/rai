@@ -872,6 +872,10 @@ def tend(
         list[str] | None,
         typer.Option("--skip", help="Skip specific op id(s), e.g. T2"),
     ] = None,
+    yes: Annotated[
+        bool,
+        typer.Option("--yes", help="With --approve-all: do not ask for confirmation"),
+    ] = False,
 ) -> None:
     """Inspect, approve, or dismiss staged memory-tending proposals."""
     from .tending import (
@@ -890,6 +894,18 @@ def tend(
     if plan is None:
         say("No pending tending proposals.")
         return
+    if approve_all:
+        # A bulk approval changes memory in ways the writer has not looked at
+        # one by one, so show everything and ask first.
+        say(format_tend_plan(plan))
+        count = sum(
+            1
+            for op in plan.operations
+            if op.status == "pending" and op.action != "ask_writer"
+        )
+        if not yes and not typer.confirm(f"\nApply all {count} operation(s)?"):
+            say("Nothing applied.")
+            return
     if approve_all or approve or skip:
         decisions = {}
         for oid in approve or []:
@@ -899,7 +915,7 @@ def tend(
         res = apply_tend_plan(project, decisions=decisions, approve_all=approve_all)
         say(
             f"Applied {res['applied']}, skipped {res['skipped']}, "
-            f"{res['remaining']} remaining."
+            f"answered {res['answered']}, {res['remaining']} remaining."
         )
         for err in res["errors"]:
             typer.secho(err, fg="red")

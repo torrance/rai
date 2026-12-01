@@ -32,7 +32,7 @@ TEND_ACTIONS = (
     "create_node",
     "revise_node",
     "consolidate_nodes",
-    "propose_decision",
+    "ask_writer",
 )
 
 TEND_PLAN_SCHEMA: dict[str, Any] = {
@@ -73,8 +73,7 @@ TEND_PLAN_SCHEMA: dict[str, Any] = {
                             "items": {"type": "string"},
                         },
                     },
-                    "decision_text": {"type": "string"},
-                    "decision_refs": {"type": "string"},
+                    "question": {"type": "string"},
                 },
                 "required": ["action", "rationale"],
             },
@@ -88,9 +87,7 @@ class TendOperation(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     op_id: str
-    action: Literal[
-        "create_node", "revise_node", "consolidate_nodes", "propose_decision"
-    ]
+    action: Literal["create_node", "revise_node", "consolidate_nodes", "ask_writer"]
     rationale: str
     target_id: str | None = None
     source_node_ids: list[str] = Field(default_factory=list)
@@ -101,8 +98,7 @@ class TendOperation(BaseModel):
     sources: list[str] = Field(default_factory=list)
     citations: list[dict[str, Any]] = Field(default_factory=list)
     links: dict[str, list[str]] = Field(default_factory=dict)
-    decision_text: str = ""
-    decision_refs: str = ""
+    question: str = ""
     status: Literal["pending", "approved", "skipped"] = "pending"
 
 
@@ -117,13 +113,42 @@ class TendPlan(BaseModel):
     provenance: Provenance = Field(default_factory=agent_memory_provenance)
 
 
+def _migrate_legacy_plan(raw: Any) -> Any:
+    """Bring a plan file written by an older version up to the current shape.
+
+    ``TendOperation`` forbids unknown fields and values, and a plan that fails
+    validation is treated as absent, so a stale file would silently hide every
+    proposal in it. The planner never sees the writer's words, so it must not
+    mint decisions: a legacy ``propose_decision`` becomes an ``ask_writer``
+    question. Operations with any other unknown action are dropped.
+    """
+    if not isinstance(raw, dict) or not isinstance(raw.get("operations"), list):
+        return raw
+    ops: list[Any] = []
+    for op in raw["operations"]:
+        if not isinstance(op, dict):
+            continue
+        op = dict(op)
+        decision_text = str(op.pop("decision_text", "") or "").strip()
+        op.pop("decision_refs", None)
+        if op.get("action") == "propose_decision":
+            if not decision_text:
+                continue
+            op["action"] = "ask_writer"
+            op["question"] = f"Should I record: {decision_text}?"
+        if op.get("action") not in TEND_ACTIONS:
+            continue
+        ops.append(op)
+    return {**raw, "operations": ops}
+
+
 def pending_tend_plan(project: Project) -> TendPlan | None:
     path = project.pending_tend_path
     if not path.exists():
         return None
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
-        return TendPlan.model_validate(raw)
+        return TendPlan.model_validate(_migrate_legacy_plan(raw))
     except Exception:  # noqa: BLE001
         return None
 
@@ -189,12 +214,11 @@ def _normalise_operation(
     title = str(raw.get("title") or "").strip()
     abstract = str(raw.get("abstract") or "").strip()
     body = str(raw.get("body") or "").strip()
-    decision_text = str(raw.get("decision_text") or "").strip()
-    decision_refs = str(raw.get("decision_refs") or "").strip()
+    question = str(raw.get("question") or "").strip()
 
     if action in {"create_node", "consolidate_nodes"} and not (title and abstract):
         return None
-    if action == "propose_decision" and not decision_text:
+    if action == "ask_writer" and not question:
         return None
 
     raw_links = raw.get("links") or {}
@@ -219,8 +243,7 @@ def _normalise_operation(
         sources=[str(s).strip() for s in (raw.get("sources") or []) if str(s).strip()],
         citations=verified_cits,
         links=links,
-        decision_text=decision_text,
-        decision_refs=decision_refs,
+        question=question,
     )
 
 
@@ -495,14 +518,20 @@ def apply_tend_plan(
     *,
     approve_all: bool = False,
 ) -> dict[str, Any]:
-    """Apply approved/edited operations from ``pending_tend.json`` cleanly."""
+    """Apply approved/edited operations from ``pending_tend.json`` cleanly.
+
+    ``approve_all`` applies every pending memory operation but leaves
+    ``ask_writer`` questions pending: they are for the writer to answer in
+    conversation, and sweeping them up would erase them unanswered. Approving
+    one by id marks it answered; it never writes anything to the ledger. Only
+    the writer, via ``record_decision``, creates a decision.
+    """
     plan = pending_tend_plan(project)
     if plan is None:
-        return {"ok": True, "applied": 0, "skipped": 0, "errors": []}
+        return {"ok": True, "applied": 0, "skipped": 0, "answered": 0, "errors": []}
 
     ks = KnowledgeStore(project)
-    cs = CommitmentsStore(project)
-    applied = skipped = 0
+    applied = skipped = answered = 0
     errors: list[str] = []
     created_ids: list[str] = []
 
@@ -511,7 +540,7 @@ def apply_tend_plan(
             continue
         decision = (decisions or {}).get(op.op_id)
         if decision is None:
-            if approve_all:
+            if approve_all and op.action != "ask_writer":
                 choice = "approve"
                 edits: dict[str, Any] = {}
             else:
@@ -526,6 +555,11 @@ def apply_tend_plan(
             continue
         if choice not in {"approve", "edit"}:
             errors.append(f"{op.op_id}: unknown decision {choice!r}")
+            continue
+
+        if op.action == "ask_writer":
+            op.status = "approved"
+            answered += 1
             continue
 
         title = str(edits.get("title", op.title))
@@ -568,11 +602,6 @@ def apply_tend_plan(
                 citations=citations,
                 links=links or None,
             )
-        elif op.action == "propose_decision":
-            res = cs.record_decision(
-                str(edits.get("decision_text", op.decision_text)),
-                str(edits.get("decision_refs", op.decision_refs)),
-            )
         else:
             res = {"ok": False, "error": f"Unsupported action {op.action!r}"}
 
@@ -597,6 +626,7 @@ def apply_tend_plan(
         "ok": not errors,
         "applied": applied,
         "skipped": skipped,
+        "answered": answered,
         "created_or_updated": created_ids,
         "errors": errors,
         "remaining": sum(1 for op in plan.operations if op.status == "pending"),
@@ -625,6 +655,6 @@ def format_tend_plan(plan: TendPlan | None) -> str:
             lines.append(f"      title ({op.kind.value}): {op.title}")
         if op.abstract:
             lines.append(f"      abstract: {op.abstract}")
-        if op.decision_text:
-            lines.append(f"      decision: {op.decision_text}")
+        if op.question:
+            lines.append(f"      question for the writer: {op.question}")
     return "\n".join(lines)

@@ -13,12 +13,16 @@ Review the active working memory (`K*` nodes) and any staged sleep-time tending 
    - You may also call `read_notes("notes")` / `search_notes` if additional context
      helps clarify a proposed cluster.
 2. Present each pending operation clearly in chat with its `op_id`, `action`
-   (`create_node | revise_node | consolidate_nodes | propose_decision`), `rationale`,
-   target/source IDs, and proposed title/abstract/text.
-3. Wait for my explicit approval before mutating memory.
+   (`create_node | revise_node | consolidate_nodes | ask_writer`), `rationale`,
+   target/source IDs, and proposed title/abstract/text. An `ask_writer` operation
+   is a question for me, not a change: ask it, and if I confirm a decision, record
+   it yourself with `record_decision` using my own words.
+3. Wait for my explicit approval before mutating memory. Never approve in bulk:
+   `approve` needs the specific `op_ids` I confirmed.
 4. Once I approve, skip, or modify specific `op_id` items, execute
    `tend_memory(action="approve", op_ids=[...], edits=...)`,
    `tend_memory(action="skip", op_ids=[...])`, or `tend_memory(action="dismiss")`.
-   Confirm cleanly what was applied or skipped (`K*` / `D*` IDs returned).
+   Approving or skipping an `ask_writer` op just clears the question.
+   Confirm cleanly what was applied or skipped (`K*` IDs returned).
 
 $ARGUMENTS

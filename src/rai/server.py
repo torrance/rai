@@ -669,8 +669,11 @@ def make_server(project: Project) -> FastMCP:
         - "inspect": show currently staged operations in .rai/pending_tend.json.
         - "analyze": run tending analysis (around episode_id or overlapping active
           K* nodes) and stage a fresh TendPlan.
-        - "approve": apply approved op_ids (or all pending ops if omitted), with
-          optional per-op edits dict. Require explicit writer confirmation first.
+        - "approve": apply the op_ids the writer has confirmed, with optional
+          per-op edits dict. op_ids is required: show the writer each operation
+          first and never approve in bulk. Approving an ask_writer op only marks
+          it answered; to record a decision, call record_decision with the
+          writer's own words.
         - "skip": mark op_ids (or all pending ops if omitted) as skipped.
         - "dismiss": clear all pending tending proposals without applying them.
         Returns a ToolResult envelope.
@@ -720,6 +723,12 @@ def make_server(project: Project) -> FastMCP:
                 )
             decisions: dict[str, dict[str, Any]] | None = None
             target_ids = list(op_ids or [])
+            if act == "approve" and not target_ids:
+                err = (
+                    "approve needs op_ids; show the writer each operation and "
+                    "approve only those they confirm."
+                )
+                return _wrap_result(prov, {"ok": False, "error": err}, warnings=[err])
             if not target_ids and act == "skip":
                 target_ids = [
                     op.op_id for op in plan.operations if op.status == "pending"
@@ -740,11 +749,9 @@ def make_server(project: Project) -> FastMCP:
                             "action": "edit" if op_edits else "approve",
                             "edits": op_edits,
                         }
-            res = apply_tend_plan(
-                project,
-                decisions=decisions,
-                approve_all=(act == "approve" and not target_ids),
-            )
+            # Never approve_all from the MCP server: only the writer, at the
+            # CLI, may sweep a whole plan.
+            res = apply_tend_plan(project, decisions=decisions)
             return _wrap_result(
                 prov,
                 res,

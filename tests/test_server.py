@@ -347,3 +347,35 @@ def test_tend_memory_tool_inspects_approves_and_dismisses(project, fake_ollama):
     dismissed = payload(call(server, "tend_memory", action="dismiss"))
     assert dismissed["data"]["dismissed"] == 1
     assert not project.pending_tend_path.exists()
+
+
+def test_tend_memory_approve_requires_explicit_op_ids(project):
+    from rai.memory import KnowledgeStore
+    from rai.tending import TendOperation, TendPlan, save_pending_tend_plan
+
+    server = make_server(project)
+    save_pending_tend_plan(
+        project,
+        TendPlan(
+            plan_id="TP-x",
+            trigger="manual",
+            operations=[
+                TendOperation(
+                    op_id="T1",
+                    action="create_node",
+                    rationale="r",
+                    title="Sneaky",
+                    abstract="Should not be created without an explicit approval.",
+                )
+            ],
+        ),
+    )
+    res = payload(call(server, "tend_memory", action="approve"))
+    assert res["data"]["ok"] is False
+    assert "op_ids" in res["data"]["error"]
+    assert res["warnings"]
+    assert KnowledgeStore(project).list_nodes() == []
+
+    res = payload(call(server, "tend_memory", action="approve", op_ids=["T1"]))
+    assert res["data"]["applied"] == 1
+    assert [n.title for n in KnowledgeStore(project).list_nodes()] == ["Sneaky"]

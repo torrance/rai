@@ -87,7 +87,7 @@ Unified **episodic + semantic graph** (`K*` IDs) capturing durable `agent_memory
 Memory consolidation runs out-of-band instead of interrupting sessions:
 1. Triggered automatically by `wrap_session` (`/wrap`), `rai refresh` (over recently updated source cards), or manually via `tend_memory(action="analyze")`.
 2. Sends overlapping active `K*` nodes, latest episode/card summaries, and active decisions to `[models].summarising` (`prompts/tend_plan.md`).
-3. Writes a structured `TendPlan` (`create_node`, `revise_node`, `consolidate_nodes`, `propose_decision` operations `T1`, `T2`…) to `.rai/pending_tend.json`.
+3. Writes a structured `TendPlan` (`create_node`, `revise_node`, `consolidate_nodes`, `ask_writer` operations `T1`, `T2`…; the planner never sees the writer's words, so it can ask but never record a decision) to `.rai/pending_tend.json`.
 4. Surfaces pending count in the next `<pending_tend_plan>` briefing block and applies or skips operations **only on explicit writer approval** (`tend_memory` / `/tend` / `rai tend`).
 
 ---

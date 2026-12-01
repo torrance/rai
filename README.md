@@ -233,12 +233,12 @@ Every `<session_briefing>` block and MCP `ToolResult` declares:
 
 - **Episodes & semantic nodes share Plane 2 (`K*` IDs):** Semantic nodes have kinds `concept_note`, `tension`, `source_bridge`, and `thread`, with lifecycles `active`, `superseded` (replaced during consolidation), or `archived` (immutable history). Citation links store immutable `source_key` identities so Zotero cite-key renames resolve dynamically.
 - **Session wrap (`/wrap`):** Records any unlogged writer commitments, calls `wrap_session` to write an `episode` `K*` node, and triggers `TendEngine.plan_after_wrap()` when warranted.
-- **Sleep-time tending (`/tend` & `rai tend`):** Analyzes overlapping active `K*` nodes or newly refreshed source cards and stages candidate operations (`create_node`, `revise_node`, `consolidate_nodes`, `propose_decision`) into `.rai/pending_tend.json`. Nothing is modified without explicit writer approval:
+- **Sleep-time tending (`/tend` & `rai tend`):** Analyzes overlapping active `K*` nodes or newly refreshed source cards and stages candidate operations (`create_node`, `revise_node`, `consolidate_nodes`, and `ask_writer`, a question for the writer that changes nothing) into `.rai/pending_tend.json`. The background planner never records decisions. Nothing is modified without explicit writer approval:
 
 ```bash
 rai tend                        # print staged operations (T1, T2, ...)
 rai tend --approve T1 --skip T2 # selectively approve/skip from CLI
-rai tend --approve-all          # apply all pending operations
+rai tend --approve-all          # show the plan, confirm, then apply all (add --yes to skip the prompt)
 rai tend --dismiss              # discard staged plan
 ```
 
