@@ -189,3 +189,59 @@ def test_a_rendering_problem_never_stops_the_briefing(project, monkeypatch):
     monkeypatch.setattr("rai.memory_render.render_memory", boom)
     assert "<session_briefing" in build_brief(project)
     assert project.brief_path.exists()
+
+
+def test_files_rai_did_not_write_are_never_deleted(project, fake_ollama):
+    from rai.memory_render import foreign_files
+
+    ks = make_notes(project)
+    render_memory(project)
+    root = memory_dir(project)
+    # What Obsidian creates when someone follows a dangling [[link]], and a note
+    # the writer made by hand in the folder.
+    (root / "K99 - Not yet written.md").write_text("")
+    (root / "My own scratch.md").write_text("# Thinking\n\nSomething of mine.\n")
+    (root / "archive").mkdir(exist_ok=True)
+    (root / "archive" / "Sketch.md").write_text("handwritten")
+    assert [p.name for p in foreign_files(project)] == [
+        "K99 - Not yet written.md",
+        "My own scratch.md",
+        "Sketch.md",
+    ]
+    ks.revise_node("K3", title="A renamed thread")
+    render_memory(project)
+    assert (root / "K99 - Not yet written.md").exists()
+    assert (root / "My own scratch.md").read_text().startswith("# Thinking")
+    assert (root / "archive" / "Sketch.md").read_text() == "handwritten"
+    # What rai wrote and no longer wants is still tidied away.
+    assert not (root / "K3 - A thread.md").exists()
+    assert (root / "K3 - A renamed thread.md").exists()
+
+
+def test_status_reports_foreign_files_in_the_memory_folder(project, fake_ollama):
+    from typer.testing import CliRunner
+
+    from rai.cli import app
+
+    make_notes(project)
+    render_memory(project)
+    (memory_dir(project) / "Mine.md").write_text("mine")
+    out = CliRunner().invoke(app, ["--project", str(project.root), "status"])
+    assert "that rai did not write" in out.output
+    assert "reports/memory/Mine.md" in out.output
+    (memory_dir(project) / "Mine.md").unlink()
+    out = CliRunner().invoke(app, ["--project", str(project.root), "status"])
+    assert "that rai did not write" not in out.output
+
+
+def test_links_to_decisions_objections_and_questions_are_plain_text(
+    project, fake_ollama
+):
+    make_notes(project)
+    render_memory(project)
+    text = (memory_dir(project) / "K2 - Deactivation the stick.md").read_text()
+    # Only notes are wikilinks: a link to anything else would make a viewer offer
+    # to create a file for it.
+    assert "- Decisions: D1" in text and "- Open questions: q-autonomy" in text
+    assert "[[D1" not in text and "[[q-autonomy" not in text
+    assert "[[K1 - Autonomy is rationed]]" in text

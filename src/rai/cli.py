@@ -591,6 +591,12 @@ def status() -> None:
         typer.secho(s.note_index_problem, fg="yellow")
     for warning in s.question_warnings:
         typer.secho(warning, fg="yellow")
+    if s.foreign_memory_files:
+        typer.secho(
+            "Files in reports/memory/ that rai did not write (left alone; it only "
+            "removes its own): " + ", ".join(s.foreign_memory_files),
+            fg="yellow",
+        )
     if s.unknown_citations:
         typer.secho(
             "Drafts cite keys that aren't in the index: "

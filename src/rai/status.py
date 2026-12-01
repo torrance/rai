@@ -87,6 +87,7 @@ class Status:
     annotation_count: int = 0
     annotated_sources: int = 0
     annotated_unrecorded: int = 0  # annotated, but the writer set no reading status
+    foreign_memory_files: list[str] = field(default_factory=list)
 
     @property
     def stale_notes(self) -> list[str]:
@@ -222,6 +223,9 @@ def compute(project: Project) -> Status:
         )
         s.note_index_problem = knowledge_index_problem(project, store)
         s.question_warnings = _question_warnings(project, nodes)
+        from .memory_render import foreign_files
+
+        s.foreign_memory_files = [project.rel(p) for p in foreign_files(project)]
         return s
     finally:
         store.close()
