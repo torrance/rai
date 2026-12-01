@@ -484,8 +484,13 @@ class TendEngine:
                 str(ep_data.get("left_off", "")),
             ]
         ).strip()
+        # Other sessions about the same topic are no use as overlaps, so only notes are
+        # searched. If none is relevant the planner is shown none, rather than
+        # arbitrary ones: it can still propose a new note from the episode.
         overlaps = (
-            search_knowledge(self.project, query_text, limit=8)
+            search_knowledge(
+                self.project, query_text, limit=8, exclude_kinds=("episode",)
+            )
             if query_text and non_episodes
             else []
         )
@@ -503,7 +508,7 @@ class TendEngine:
                 "linked_nodes": episode.links.get("nodes", []),
             },
             "overlapping_active_nodes": [
-                _node_payload(n) for n in (ranked or non_episodes)[:PLANNER_NODE_LIMIT]
+                _node_payload(n) for n in ranked[:PLANNER_NODE_LIMIT]
             ],
             "active_decisions": commitments.list_decisions(),
         }

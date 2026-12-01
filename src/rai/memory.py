@@ -23,7 +23,7 @@ import re
 import sqlite3
 import threading
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from datetime import date, timedelta
 from enum import StrEnum
@@ -2699,28 +2699,62 @@ def knowledge_index_problem(
             active_store.close()
 
 
+def _kind_sql(
+    column: str, kinds: Sequence[str], exclude: Sequence[str]
+) -> tuple[str, list[str]]:
+    """A SQL clause restricting notes by kind. Explicit ``kinds`` win; otherwise
+    ``exclude`` are left out. Applied in the query itself, before the candidate
+    pool is cut, so a flood of one kind (session summaries) cannot push the rest
+    out of the pool."""
+    if kinds:
+        return f" AND {column} IN ({','.join('?' * len(kinds))})", list(kinds)
+    if exclude:
+        return f" AND {column} NOT IN ({','.join('?' * len(exclude))})", list(exclude)
+    return "", []
+
+
+def _kind_allowed(
+    node: KnowledgeNode, kinds: Sequence[str], exclude: Sequence[str]
+) -> bool:
+    return node.kind.value in kinds if kinds else node.kind.value not in exclude
+
+
 def _vector_hits(
     store: Store,
     qvec: np.ndarray,
     pool: int = CANDIDATES,
     active_only: bool = True,
+    kinds: Sequence[str] = (),
+    exclude_kinds: Sequence[str] = (),
 ) -> list[int]:
     blob = np.asarray(qvec, dtype=np.float32).tobytes()
     if store.has_vec:
         lc_clause = " AND k.lifecycle = 'active'" if active_only else ""
+        kind_clause, kind_params = _kind_sql("k.kind", kinds, exclude_kinds)
+        nearest = pool * 4
+        if kind_clause:
+            # The nearest-neighbour cut is made before the kind filter, so look
+            # at (up to) every note when filtering.
+            total = store.conn.execute(
+                "SELECT count(*) FROM knowledge_nodes"
+            ).fetchone()[0]
+            nearest = max(nearest, min(int(total), 5000))
         rows = store.conn.execute(
             "SELECT v.rowid AS id, v.distance AS distance FROM knowledge_nodes_vec v "
             "JOIN knowledge_nodes k ON k.rowid = v.rowid "
             "WHERE v.embedding MATCH ? AND k = ?"
             + lc_clause
+            + kind_clause
             + " ORDER BY v.distance",
-            (blob, pool * 4),
+            (blob, nearest, *kind_params),
         ).fetchall()
         return [int(r["id"]) for r in rows if r["distance"] <= _MAX_DISTANCE][:pool]
     lc_clause = " AND lifecycle = 'active'" if active_only else ""
+    kind_clause, kind_params = _kind_sql("kind", kinds, exclude_kinds)
     rows = store.conn.execute(
         "SELECT rowid AS id, embedding FROM knowledge_nodes "
-        "WHERE embedding IS NOT NULL" + lc_clause
+        "WHERE embedding IS NOT NULL" + lc_clause + kind_clause,
+        kind_params,
     ).fetchall()
     if not rows:
         return []
@@ -2731,19 +2765,26 @@ def _vector_hits(
 
 
 def _keyword_hits(
-    store: Store, query: str, pool: int = CANDIDATES, active_only: bool = True
+    store: Store,
+    query: str,
+    pool: int = CANDIDATES,
+    active_only: bool = True,
+    kinds: Sequence[str] = (),
+    exclude_kinds: Sequence[str] = (),
 ) -> list[int]:
     match = fts_query(query)
     if not match:
         return []
     lc_clause = " AND k.lifecycle = 'active'" if active_only else ""
+    kind_clause, kind_params = _kind_sql("k.kind", kinds, exclude_kinds)
     rows = store.conn.execute(
         "SELECT f.rowid AS id FROM knowledge_nodes_fts f "
         "JOIN knowledge_nodes k ON k.rowid = f.rowid "
         "WHERE knowledge_nodes_fts MATCH ?"
         + lc_clause
+        + kind_clause
         + " ORDER BY bm25(knowledge_nodes_fts) LIMIT ?",
-        (match, pool),
+        (match, *kind_params, pool),
     ).fetchall()
     return [int(r["id"]) for r in rows]
 
@@ -2786,22 +2827,34 @@ def search_knowledge(
     limit: int = 8,
     *,
     kind: str = "",
+    kinds: Sequence[str] | None = None,
+    exclude_kinds: Sequence[str] = ("episode",),
     include_inactive: bool = False,
 ) -> list[dict[str, Any]]:
-    """Hybrid search over knowledge nodes (active by default)."""
+    """Hybrid search over knowledge nodes (active by default).
+
+    Session summaries (episodes) are left out unless asked for: they are about the
+    same things as the notes, there are many of them, and they would crowd the notes
+    out of the results. ``kinds`` (or the single ``kind``) restricts the search to
+    those kinds, episodes included if named; ``exclude_kinds=()`` includes every kind.
+    The restriction is made in the query, before the candidate pool is chosen.
+    """
     limit = max(1, min(int(limit or 8), 20))
+    wanted = [k.strip().lower() for k in (kinds or []) if k and k.strip()]
+    if kind.strip():
+        wanted.append(kind.strip().lower())
+    excluded = [k for k in exclude_kinds if k not in wanted]
     store = Store(project)
     try:
         try:
             sync_knowledge_index(project, store)
         except Exception:  # noqa: BLE001 - search must still work
             pass
-        k_filter = kind.strip().lower()
         nodes = {
             node.id: node
             for node in KnowledgeStore(project).nodes_state(store).values()
             if (include_inactive or node.lifecycle == NodeLifecycle.ACTIVE)
-            and (not k_filter or node.kind.value == k_filter)
+            and _kind_allowed(node, wanted, excluded)
         }
         if not nodes:
             return []
@@ -2816,10 +2869,22 @@ def search_knowledge(
             for row in store.conn.execute("SELECT rowid, node_id FROM knowledge_nodes")
         }
         for hits in (
-            _vector_hits(store, qvec, active_only=active_only)
+            _vector_hits(
+                store,
+                qvec,
+                active_only=active_only,
+                kinds=wanted,
+                exclude_kinds=excluded,
+            )
             if qvec is not None
             else [],
-            _keyword_hits(store, query, active_only=active_only),
+            _keyword_hits(
+                store,
+                query,
+                active_only=active_only,
+                kinds=wanted,
+                exclude_kinds=excluded,
+            ),
         ):
             for rank, rowid in enumerate(hits):
                 scores[rowid] = scores.get(rowid, 0.0) + 1.0 / (RRF_K + rank + 1)

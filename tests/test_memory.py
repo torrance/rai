@@ -506,3 +506,82 @@ def test_lock_files_stay_out_of_the_git_tracked_ledger(project):
         )
         assert (result.returncode == 0) is ignored, name
     assert "*.lock" not in (project.root / ".gitignore").read_text()
+
+
+# Session summaries do not crowd notes out of search ---------------------------------
+def _notes_and_many_sessions(project, sessions=60):
+    from rai.memory import KnowledgeStore
+
+    ks = KnowledgeStore(project)
+    for i in range(3):
+        ks.create_node(
+            title=f"Deactivation note {i}",
+            abstract="Deactivation of riders without appeal is a disciplinary tool.",
+        )
+    for i in range(sessions):
+        ks.record_episode(
+            "Deactivation of riders without appeal: deactivation, deactivation, "
+            f"deactivation again in session {i}.",
+            [],
+            "Left off on deactivation of riders without appeal.",
+            agent="peer",
+        )
+    return ks
+
+
+def test_search_returns_notes_not_the_sessions_about_them(project, fake_ollama):
+    from rai.memory import search_knowledge
+
+    _notes_and_many_sessions(project)
+    hits = search_knowledge(project, "deactivation of riders without appeal")
+    assert {h["kind"] for h in hits} == {"concept_note"}
+    assert len(hits) == 3
+
+
+def test_sessions_are_searchable_when_asked_for(project, fake_ollama):
+    from rai.memory import search_knowledge
+
+    _notes_and_many_sessions(project)
+    everything = search_knowledge(
+        project, "deactivation of riders without appeal", exclude_kinds=(), limit=20
+    )
+    assert any(h["kind"] == "episode" for h in everything)
+    only = search_knowledge(
+        project, "deactivation of riders without appeal", kind="episode", limit=20
+    )
+    assert only and {h["kind"] for h in only} == {"episode"}
+
+
+def test_the_kind_filter_is_applied_before_the_pool_is_chosen(project, fake_ollama):
+    from rai.memory import CANDIDATES, search_knowledge
+
+    _notes_and_many_sessions(project, sessions=CANDIDATES + 20)
+    # More sessions than the candidate pool all outrank the notes on keywords, yet
+    # asking for the notes still finds them.
+    hits = search_knowledge(
+        project,
+        "deactivation deactivation deactivation of riders without appeal",
+        kinds=["concept_note"],
+    )
+    assert len(hits) == 3 and {h["kind"] for h in hits} == {"concept_note"}
+
+
+def test_search_notes_tool_leaves_out_sessions_unless_asked(project, fake_ollama):
+    import json
+
+    import anyio
+
+    from rai.server import make_server
+
+    _notes_and_many_sessions(project, sessions=10)
+    server = make_server(project)
+
+    def search(**kw):
+        raw = anyio.run(lambda: server.call_tool("search_notes", kw))
+        return json.loads(raw.content[0].text)["data"]
+
+    query = "deactivation of riders without appeal"
+    assert {h["kind"] for h in search(query=query)} == {"concept_note"}
+    assert "episode" in {h["kind"] for h in search(query=query, include_sessions=True)}
+    assert {h["kind"] for h in search(query=query, kind="episode")} == {"episode"}
+    assert {h["kind"] for h in search(query=query, kind="thread")} == set()

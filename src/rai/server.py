@@ -524,12 +524,21 @@ def make_server(project: Project) -> FastMCP:
 
     @mcp.tool()
     def search_notes(
-        query: str, limit: int = 8, include_deleted: bool = False
+        query: str,
+        limit: int = 8,
+        include_deleted: bool = False,
+        kind: str = "",
+        include_sessions: bool = False,
     ) -> dict[str, Any]:
-        """Semantic + keyword search over knowledge nodes (returns ToolResult).
+        """Semantic + keyword search over working notes (returns ToolResult).
 
         Use this before writing a node, to find one to revise instead of
         duplicating it. Nodes are prior agent synthesis, not source evidence.
+
+        Session summaries are left out, because there are many and they would
+        crowd the notes out: pass include_sessions=True to search them too (or
+        read_notes("sessions") to read them in order). kind restricts the search to
+        one kind: concept_note, tension, source_bridge, thread or episode.
         """
         prov = agent_memory_provenance()
         try:
@@ -537,6 +546,8 @@ def make_server(project: Project) -> FastMCP:
                 project,
                 query,
                 limit=min(limit, 20),
+                kind=kind,
+                exclude_kinds=() if include_sessions else ("episode",),
                 include_inactive=include_deleted,
             )
             return _wrap_result(prov, hits)

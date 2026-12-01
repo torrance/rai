@@ -70,8 +70,9 @@ cites, with `deep_read` or `read_candidate` is not searching and is fine.
    - before structural recommendations: `read_notes("decisions")` if you need the
      full wording;
    - working notes: `search_notes` for the question (or `read_notes("notes")` to
-     survey), so you build on prior thinking rather than starting cold. Notes are
-     prior thinking, not evidence;
+     survey), so you build on prior thinking rather than starting cold. It leaves out
+     session summaries; pass `include_sessions=True` to search those too, or read
+     `read_notes("sessions")`. Notes are prior thinking, not evidence;
    - connections across literatures, or where the originality lies:
      `read_notes("pairings")`.
 3. If the briefing lists stale notes, say so, and use `refresh_card` or

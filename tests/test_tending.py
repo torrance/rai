@@ -1010,3 +1010,59 @@ def test_approve_all_alone_still_asks(project, fake_ollama):
     )
     assert "Apply all 1 operation(s)?" in out.output
     assert KnowledgeStore(project).list_nodes() == []
+
+
+def test_the_planner_is_shown_the_notes_that_overlap_not_other_sessions(
+    project, fake_ollama, monkeypatch
+):
+    ks = KnowledgeStore(project)
+    for i in range(3):
+        ks.create_node(
+            title=f"Deactivation note {i}",
+            abstract="Deactivation of riders without appeal is a disciplinary tool.",
+        )
+    ks.create_node(title="Unrelated", abstract="Regulation of platform pay in Spain.")
+    last = ""
+    for i in range(30):
+        res = ks.record_episode(
+            f"Deactivation of riders without appeal, session {i}.",
+            [{"text": "Deactivation is discipline", "author": "writer"}],
+            "Left off on deactivation.",
+            agent="peer",
+        )
+        last = res["id"]
+    seen: list[dict] = []
+
+    def planner(project, system, user, schema, think=True, retries=1, *, stage=""):
+        seen.append(json.loads(user))
+        return {"operations": []}
+
+    monkeypatch.setattr("rai.tending.chat_json", planner)
+    TendEngine(project).plan_after_wrap(last)
+    ids = [n["id"] for n in seen[0]["overlapping_active_nodes"]]
+    assert set(ids) >= {"K1", "K2", "K3"}
+    kinds = {n["kind"] for n in seen[0]["overlapping_active_nodes"]}
+    assert kinds == {"concept_note"}  # no session summaries
+
+
+def test_with_no_relevant_note_the_planner_is_shown_none(
+    project, fake_ollama, monkeypatch
+):
+    ks = KnowledgeStore(project)
+    ks.create_node(title="Regulation", abstract="Regulation of platform pay in Spain.")
+    res = ks.record_episode(
+        "Zebras and quantum gravity were discussed at length.",
+        [{"text": "Zebras are striped", "author": "agent"}],
+        "Left off on zebras.",
+        agent="peer",
+    )
+    seen: list[dict] = []
+
+    def planner(project, system, user, schema, think=True, retries=1, *, stage=""):
+        seen.append(json.loads(user))
+        return {"operations": []}
+
+    monkeypatch.setattr("rai.tending.chat_json", planner)
+    TendEngine(project).plan_after_wrap(res["id"])
+    # Not an arbitrary note: nothing, and the planner can still propose a new note.
+    assert seen[0]["overlapping_active_nodes"] == []
