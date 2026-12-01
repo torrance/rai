@@ -99,6 +99,7 @@ def test_nothing_an_agent_authors_is_labelled_a_writer_record(project, fake_olla
     assert {(r.kind, r.id, r.author, r.recorded_by) for r in report.writer_records} == {
         ("decision", "D1", "writer", "peer"),
         ("objection", "O1", "writer", "critic"),
+        ("candidate decision", "C1", "writer", "peer"),
     }
     assert report.ok and report.decisions_without_utterance == []
 
@@ -126,7 +127,9 @@ def test_record_decision_without_the_writers_words_warns_but_records(project):
     res = call(server, "record_decision", text="Drop chapter 4")
     assert res["data"]["ok"] and res["data"]["id"] == "D1"
     assert any("writer_utterance" in w for w in res["warnings"])
-    assert audit(project).decisions_without_utterance[0].id == "D1"
+    report = audit(project)
+    # A decision in the writer's name with none of their words fails the audit.
+    assert [r.id for r in report.missing_utterance] == ["D1"] and not report.ok
 
     ok = call(server, "record_decision", text="Keep chapter 5",
               writer_utterance="Keep chapter 5, definitely", agent="peer")
@@ -232,5 +235,128 @@ def test_decisions_view_and_audit_command_show_who_said_what(project):
     assert out.exit_code == 0
     assert "decision D1: author=writer, recorded by peer" in out.output
     assert "decision D2: author=writer, legacy" in out.output
-    assert "Decisions with no recording of the writer's own words" in out.output
-    assert "D2 (legacy): Old call" in out.output
+    assert "Recorded without a quote of the writer's words" in out.output
+    assert "decision D2 (legacy): Old call" in out.output
+
+
+# What `rai audit` can actually catch ----------------------------------------------
+def _audit_cli(project):
+    return runner.invoke(app, ["--project", str(project.root), "audit"])
+
+
+def test_a_clean_project_passes_the_audit(project, fake_ollama):
+    KnowledgeStore(project).create_node(title="Agent", abstract="a.")
+    CommitmentsStore(project).record_decision(
+        "Keep Weber", writer_utterance="Keep Weber in", agent="peer"
+    )
+    out = _audit_cli(project)
+    assert out.exit_code == 0 and "PROBLEM" not in out.output
+
+
+def test_a_writer_note_with_none_of_their_words_fails_the_audit(project, fake_ollama):
+    ks = KnowledgeStore(project)
+    ks.create_node(
+        title="Mine?", abstract="Said to be mine.", author="writer",
+        confirmed_by_writer=True,  # but no writer_utterance
+    )
+    ks.create_node(
+        title="Mine", abstract="Really mine.", author="writer",
+        confirmed_by_writer=True, writer_utterance="really mine",
+    )
+    report = audit(project)
+    assert [(r.kind, r.id) for r in report.missing_utterance] == [("note", "K1")]
+    assert not report.ok
+    out = _audit_cli(project)
+    assert out.exit_code == 1
+    assert "in the writer's name with none of their words" in out.output
+    assert "note K1: Mine?" in out.output
+
+
+def test_an_older_decision_without_a_quote_is_listed_but_not_a_failure(project):
+    write_events(
+        project.commitments_path,
+        [{"entity": "decision", "event": "decide", "id": "D1", "text": "Old call"}],
+    )
+    report = audit(project)
+    assert report.ok and [r.id for r in report.unquoted] == ["D1"]
+    assert report.unquoted[0].legacy
+
+
+def test_a_writers_note_changed_by_someone_else_fails_but_an_addition_does_not(
+    project, fake_ollama
+):
+    ks = KnowledgeStore(project)
+    ks.create_node(
+        title="Mine", abstract="My gist.", body="My thought.",
+        author="writer", writer_utterance="my thought", confirmed_by_writer=True,
+    )
+    ks.create_node(
+        title="Also mine", abstract="Other gist.", body="Other thought.",
+        author="writer", writer_utterance="other", confirmed_by_writer=True,
+    )
+    # An open addition by an agent is allowed and is only listed.
+    ks.revise_node("K1", body="My thought.\n\nSource: smith2020.",
+                   author="peer", recorded_by="peer")
+    report = audit(project)
+    assert report.ok
+    assert [(r.id, r.detail) for r in report.added_to] == [("K1", "added to by peer")]
+
+    # What older versions allowed: an agent replacing the writer's whole body.
+    with project.knowledge_path.open("a") as fh:
+        fh.write(json.dumps({
+            "event": "revise", "id": "K2", "kind": "concept_note",
+            "title": "Also mine", "abstract": "Other gist.",
+            "body": "Written entirely by the agent.", "source_keys": [],
+            "citations": [], "links": {}, "author": "peer", "recorded_by": "peer",
+            "confirmed_by_writer": False,
+        }) + "\n")
+    report = audit(project)
+    assert not report.ok
+    assert [(r.id, r.detail) for r in report.altered_writer_notes] == [
+        ("K2", "body no longer as the writer left it")
+    ]
+    out = _audit_cli(project)
+    assert out.exit_code == 1
+    assert "the writer's own note, changed by someone else" in out.output
+
+    # A changed title or abstract is caught too.
+    with project.knowledge_path.open("a") as fh:
+        fh.write(json.dumps({
+            "event": "revise", "id": "K1", "kind": "concept_note",
+            "title": "Mine", "abstract": "Reworded by the agent.",
+            "body": "My thought.", "source_keys": [], "citations": [], "links": {},
+            "author": "peer", "recorded_by": "peer", "confirmed_by_writer": False,
+        }) + "\n")
+    changed = {r.id: r.detail for r in audit(project).altered_writer_notes}
+    assert changed["K1"] == "title or abstract no longer as the writer left it"
+
+
+def test_candidate_decisions_are_listed_and_a_missing_quote_is_noted(
+    project, fake_ollama
+):
+    cs = CommitmentsStore(project)
+    cs.propose_candidate({"url_or_doi": "10.1/a", "title": "A"}, agent="peer")
+    cs.propose_candidate({"url_or_doi": "10.1/b", "title": "B"}, agent="peer")
+    cs.decide_candidate("C1", "shortlisted", writer_utterance="C1 looks good",
+                        agent="peer")
+    cs.decide_candidate("C2", "dismissed", agent="peer")
+    report = audit(project)
+    kinds = {(r.kind, r.id, bool(r.writer_utterance)) for r in report.writer_records}
+    assert ("candidate decision", "C1", True) in kinds
+    assert ("candidate decision", "C2", False) in kinds
+    assert [r.id for r in report.unquoted] == ["C2"] and report.ok
+
+
+def test_ideas_a_model_attributed_to_the_writer_are_listed_for_checking(
+    project, fake_ollama
+):
+    ks = KnowledgeStore(project)
+    ks.record_episode("d", [{"text": "A thought", "author": "writer"}], "l",
+                      agent="peer")
+    ks.record_episode("d2", [{"text": "Recovered thought", "author": "writer"}], "l2",
+                      author="pipeline", recorded_by="wrap_recover")
+    report = audit(project)
+    assert [(r.id, r.author) for r in report.model_attributed] == [("K2", "pipeline")]
+    detail = report.model_attributed[0].detail
+    assert "attributed to the writer by wrap_recover" in detail
+    assert report.ok
