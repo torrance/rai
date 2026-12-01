@@ -1230,3 +1230,24 @@ def test_the_sources_view_shows_each_sources_role(built):
     _set_role(built, "primary")
     text = read_notes(built.project, "sources")
     assert "| Role |" in text and "| primary |" in text
+
+
+def test_refresh_after_upgrading_rereads_nothing_but_the_notes_that_changed(built):
+    """A project built at 4e95988 (every record stamped "5") keeps its readings."""
+    from typer.testing import CliRunner
+
+    from rai.cli import app
+
+    built.store.conn.execute("UPDATE notes SET prompt_version='5'")
+    built.store.conn.execute("UPDATE units SET prompt_version='5'")
+    built.store.conn.commit()
+    stale = _stale_everything(built)
+    assert stale["cards"] == []  # no unit is re-read, no card rebuilt
+    # What did change substantively is rebuilt (one summarising call per source).
+    assert stale["project_notes"] == ["writer2024"] and stale["corpus_map"]
+    out = CliRunner().invoke(
+        app, ["--project", str(built.project.root), "refresh", "--dry-run"]
+    )
+    assert "Cards:" not in out.output
+    assert "about 0 on the reading model" in out.output
+    assert "Corpus map: yes" in out.output

@@ -153,3 +153,19 @@ def test_prompt_glossaries_only_name_things_the_stage_handles():
         text = (PROMPT_DIR / f"{name}.md").read_text(encoding="utf-8")
         for word in internal:
             assert word not in text, (name, word)
+
+
+def test_a_library_read_before_the_optional_fields_is_not_re_read():
+    # What a project built at 4e95988 stored: the old global version.
+    for kind in ("unit", "card"):
+        assert llm.prompt_current(PROMPT_VERSION, kind), kind
+    assert llm.prompt_current("5:49afbdd85a", "unit")
+    assert llm.prompt_current("5:79d6fb2019", "card")
+    # Substantive changes, and artefacts that did not exist, do rebuild.
+    rebuilt = ("project_note", "corpus_map", "chapter", "unit_primary", "card_primary")
+    for kind in rebuilt:
+        assert not llm.prompt_current(PROMPT_VERSION, kind), kind
+    assert not llm.prompt_current("5:something-else", "unit")
+    # The rule: compatible versions are only ever listed for what was read.
+    assert set(llm.COMPATIBLE_PROMPT_VERSIONS) == {"unit", "card"}
+    assert llm.artefact_prompt_version("unit") not in {"5:49afbdd85a"}  # it did change

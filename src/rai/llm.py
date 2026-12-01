@@ -71,6 +71,22 @@ LEGACY_PROMPT_VERSIONS: dict[str, dict[str, str]] = {
 }
 
 
+# Earlier versions of an artefact's prompts that are still good enough: what was
+# built with them is accepted as current rather than rebuilt. List a version only
+# when every later change to those prompts added optional output (or trimmed the
+# prompt's own wording) and left the meaning of the existing fields alone; a
+# substantive change must not be listed, so the artefact rebuilds.
+#
+# unit, card: the 4e95988 prompts. Later edits only added the optional `method`,
+# `framework` and `original_terms` fields and trimmed glossaries, so a library
+# read before them is not re-read just for that. (project_note and corpus_map
+# changed substantively, to carry open-question ids, and do rebuild.)
+COMPATIBLE_PROMPT_VERSIONS: dict[str, set[str]] = {
+    "unit": {"5:49afbdd85a"},
+    "card": {"5:79d6fb2019"},
+}
+
+
 def prompt_version(*names: str) -> str:
     """Version string for the prompts an artefact was built with.
 
@@ -93,11 +109,14 @@ def prompt_current(stored: str | None, kind: str) -> bool:
     """Whether an artefact stored with version ``stored`` is up to date."""
     if stored is None:
         return False
-    current = artefact_prompt_version(kind)
-    if stored == current:
+    acceptable = {
+        artefact_prompt_version(kind),
+        *COMPATIBLE_PROMPT_VERSIONS.get(kind, ()),
+    }
+    if stored in acceptable:
         return True
     legacy = LEGACY_PROMPT_VERSIONS.get(stored)
-    return legacy is not None and legacy.get(kind) == current
+    return legacy is not None and legacy.get(kind) in acceptable
 
 
 def stage_ref(project: Project, stage: str) -> ModelRef:
