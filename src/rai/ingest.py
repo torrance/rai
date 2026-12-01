@@ -243,8 +243,19 @@ def ingest_zotero(
                 store.delete_source(row["id"])
                 report.removed.append(row["cite_key"])
         store.conn.commit()
+    _rebuild_references(project, store)
     store.close()
     return report
+
+
+def _rebuild_references(project: Project, store: Store) -> None:
+    """Refresh the local citation graph; never let it fail an ingest."""
+    from .references import rebuild_references
+
+    try:
+        rebuild_references(project, store)
+    except Exception:  # noqa: BLE001
+        log.exception("could not rebuild the references table")
 
 
 def _html_text(html: str) -> str:
@@ -449,6 +460,7 @@ def ingest_local(
             store.delete_source(row["id"])
             report.removed.append(row["cite_key"])
     store.conn.commit()
+    _rebuild_references(project, store)
     store.close()
     return report
 

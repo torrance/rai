@@ -244,6 +244,9 @@ rai tend --dismiss              # discard staged plan
 
 Or review interactively in chat with Peer using `/tend` (`tend_memory`).
 
+### Citations inside your library
+`rai refs <cite_key>` lists what a source cites and which sources in your library cite it, with the citing page or footnote. It is read from the footnotes and bibliographies rai has already extracted, so it works for books and chapters that OpenAlex covers poorly; `trace_citations` includes the same lists (`local_backward`, `local_forward`) for a library source, even when OpenAlex has nothing. Matches are heuristic (a DOI, or a close title in a compatible year) and are rebuilt at every ingest.
+
 ### Source roles
 Each source has a role that decides how its card is written: `primary` (letters, archives, interviews, speeches, novels and the like, read for what they contain rather than as an argument), `secondary` (scholarship, the default), `theory` (read for its concepts) or `writer_notes` (your own writing). rai guesses from the Zotero item type (letters, manuscripts, interviews, documents, artworks, films, broadcasts, statutes, cases, hearings and newspaper articles are treated as primary), but you decide: tag an item `role:primary`, `role:secondary`, `role:theory` or `role:writer_notes` in Zotero, or set `role:` in a `sources-local/` sidecar. A newspaper article may be either, so tag it. Changing a source's role rebuilds its card.
 

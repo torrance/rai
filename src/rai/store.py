@@ -47,6 +47,16 @@ CREATE TABLE IF NOT EXISTS writer_annotations (
 );
 CREATE INDEX IF NOT EXISTS writer_annotations_source
   ON writer_annotations(source_id, block_seq);
+-- Footnote and bibliography entries parsed out of each source, and what they
+-- match in the library. Derived and rebuildable.
+CREATE TABLE IF NOT EXISTS references_out (
+  id INTEGER PRIMARY KEY,
+  source_id INTEGER REFERENCES sources(id) ON DELETE CASCADE,
+  block_seq INTEGER, loc TEXT, raw TEXT, year TEXT, doi TEXT,
+  matched_source_id INTEGER, matched_candidate TEXT, score REAL
+);
+CREATE INDEX IF NOT EXISTS references_out_source ON references_out(source_id);
+CREATE INDEX IF NOT EXISTS references_out_matched ON references_out(matched_source_id);
 CREATE VIRTUAL TABLE IF NOT EXISTS writer_annotations_fts USING fts5(
   text, comment, tokenize='porter unicode61'
 );

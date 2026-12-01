@@ -1,0 +1,219 @@
+"""The local citation graph, from footnotes and bibliographies."""
+
+from __future__ import annotations
+
+import httpx
+import numpy as np
+from typer.testing import CliRunner
+
+from rai import candidates
+from rai.cli import app
+from rai.ingest import ingest_local
+from rai.memory import CommitmentsStore
+from rai.references import local_graph, parse_entry, rebuild_references
+from rai.store import Store
+
+runner = CliRunner()
+
+
+def seed(project, cite_key, title, year, *, doi="", blocks=None):
+    store = Store(project)
+    try:
+        rows = blocks or [{"seq": 0, "text": "Opening paragraph.", "page_index": 0}]
+        store.write_source(
+            meta={
+                "key": f"zotero:{cite_key.upper()}",
+                "cite_key": cite_key,
+                "doi": doi,
+                "title": title,
+                "authors": ["A. Author"],
+                "year": year,
+                "kind": "book",
+            },
+            blocks=rows,
+            chunks=[
+                {
+                    "first_block": 0,
+                    "last_block": len(rows) - 1,
+                    "heading_path": "",
+                    "text": "x",
+                    "loc_label": "p. 1",
+                }
+            ],
+            vectors=np.zeros((1, project.models.embedding_dims), dtype=np.float32),
+        )
+    finally:
+        store.close()
+
+
+BIBLIOGRAPHY = (
+    "Smith, J. (2020). The Long Road of Platform Work. London: Verso.\n"
+    "Jones, K. (2019) 'Algorithmic Management and Worker Voice', Work and Society, "
+    "doi:10.5555/xyz.1\n"
+    "Ng, T. (2018). Delivery Work in Southeast Asian Cities. Singapore: NUS Press. "
+    "https://doi.org/10.1234/Abc.9\n"
+    "Rao, P. (2017). Rooms Without Doors in the Archive. Delhi: Orient."
+)
+
+
+def build(project):
+    seed(project, "smith2020", "The Long Road of Platform Work", "2020")
+    seed(project, "jones2019", "Algorithmic Management", "2019", doi="10.5555/XYZ.1")
+    seed(project, "other1999", "The Long Road of Platform Work", "1999")
+    seed(
+        project,
+        "lundstrom2024",
+        "Riders and Ratings",
+        "2024",
+        blocks=[
+            {"seq": 0, "text": "Body text of the book.", "page_index": 0,
+             "heading_path": "Chapter 1"},
+            {"seq": 1, "kind": "footnote", "page_index": 1, "page_label": "213",
+             "heading_path": "Chapter 1",
+             "text": "See Smith, J. (2020). The Long Road of Platform Work. "
+                     "London, p. 41."},
+            {"seq": 2, "kind": "paragraph", "page_index": 2, "page_label": "255",
+             "heading_path": "Bibliography", "text": BIBLIOGRAPHY},
+        ],
+    )
+    # A book that cites the 1999 edition only.
+    seed(
+        project,
+        "later2025",
+        "A Later Book",
+        "2025",
+        blocks=[
+            {"seq": 0, "kind": "footnote", "page_index": 0, "page_label": "7",
+             "text": "Anon (1999). The Long Road of Platform Work. Nowhere Press."},
+        ],
+    )
+    store = Store(project)
+    n = rebuild_references(project, store)
+    store.close()
+    return n
+
+
+def test_entries_are_parsed_into_year_doi_and_title():
+    year, doi, title = parse_entry(
+        "Smith, J. (2020). The Long Road of Platform Work. London: Verso."
+    )
+    assert (year, doi, title) == ("2020", "", "The Long Road of Platform Work")
+    year, doi, title = parse_entry(
+        'Jones, K. 2019. "Algorithmic Management and Worker Voice." doi:10.5555/xyz.1.'
+    )
+    assert year == "2019" and doi == "10.5555/xyz.1"
+    assert title == "Algorithmic Management and Worker Voice"
+    assert parse_entry("Ibid., p. 12.") == ("", "", "")
+
+
+def test_what_a_book_cites_is_matched_to_the_library(project, fake_ollama):
+    build(project)
+    graph = local_graph(project, "lundstrom2024")
+    back = {b["raw"][:12]: b for b in graph["local_backward"]}
+    assert len(graph["local_backward"]) == 5  # one footnote and four entries
+    foot = next(b for b in graph["local_backward"] if "(footnote)" in b["loc"])
+    assert foot["in_library"] == "smith2020" and foot["loc"] == "p. 213 (footnote)"
+    assert back["Smith, J. (2"]["in_library"] == "smith2020"
+    # A DOI beats any title, and is normalised (case, prefix).
+    assert back["Jones, K. (2"]["in_library"] == "jones2019"
+    assert back["Jones, K. (2"]["score"] == 100.0
+    # An entry that is not in the library keeps its DOI, offered as a candidate.
+    assert back["Ng, T. (2018"]["in_library"] is None
+    assert [u["doi"] for u in graph["unmatched_with_doi"]] == ["10.1234/abc.9"]
+    assert back["Rao, P. (201"]["in_library"] is None
+    assert "heuristic" in graph["local_note"]
+
+
+def test_who_in_the_library_cites_a_book_comes_with_the_citing_location(
+    project, fake_ollama
+):
+    build(project)
+    forward = local_graph(project, "smith2020")["local_forward"]
+    assert {(f["cited_in"], f["loc"]) for f in forward} == {
+        ("lundstrom2024", "p. 213 (footnote)"),
+        ("lundstrom2024", "p. 255"),
+    }
+    assert "cited in lundstrom2024 at p. 213 (footnote)" in {
+        f["where"] for f in forward
+    }
+    # The 1999 citation does not match the 2020 book, only the 1999 one.
+    assert "later2025" not in {f["cited_in"] for f in forward}
+    other = local_graph(project, "other1999")["local_forward"]
+    assert [f["cited_in"] for f in other] == ["later2025"]
+    assert local_graph(project, "nobody") is None
+
+
+def test_candidates_are_matched_too(project, fake_ollama):
+    CommitmentsStore(project).propose_candidate(
+        {
+            "url_or_doi": "https://example.org/rooms",
+            "title": "Rooms Without Doors in the Archive",
+        }
+    )
+    build(project)
+    back = local_graph(project, "lundstrom2024")["local_backward"]
+    rao = next(b for b in back if b["raw"].startswith("Rao"))
+    assert rao["candidate"] == "C1" and rao["in_library"] is None
+
+
+def test_a_book_is_not_its_own_citation(project, fake_ollama):
+    seed(
+        project,
+        "self2020",
+        "A Study of Riders and Their Platforms",
+        "2020",
+        blocks=[
+            {"seq": 0, "kind": "footnote", "page_label": "1", "page_index": 0,
+             "text": "Self, A. (2020). A Study of Riders and Their Platforms. Press."},
+        ],
+    )
+    store = Store(project)
+    rebuild_references(project, store)
+    store.close()
+    assert local_graph(project, "self2020")["local_backward"][0]["in_library"] is None
+
+
+def test_trace_citations_adds_the_local_graph_even_when_openalex_cannot_help(
+    project, fake_ollama, monkeypatch
+):
+    build(project)
+    monkeypatch.setattr(
+        candidates,
+        "_client",
+        lambda: httpx.Client(
+            transport=httpx.MockTransport(lambda request: httpx.Response(404))
+        ),
+    )
+    res = candidates.trace_citations(project, "smith2020")
+    data = res.data
+    assert data["ok"] is True and "openalex_error" in data
+    assert {f["cited_in"] for f in data["local_forward"]} == {"lundstrom2024"}
+    assert res.warnings and "OpenAlex" in res.warnings[0]
+    # Nothing local for an external target: the old error stands.
+    gone = candidates.trace_citations(project, "10.9999/nothing")
+    assert gone.data["ok"] is False and "local_forward" not in gone.data
+
+
+def test_ingest_builds_the_graph_and_rai_refs_prints_it(project, fake_ollama):
+    (project.sources_local_dir / "smith.md").write_text(
+        "# The Long Road of Platform Work\n\nPlatforms recruit riders.\n"
+    )
+    (project.sources_local_dir / "smith.md.yaml").write_text(
+        "title: The Long Road of Platform Work\nyear: 2020\ncite_key: smith2020\n"
+    )
+    (project.sources_local_dir / "lund.md").write_text(
+        "# Riders and Ratings\n\nThe body of the book.\n\n# Bibliography\n\n"
+        "Smith, J. (2020). The Long Road of Platform Work. London: Verso.\n"
+    )
+    (project.sources_local_dir / "lund.md.yaml").write_text(
+        "title: Riders and Ratings\nyear: 2024\ncite_key: lund2024\n"
+    )
+    ingest_local(project, say=lambda _: None)
+    out = runner.invoke(app, ["--project", str(project.root), "refs", "lund2024"])
+    assert out.exit_code == 0, out.output
+    assert "lund2024 cites (1 entries):" in out.output and "-> smith2020" in out.output
+    cited = runner.invoke(app, ["--project", str(project.root), "refs", "smith2020"])
+    assert "cited in lund2024 at" in cited.output
+    assert runner.invoke(
+        app, ["--project", str(project.root), "refs", "nobody"]
+    ).exit_code == 1

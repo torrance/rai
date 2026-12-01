@@ -648,11 +648,31 @@ def trace_citations(
 
     capped = max(1, min(int(limit or 10), 25))
     warnings: list[str] = []
+    # What a library source cites and who in the library cites it, from its own
+    # footnotes and bibliography: OpenAlex is thin on monographs and chapters.
+    from .references import local_graph
+
+    local = local_graph(project, target) or {}
+
+    def without_openalex(err: str) -> ToolResult[dict[str, Any]]:
+        # OpenAlex could not help, but the library's own references still can.
+        return ToolResult(
+            provenance=candidate_provenance(),
+            data=(
+                {"ok": True, "target": target, "openalex_error": err, **local}
+                if local
+                else {"ok": False, "target": target, "error": err}
+            ),
+            warnings=[err],
+        )
+
     try:
         with _client() as client:
             seed_raw, context = _resolve_seed_work(project, client, target)
             if seed_raw is None:
                 err = f"Could not resolve {target!r} in OpenAlex."
+                if local:
+                    return without_openalex(err)
                 return ToolResult(
                     provenance=candidate_provenance(),
                     data={"ok": False, "seed": context, "error": err},
@@ -711,6 +731,8 @@ def trace_citations(
                     )
     except httpx.HTTPError as exc:
         err = f"OpenAlex citation trace failed: {exc}"
+        if local:
+            return without_openalex(err)
         return ToolResult(
             provenance=candidate_provenance(),
             data={"ok": False, "target": target, "error": err},
@@ -755,6 +777,7 @@ def trace_citations(
             },
             "backward_references": backward,
             "forward_citations": forward,
+            **local,
         },
         warnings=warnings,
     )

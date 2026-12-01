@@ -1067,6 +1067,24 @@ def wrap(
 
 
 @app.command()
+def refs(
+    key: Annotated[str, typer.Argument(help="A library source's cite key")],
+) -> None:
+    """What a library source cites, and who in the library cites it.
+
+    Read from the footnotes and bibliographies already ingested, so it works for
+    books OpenAlex knows little about.
+    """
+    from .references import format_graph, local_graph
+
+    graph = local_graph(_project(), key)
+    if graph is None:
+        typer.secho(f"No source {key!r} in the library.", fg="red")
+        raise typer.Exit(1)
+    say(format_graph(graph))
+
+
+@app.command()
 def audit() -> None:
     """List every record labelled as the writer's own, and who really wrote it.
 
