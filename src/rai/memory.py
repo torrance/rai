@@ -1888,6 +1888,8 @@ class KnowledgeStore:
         note_ids: list[str] | None = None,
         title: str = "",
         session: str = "",
+        author: str | None = None,
+        recorded_by: str | None = None,
     ) -> dict[str, Any]:
         discussed_clean = str(discussed or "").strip()
         left_off_clean = str(left_off or "").strip()
@@ -1961,8 +1963,8 @@ class KnowledgeStore:
                 "reports": clean_reports,
                 "replaces": replaces_clean,
             },
-            author=agent_author(clean_agent),
-            recorded_by=clean_agent,
+            author=author or agent_author(clean_agent),
+            recorded_by=clean_agent if recorded_by is None else recorded_by,
             session=session,
         )
         return result

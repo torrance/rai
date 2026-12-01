@@ -207,3 +207,40 @@ To find out: start a session, call `save_note` with a distinctive title, then as
 the agent to quote the line of its briefing that lists that note. If it cannot,
 stop rebuilding the briefing from the MCP tools (keep it in `rai open`, which
 always rebuilds) and rely on `read_notes("brief")`; record the finding here.
+
+---
+
+## Recovering sessions that ended without `/wrap`
+
+Nothing from a session survives if the writer closes the terminal without `/wrap`.
+`rai wrap --from-file transcript.json [--session ID]` recovers one from a
+transcript: JSON (a list, or `{"messages": [...]}`) or JSON lines of
+`{"role": "user" | "assistant", "text" | "content": ...}`. The summarising model
+drafts the title, what was discussed, the understandings (each attributed to the
+writer or the agent) and where it stopped (`prompts/wrap_recover.md`); the episode
+is recorded with `author=pipeline`, `recorded_by=wrap_recover` and the session id,
+so it is never labelled as the writer's or the agent's own account.
+
+Apparent commitments are never recorded. Each one the model points at must be
+quoted verbatim from a *writer* turn (a quote that is not found there, or that
+comes from an agent turn, is discarded), and becomes a pending `ask_writer`
+question in the tend plan that quotes the writer's own words. The writer answers in
+conversation, and only then is anything recorded.
+
+### Spike: how OpenCode stores sessions (not done)
+
+The review asks three things to be checked against a real OpenCode 2 install, which
+was not available when this was written, so none of it has been verified and nothing
+here depends on the answers:
+
+1. Where OpenCode stores session transcripts locally, and in what format. Look under
+   `~/.local/share/opencode/` and the OpenCode documentation.
+2. Whether the agent can obtain its own session id (ask it in a session; check
+   whether it is in the environment of MCP server processes). If it can, `/wrap`
+   should pass it as `session` to `wrap_session`, which already stores it.
+3. Whether there is a command such as `opencode export` that dumps a session.
+
+If transcripts turn out to be readable, add `rai wrap --from-session <id|latest>`
+that converts that format into the `{role, text}` turns above and calls
+`recover_session`, and have `rai status` report sessions newer than the last
+episode that have no wrap. Both need the format from (1), so they are not built.

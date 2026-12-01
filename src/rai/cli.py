@@ -1031,6 +1031,42 @@ def note_archive(
 
 
 @app.command()
+def wrap(
+    from_file: Annotated[
+        Path,
+        typer.Option(
+            "--from-file",
+            help="A transcript: JSON or JSON lines of {role, text} turns",
+        ),
+    ],
+    session: Annotated[str, typer.Option("--session", help="The session id")] = "",
+) -> None:
+    """Recover a session that ended without /wrap, from its transcript.
+
+    Records a summary episode (labelled as written by a model, not by you) and
+    queues any apparent commitments as questions for you, quoting your own
+    words. It never records a decision.
+    """
+    from .wrap_recover import load_transcript, recover_session
+
+    project = _project()
+    turns = load_transcript(from_file)
+    if not turns:
+        typer.secho("No turns found in that file.", fg="red")
+        raise typer.Exit(1)
+    result = recover_session(project, turns, session=session)
+    if not result.get("ok"):
+        typer.secho(str(result.get("error")), fg="red")
+        raise typer.Exit(1)
+    from .brief import build_brief
+
+    build_brief(project)
+    say(f"Recorded {result['id']} from {len(turns)} turns.")
+    if result["questions"]:
+        say(f"{result['questions']} question(s) wait for you (`rai tend`).")
+
+
+@app.command()
 def audit() -> None:
     """List every record labelled as the writer's own, and who really wrote it.
 

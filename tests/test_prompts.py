@@ -22,6 +22,7 @@ EXPECTED_PROMPTS = {
     "deep_read",
     "manuscript_map",
     "tend_plan",
+    "wrap_recover",
 }
 
 
@@ -29,7 +30,7 @@ def test_every_artefact_prompt_exists_and_none_is_forgotten():
     named = {name for names in llm.ARTEFACT_PROMPTS.values() for name in names}
     assert named <= EXPECTED_PROMPTS
     # Prompts no stored artefact is built from: editing them invalidates nothing.
-    assert EXPECTED_PROMPTS - named == {"deep_read", "tend_plan"}
+    assert EXPECTED_PROMPTS - named == {"deep_read", "tend_plan", "wrap_recover"}
 
 
 def test_legacy_table_covers_every_artefact_that_existed_then():

@@ -642,6 +642,7 @@ class TendEngine:
         note_ids: list[str] | None = None,
         run_tending: bool = True,
         title: str = "",
+        session: str = "",
     ) -> dict[str, Any]:
         ks = KnowledgeStore(self.project)
         result = ks.record_episode(
@@ -653,6 +654,7 @@ class TendEngine:
             replaces=replaces,
             note_ids=note_ids,
             title=title,
+            session=session,
         )
         if not result.get("ok"):
             return result
@@ -733,6 +735,32 @@ def _revise_changes(
         "citations": new_citations,
         "links": new_links,
     }
+
+
+def stage_questions(
+    project: Project, questions: list[str], *, episode_id: str | None = None
+) -> int:
+    """Queue questions for the writer as pending `ask_writer` proposals.
+
+    Nothing is recorded: the Peer puts each one to the writer, who answers in
+    their own words. Returns how many were added (repeats replace earlier ones).
+    """
+    ops = [
+        TendOperation(
+            op_id="",
+            action="ask_writer",
+            rationale="A possible unrecorded commitment, found when a session that "
+            "ended without /wrap was recovered.",
+            question=q,
+        )
+        for q in questions
+        if q.strip()
+    ]
+    if not ops:
+        return 0
+    with ledger_lock(project.pending_tend_path):
+        _, added = _merge_into_plan(project, ops, "manual", episode_id, {})
+    return added
 
 
 def apply_tend_plan(

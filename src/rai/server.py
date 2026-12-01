@@ -854,8 +854,11 @@ def make_server(project: Project) -> FastMCP:
         replaces: str = "",
         notes: list[str] | None = None,
         title: str = "",
+        session: str = "",
     ) -> dict[str, Any]:
         """Record a summary of this conversation (what /wrap asks for).
+
+        session: this conversation's session id, if you know it.
 
         understandings: each is {"text": "...", "author": "writer" | "agent"},
         saying whose idea it was; a plain string means the author is unknown.
@@ -875,6 +878,7 @@ def make_server(project: Project) -> FastMCP:
             replaces=replaces,
             note_ids=notes,
             title=title,
+            session=session,
         )
         return _wrap_result(
             agent_memory_provenance(),
