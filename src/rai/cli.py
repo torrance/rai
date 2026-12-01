@@ -605,6 +605,10 @@ def status() -> None:
             "in Zotero)",
             fg="yellow",
         )
+    from .usage import format_usage, usage_summary
+
+    for line in format_usage(usage_summary(project)):
+        say(line)
     drift = sync_project(project, check=True).drift
     if drift:
         typer.secho(

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import logging
 from pathlib import Path
 from typing import Any
@@ -51,6 +52,7 @@ from .tending import (
     format_tend_plan,
     pending_tend_plan,
 )
+from .usage import log_tool_call
 from .verify import verify_quote as _verify_quote
 
 INSTRUCTIONS = """\
@@ -131,6 +133,26 @@ def _node_authorship(
 
 def make_server(project: Project) -> FastMCP:
     mcp = FastMCP("rai", instructions=INSTRUCTIONS)
+    _register = mcp.tool
+
+    def logged_tool(*targs: Any, **tkwargs: Any):
+        """mcp.tool(), but each call leaves a line in .rai/logs/tools.jsonl."""
+        register = _register(*targs, **tkwargs)
+
+        def decorate(fn):
+            @functools.wraps(fn)
+            def wrapper(*args: Any, **kwargs: Any):
+                what = ""
+                if fn.__name__ == "read_notes":
+                    what = str(kwargs.get("what", args[0] if args else ""))
+                log_tool_call(project, fn.__name__, what)
+                return fn(*args, **kwargs)
+
+            return register(wrapper)
+
+        return decorate
+
+    mcp.tool = logged_tool  # type: ignore[method-assign]
 
     def store() -> Store:
         return Store(project)
