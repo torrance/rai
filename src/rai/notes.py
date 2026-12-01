@@ -272,6 +272,8 @@ def _node_author_line(node: KnowledgeNode) -> str:
             line += f'; their words: "{node.writer_utterance}"'
         if node.recorded_by:
             line += f"; recorded by {node.recorded_by}"
+        if node.contributors:
+            line += f"; added to by {', '.join(node.contributors)}"
         return line
     return f"Author: {node.author} (agent synthesis, not the writer's words)"
 

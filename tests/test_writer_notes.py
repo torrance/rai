@@ -266,3 +266,74 @@ def test_rai_note_add_without_a_title_saves_nothing(project, tmp_path, monkeypat
     out = runner.invoke(app, ["--project", str(project.root), "note", "add"])
     assert out.exit_code == 1 and "needs a title and an abstract" in out.output
     assert KnowledgeStore(project).list_nodes() == []
+
+
+def _writers_note(server, body="My thought."):
+    return call(
+        server,
+        "save_note",
+        title="Mine",
+        abstract="My gist.",
+        body=body,
+        author="writer",
+        writer_utterance="my thought",
+        agent="peer",
+    )["data"]["id"]
+
+
+def test_an_agent_cannot_replace_or_retitle_a_writers_note(project, fake_ollama):
+    server = make_server(project)
+    made = _writers_note(server)
+    ks = KnowledgeStore(project)
+
+    replaced = call(server, "revise_note", note_id=made,
+                    title="Agent title", body="Entirely written by the agent.",
+                    agent="peer")["data"]
+    assert replaced["ok"] is False and "title and abstract" in replaced["error"]
+
+    rewritten = call(server, "revise_note", note_id=made,
+                     body="Entirely written by the agent.", agent="peer")["data"]
+    assert rewritten["ok"] is False and "not rewrite or replace" in rewritten["error"]
+    node = ks.node(made)
+    assert node.body == "My thought." and node.title == "Mine"
+
+
+def test_an_agent_may_append_to_a_writers_note_and_is_named_for_it(
+    project, fake_ollama
+):
+    server = make_server(project)
+    made = _writers_note(server)
+    ks = KnowledgeStore(project)
+    ok = call(server, "revise_note", note_id=made,
+              body="My thought.\n\nA relevant source is smith2020.", agent="peer")
+    assert ok["data"]["ok"]
+    call(server, "revise_note", note_id=made,
+         body=ks.node(made).body + "\n\nAnd a counter-example.", agent="critic")
+    node = ks.node(made)
+    assert node.body.startswith("My thought.\n\n---\nAdded by peer (")
+    assert "A relevant source is smith2020." in node.body
+    assert "Added by critic (" in node.body and "And a counter-example." in node.body
+    # The writer's words are intact, and it is still theirs, with who else touched it.
+    assert (node.author, node.provenance.voice) == ("writer", "writer")
+    assert node.contributors == ["peer", "critic"]
+    assert "added to by peer, critic" in read_note(project, made)
+
+    from rai.memory_render import render_memory
+
+    render_memory(project)
+    text = next(project.reports_dir.glob("memory/K1 - *.md")).read_text()
+    assert "*Added to by peer, critic.*" in text
+    # Sending the body back unchanged is a no-op, not an addition.
+    again = call(server, "revise_note", note_id=made, body=node.body, agent="peer")
+    assert again["data"]["ok"]
+
+
+def test_the_writer_can_still_rewrite_their_own_note(project, fake_ollama):
+    server = make_server(project)
+    made = _writers_note(server)
+    done = call(server, "revise_note", note_id=made, title="Retitled",
+                body="Rewritten by me.", writer_utterance="rewrite it so",
+                agent="peer")["data"]
+    assert done["ok"]
+    node = KnowledgeStore(project).node(made)
+    assert node.title == "Retitled" and node.body == "Rewritten by me."

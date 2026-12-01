@@ -65,7 +65,10 @@ def _note_file(node: KnowledgeNode, stems: dict[str, str]) -> str:
         "\n".join(f"> {line}" for line in (node.abstract or "").splitlines() or [""]),
     ]
     if node.provenance.voice == "writer":
-        parts.append("*Your own note.*")
+        mine = "*Your own note.*"
+        if node.contributors:
+            mine += f" *Added to by {', '.join(node.contributors)}.*"
+        parts.append(mine)
     if node.body:
         parts.append(node.body)
     if node.citations:

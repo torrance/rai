@@ -207,6 +207,9 @@ class KnowledgeNode(Authorship):
     citations: list[SourceCitation] = Field(default_factory=list)
     links: dict[str, list[str]] = Field(default_factory=dict)
     episode: dict[str, Any] | None = None
+    # Agents that have added to a note the writer authored. It stays the
+    # writer's, and this says who else has touched it.
+    contributors: list[str] = Field(default_factory=list)
     created: str = ""
     revised: str = ""
     archived_at: str = ""
@@ -1591,6 +1594,9 @@ class KnowledgeStore:
                         # An agent tidying the writer's note: it stays theirs,
                         # and we record who touched it.
                         node.recorded_by = auth["recorded_by"] or node.recorded_by
+                        who = auth["recorded_by"] or auth["author"]
+                        if who and who not in node.contributors:
+                            node.contributors.append(who)
                     else:
                         for key, value in auth.items():
                             setattr(node, key, value)
@@ -2008,21 +2014,40 @@ class KnowledgeStore:
         new_title = current.title if title is None else str(title).strip()
         new_abstract = current.abstract if abstract is None else str(abstract).strip()
         writer_revision = author == Author.WRITER and confirmed_by_writer
+        body_value = current.body if body is None else str(body).strip()
         if (
             current.author == Author.WRITER
             and current.confirmed_by_writer
             and not writer_revision
-            and new_abstract != current.abstract
         ):
-            return {
-                "ok": False,
-                "error": (
-                    f"{node_id} is the writer's own note: its abstract changes "
-                    "only when the writer says so (pass their words as "
-                    "writer_utterance), or with `rai note edit`. You may add to "
-                    "the body, sources and links."
-                ),
-            }
+            # The writer's own note. Anyone else may add to it, openly, but may
+            # not retitle it, reword its gist or replace what the writer wrote.
+            if new_title != current.title or new_abstract != current.abstract:
+                return {
+                    "ok": False,
+                    "error": (
+                        f"{node_id} is the writer's own note: its title and "
+                        "abstract change only when the writer says so (pass "
+                        "their words as writer_utterance), or with `rai note "
+                        "edit`. You may add to the body, sources and links."
+                    ),
+                }
+            if body is not None and body_value != current.body:
+                if not body_value.startswith(current.body):
+                    return {
+                        "ok": False,
+                        "error": (
+                            f"{node_id} is the writer's own note: you may add to "
+                            "its body but not rewrite or replace it. Send the "
+                            "existing body unchanged, followed by what you add."
+                        ),
+                    }
+                addition = body_value[len(current.body) :].strip()
+                who = recorded_by or author
+                body_value = (
+                    f"{current.body}\n\n---\nAdded by {who} ({now()[:10]}):\n"
+                    f"{addition}"
+                ).strip()
         if not new_title:
             return {"ok": False, "error": "A knowledge node needs a title."}
         if not new_abstract:
@@ -2071,7 +2096,7 @@ class KnowledgeStore:
                 "kind": new_kind.value,
                 "title": new_title,
                 "abstract": new_abstract,
-                "body": current.body if body is None else str(body).strip(),
+                "body": body_value,
                 "source_keys": source_keys,
                 "citations": [c.model_dump(mode="json") for c in clean_citations],
                 "links": clean_links,
