@@ -198,6 +198,11 @@ class Store:
         return row["value"] if row else None
 
     def set_meta(self, key: str, value: str) -> None:
+        # Opening a Store sets the schema version every time. Writing the same
+        # value again still dirties the database, which makes anything keyed on
+        # the file's state (the ledger replay caches) think it changed.
+        if self.get_meta(key) == value:
+            return
         self.conn.execute(
             "INSERT INTO meta(key, value) VALUES(?, ?) "
             "ON CONFLICT(key) DO UPDATE SET value=excluded.value",

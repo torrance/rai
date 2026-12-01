@@ -20,6 +20,7 @@ import calendar
 import hashlib
 import json
 import re
+import sqlite3
 import threading
 from collections import Counter
 from collections.abc import Iterator
@@ -277,7 +278,47 @@ def _append_jsonl(path: Path, record: dict[str, Any]) -> dict[str, Any]:
     return entry
 
 
+# Replaying a ledger is the same work every time until the file changes, and a
+# briefing or a search replays it many times. These caches are keyed on the file's
+# (mtime, size): every append changes the size, so a stale entry is never served.
+# What they return is shared, so callers treat replayed state as read-only (none
+# of them change it).
+_Sig = tuple[int, int] | None
+_JSONL_CACHE: dict[str, tuple[_Sig, list[dict[str, Any]]]] = {}
+_STATE_CACHE: dict[tuple[str, str], tuple[Any, Any]] = {}
+
+
+def _stat_sig(path: Path) -> _Sig:
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    return (st.st_mtime_ns, st.st_size)
+
+
+def _cached_state(kind: str, path: Path, extra: Any, compute: Any) -> Any:
+    sig = (_stat_sig(path), extra)
+    hit = _STATE_CACHE.get((kind, str(path)))
+    if hit is not None and sig[0] is not None and hit[0] == sig:
+        return hit[1]
+    value = compute()
+    if sig[0] is not None:
+        _STATE_CACHE[(kind, str(path))] = (sig, value)
+    return value
+
+
 def _read_jsonl(path: Path) -> list[dict[str, Any]]:
+    sig = _stat_sig(path)
+    hit = _JSONL_CACHE.get(str(path))
+    if sig is not None and hit is not None and hit[0] == sig:
+        return list(hit[1])
+    out = _parse_jsonl(path)
+    if sig is not None:
+        _JSONL_CACHE[str(path)] = (sig, out)
+    return list(out)
+
+
+def _parse_jsonl(path: Path) -> list[dict[str, Any]]:
     if not path.exists():
         return []
     out: list[dict[str, Any]] = []
@@ -341,26 +382,33 @@ def _source_maps(
 ) -> tuple[dict[str, str], dict[str, str]]:
     """Return ``(source_key -> cite_key, cite_key -> source_key)``.
 
-    Never creates ``library.db`` if it does not already exist.
+    Never creates ``library.db`` if it does not already exist. Without a store this
+    reads just the two columns through a bare connection, which is cheap enough to
+    do each time (and what the replay caches are keyed on).
     """
-    if store is None and not project.db_path.exists():
-        return {}, {}
-    owns = store is None
-    active_store = store or Store(project)
-    try:
-        key_to_cite: dict[str, str] = {}
-        cite_to_key: dict[str, str] = {}
-        for row in active_store.sources():
-            skey = str(row["key"] or "").strip()
-            ckey = str(row["cite_key"] or "").strip()
-            if skey and ckey:
-                key_to_cite[skey] = ckey
-                cite_to_key[ckey] = skey
-                cite_to_key[skey] = skey
-        return key_to_cite, cite_to_key
-    finally:
-        if owns:
-            active_store.close()
+    if store is None:
+        if not project.db_path.exists():
+            return {}, {}
+        try:
+            conn = sqlite3.connect(project.db_path, timeout=30.0)
+            try:
+                rows = conn.execute("SELECT key, cite_key FROM sources").fetchall()
+            finally:
+                conn.close()
+        except sqlite3.Error:
+            return {}, {}
+    else:
+        rows = [(r["key"], r["cite_key"]) for r in store.sources()]
+    key_to_cite: dict[str, str] = {}
+    cite_to_key: dict[str, str] = {}
+    for key, cite in rows:
+        skey = str(key or "").strip()
+        ckey = str(cite or "").strip()
+        if skey and ckey:
+            key_to_cite[skey] = ckey
+            cite_to_key[ckey] = skey
+            cite_to_key[skey] = skey
+    return key_to_cite, cite_to_key
 
 
 def _clip(text: str, limit: int) -> str:
@@ -669,6 +717,11 @@ class CommitmentsStore:
 
     # Draft anchors (objections + claim checks) -------------------------------
     def _anchors_state(self) -> dict[str, DraftAnchor]:
+        return dict(
+            _cached_state("anchors", self.path, None, self._compute_anchors_state)
+        )
+
+    def _compute_anchors_state(self) -> dict[str, DraftAnchor]:
         state: dict[str, DraftAnchor] = {}
         for e in self._events():
             if e.get("entity") != "anchor":
@@ -1499,7 +1552,18 @@ class KnowledgeStore:
             update={"sources": resolved_sources, "citations": resolved_citations}
         )
 
-    def nodes_state(
+    def nodes_state(self, store: Store | None = None) -> dict[str, KnowledgeNode]:
+        """Every node as the ledger now stands (shared: treat as read-only)."""
+        return dict(
+            _cached_state(
+                "nodes",
+                self.path,
+                frozenset(_source_maps(self.project, store)[0].items()),
+                lambda: self._compute_nodes_state(store),
+            )
+        )
+
+    def _compute_nodes_state(
         self, store: Store | None = None
     ) -> dict[str, KnowledgeNode]:
         key_to_cite, cite_to_key = _source_maps(self.project, store)
