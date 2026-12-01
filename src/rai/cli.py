@@ -289,6 +289,18 @@ def doctor() -> None:
             storage.exists(),
             "Set [zotero] data_dir in rai.toml",
         )
+    if project:
+        from .memory import ledger_problems_by_file
+
+        broken = ledger_problems_by_file(project)
+        for ledger in ("commitments.jsonl", "knowledge.jsonl"):
+            lines = broken.get(ledger, [])
+            all_ok &= _ok(
+                f"{ledger} is readable",
+                not lines,
+                "; ".join(lines[:3])
+                + " (fix it with git; rai never repairs a ledger itself)",
+            )
     all_ok &= _ok("pandoc", bool(shutil.which("pandoc")), "sudo apt install pandoc")
     import sqlite3
 
@@ -596,6 +608,14 @@ def status() -> None:
             + ", ".join(s.notes_citing_missing_sources)
             + " (the nodes are kept; recheck their evidence)",
             fg="yellow",
+        )
+    for problem in s.ledger_problems:
+        typer.secho(f"LEDGER: {problem}", fg="red")
+    if s.ledger_problems:
+        typer.secho(
+            "Some records may be missing. Fix the ledger with git (it is never "
+            "repaired automatically), then run `rai status` again.",
+            fg="red",
         )
     if s.note_index_problem:
         typer.secho(s.note_index_problem, fg="yellow")

@@ -54,11 +54,16 @@ class AuditReport:
     added_to: list[AuditRow] = field(default_factory=list)
     # ideas attributed to the writer by a model recovering a session
     model_attributed: list[AuditRow] = field(default_factory=list)
+    # lines of a ledger that could not be read: records may be missing (FAILS)
+    ledger_problems: list[str] = field(default_factory=list)
 
     @property
     def ok(self) -> bool:
         return not (
-            self.mislabelled or self.missing_utterance or self.altered_writer_notes
+            self.mislabelled
+            or self.missing_utterance
+            or self.altered_writer_notes
+            or self.ledger_problems
         )
 
 
@@ -119,7 +124,10 @@ def _check_writer_note(
 
 
 def audit(project: Project) -> AuditReport:
+    from .memory import ledger_problems
+
     report = AuditReport()
+    report.ledger_problems = ledger_problems(project)
     cs = CommitmentsStore(project)
     ks = KnowledgeStore(project)
 
@@ -230,6 +238,11 @@ def format_audit(report: AuditReport) -> str:
             extra = f" - {r.detail}" if r.detail else ""
             lines.append(f"  {r.kind} {r.id}: {r.summary}{extra}")
 
+    if report.ledger_problems:
+        lines.extend(
+            ["", "PROBLEM: unreadable lines in the ledger (records may be missing):"]
+        )
+        lines += [f"  {problem}" for problem in report.ledger_problems]
     section(
         "PROBLEM: in the writer's name with none of their words behind it:",
         report.missing_utterance,

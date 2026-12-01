@@ -315,20 +315,66 @@ def _read_jsonl(path: Path) -> list[dict[str, Any]]:
     return list(out)
 
 
+# Lines that could not be read as events, by ledger path: (line number, the first 80
+# characters). A line is never repaired or dropped from the file; it is skipped when
+# replaying, and recorded here so that it can be reported (see ledger_problems).
+_LEDGER_PROBLEMS: dict[str, list[tuple[int, str]]] = {}
+_CONFLICT_MARKER = re.compile(r"^(<{7}|>{7})( |$)|^={7}$")
+
+
 def _parse_jsonl(path: Path) -> list[dict[str, Any]]:
+    problems: list[tuple[int, str]] = []
+    _LEDGER_PROBLEMS[str(path)] = problems
     if not path.exists():
         return []
     out: list[dict[str, Any]] = []
-    for line in path.read_text(encoding="utf-8").splitlines():
+    for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
         if not line.strip():
             continue
         try:
             data = json.loads(line)
         except json.JSONDecodeError:
+            problems.append((number, line.strip()[:80]))
             continue
         if isinstance(data, dict):
             out.append(data)
+        else:
+            problems.append((number, line.strip()[:80]))
     return out
+
+
+def ledger_problems_by_file(project: Project) -> dict[str, list[str]]:
+    """Unreadable lines in each ledger, as sentences for the writer.
+
+    A merge conflict in git, a half-written line after a crash or a hand edit gone
+    wrong would otherwise make records vanish without a trace, and the ledger is the
+    one thing in `.rai/` that cannot be rebuilt. This only reports: repairing it is
+    the writer's to do, with git.
+    """
+    out: dict[str, list[str]] = {}
+    for path in (project.commitments_path, project.knowledge_path):
+        if not path.exists():
+            continue
+        _read_jsonl(path)  # parses (or finds it already parsed)
+        lines = []
+        for number, text in _LEDGER_PROBLEMS.get(str(path), []):
+            if _CONFLICT_MARKER.match(text):
+                what = f'is a git merge conflict marker ("{text}")'
+            else:
+                try:
+                    json.loads(text)
+                    what = f'is not a JSON object: "{text}"'
+                except json.JSONDecodeError:
+                    what = f'is not valid JSON: "{text}"'
+            lines.append(f"{path.name} line {number} {what}")
+        if lines:
+            out[path.name] = lines
+    return out
+
+
+def ledger_problems(project: Project) -> list[str]:
+    by_file = ledger_problems_by_file(project)
+    return [line for lines in by_file.values() for line in lines]
 
 
 def _next_id(

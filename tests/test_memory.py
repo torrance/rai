@@ -640,3 +640,94 @@ def test_search_notes_tool_leaves_out_sessions_unless_asked(project, fake_ollama
     assert "episode" in {h["kind"] for h in search(query=query, include_sessions=True)}
     assert {h["kind"] for h in search(query=query, kind="episode")} == {"episode"}
     assert {h["kind"] for h in search(query=query, kind="thread")} == set()
+
+
+# Unreadable ledger lines are reported, not skipped in silence -----------------------
+def _damage_the_knowledge_ledger(project):
+    ks = KnowledgeStore(project)
+    ks.create_node(title="Survives", abstract="a.")
+    with project.knowledge_path.open("a", encoding="utf-8") as fh:
+        fh.write("<<<<<<< HEAD\n")
+        fh.write('{"event": "create", "id": "K2", "title": "Trunc\n')
+        fh.write("=======\n")
+        fh.write("[1, 2]\n")
+    return ks
+
+
+def test_a_damaged_ledger_still_replays_what_can_be_read(project, fake_ollama):
+    ks = _damage_the_knowledge_ledger(project)
+    assert [n.title for n in ks.nodes_state().values()] == ["Survives"]
+    ks.create_node(title="Written after", abstract="b.")  # and it keeps working
+    assert [n.id for n in ks.nodes_state().values()] == ["K1", "K2"]
+
+
+def test_unreadable_lines_are_named_and_merge_conflicts_called_out(
+    project, fake_ollama
+):
+    from rai.memory import ledger_problems
+
+    _damage_the_knowledge_ledger(project)
+    problems = ledger_problems(project)
+    assert len(problems) == 4
+    assert problems[0] == (
+        'knowledge.jsonl line 2 is a git merge conflict marker ("<<<<<<< HEAD")'
+    )
+    assert problems[1].startswith("knowledge.jsonl line 3 is not valid JSON: ")
+    assert "Trunc" in problems[1]
+    assert problems[2].startswith("knowledge.jsonl line 4 is a git merge conflict")
+    assert problems[3] == 'knowledge.jsonl line 5 is not a JSON object: "[1, 2]"'
+
+
+def test_a_clean_or_missing_ledger_reports_nothing(project, fake_ollama):
+    from rai.memory import ledger_problems
+
+    assert ledger_problems(project) == []
+    KnowledgeStore(project).create_node(title="Fine", abstract="a.")
+    assert ledger_problems(project) == []
+
+
+def test_the_report_follows_the_file_when_it_is_repaired(project, fake_ollama):
+    from rai.memory import ledger_problems
+
+    _damage_the_knowledge_ledger(project)
+    assert ledger_problems(project)
+    good = [
+        line
+        for line in project.knowledge_path.read_text().splitlines()
+        if line.startswith('{"ts"')
+    ]
+    project.knowledge_path.write_text("\n".join(good) + "\n")
+    assert ledger_problems(project) == []
+
+
+def test_status_audit_doctor_and_the_briefing_all_show_the_problem(
+    project, fake_ollama
+):
+    _damage_the_knowledge_ledger(project)
+    base = ["--project", str(project.root)]
+
+    status = runner.invoke(app, [*base, "status"])
+    assert status.exit_code == 0
+    assert "LEDGER: knowledge.jsonl line 2 is a git merge conflict" in status.output
+    assert "Some records may be missing" in status.output
+
+    audit_out = runner.invoke(app, [*base, "audit"])
+    assert audit_out.exit_code == 1
+    assert "unreadable lines in the ledger" in audit_out.output
+    assert "knowledge.jsonl line 3 is not valid JSON" in audit_out.output
+
+    doctor = runner.invoke(app, [*base, "doctor"])
+    assert "FIX  knowledge.jsonl is readable" in doctor.output
+    assert "ok   commitments.jsonl is readable" in doctor.output
+
+    brief = build_brief(project)
+    assert "the memory ledger has 4 unreadable line(s)" in brief
+    assert "rai status" in brief
+
+
+def test_a_healthy_project_has_no_ledger_warning_anywhere(project, fake_ollama):
+    KnowledgeStore(project).create_node(title="Fine", abstract="a.")
+    base = ["--project", str(project.root)]
+    assert "LEDGER" not in runner.invoke(app, [*base, "status"]).output
+    assert "unreadable" not in runner.invoke(app, [*base, "audit"]).output
+    assert "unreadable" not in build_brief(project)

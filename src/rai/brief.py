@@ -252,6 +252,12 @@ class ContextCompiler:
                 + ", ".join(status.unknown_citations)
             )
         lines.append(f"- {_stale_summary(status)}")
+        if status.ledger_problems:
+            lines.append(
+                f"- WARNING: the memory ledger has {len(status.ledger_problems)} "
+                "unreadable line(s); some records may be missing. Tell the writer "
+                "to run `rai status`."
+            )
         return render_xml_block(
             "state", _esc("\n".join(lines)), origin=Origin.HARNESS.value
         )
