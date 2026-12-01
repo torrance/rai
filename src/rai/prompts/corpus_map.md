@@ -11,7 +11,7 @@ debates lie, and where gaps remain.
 - **project.md**: The writer's project plan (thesis, reader, outline, scope, and
   open questions, each with an id such as `q-autonomy` or `Q3`).
 - **Library / Source card**: The indexed texts available for search and reading,
-  identified by `cite_key` (e.g., `ruiz2021platform`). Library coverage tells
+  identified by `cite_key` (e.g., `author2020title`). Library coverage tells
   agents what exists in the archive — NEVER whether the writer has read those
   sources.
 - **Search hits**: Deterministic retrieval hits per open question (by id),

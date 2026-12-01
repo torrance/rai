@@ -299,7 +299,7 @@ def test_reading_status_is_writer_only(project):
     CommitmentsStore(project).set_reading_status("x", "read")
     text = read_notes(project, "reading")
     assert text.startswith(
-        "Writer's reading status (the assistant has no reading status)"
+        "Writer's reading status (the agents have no reading status)"
     )
     assert "x: read" in text
 

@@ -371,11 +371,11 @@ def render_reading_list(project: Project) -> Path:
     lines = [
         "# Reading list",
         "",
-        "Written by the assistant from the works it proposed and your decisions. "
+        "Written by the agents from the works it proposed and your decisions. "
         "This is a candidate list, not a record of what you have read: reading "
         "status lives in the ledger and only ever records the writer's reading. "
         "Don't edit "
-        'this file: tell the assistant in chat ("shortlist C3", "skip C5") and it '
+        'this file: tell the agents in chat ("shortlist C3", "skip C5") and it '
         "updates. To read a source, add it to Zotero (Connector, or 'Add item by "
         "identifier'), then run `rai refresh`.",
         "",

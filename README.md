@@ -1,6 +1,6 @@
 # rai (Research AI): a non-fiction research and writing harness
 
-rai (Research AI) gives a set of models the tools and structured working memory to help you plan, research, and interrogate a piece of non-fiction, while leaving the writing strictly to you. Each pipeline or conversational stage uses its own configured model (`reading`, `summarising`, `research`, `sparring`, and `embedding`), mixing local Ollama models and OpenCode Go freely.
+rai (Research AI) gives a set of models the tools and structured working memory to help you plan, research, and interrogate a piece of non-fiction, while leaving the writing strictly to you. Each pipeline or conversational stage uses its own configured model: `reading` and `summarising` for the pipelines, `research` for the Peer, `sparring` for the Critic, and `embedding`, mixing local Ollama models and OpenCode Go freely.
 
 You write in your own editor under `drafts/` and converse with two primary agents inside **OpenCode 2**:
 
@@ -58,17 +58,17 @@ Projects live outside the `rai/` repository (for example inside `~/writing/` bes
     reports/                      # agent-generated human outputs
       plans/  research/  feedback/  reading-list.md
     AGENTS.md  opencode.jsonc  .opencode/  .githooks/
-  .rai/
-    library.db                    # SQLite index: blocks, chunks, vectors, claims, knowledge_nodes
-    brief.md                      # compiled XML <session_briefing> (~3,000 tokens)
-    claims.md  claims.json        # canonical claims state + rendered view
-    pending_tend.json             # staged sleep-time tending proposals (until approved/dismissed)
-    cards/  sources/              # canonical JSON + rendered .md orientation cards & relevance notes
-    corpus/  manuscript/          # canonical JSON maps + chapter notes & rendered .md views
-    candidates/                   # cached external metadata & open-access full texts
-    ledger/                       # git-tracked append-only JSONL memory:
-      commitments.jsonl           #   Plane 1: objections (O*), decisions (D*), reading, candidates (C*)
-      knowledge.jsonl             #   Plane 2: episodes & semantic nodes (K*)
+    .rai/
+      library.db                    # SQLite index: blocks, chunks, vectors, annotations, knowledge_nodes
+      brief.md                      # compiled XML <session_briefing> (~3,000 tokens)
+      claims.md                     # rendered view of the claims in the ledger
+      pending_tend.json             # staged sleep-time tending proposals (until approved/dismissed)
+      cards/  sources/              # canonical JSON + rendered .md orientation cards & relevance notes
+      corpus/  manuscript/          # canonical JSON maps + chapter notes & rendered .md views
+      candidates/                   # cached external metadata & open-access full texts
+      ledger/                       # git-tracked append-only JSONL memory:
+        commitments.jsonl           #   writer records: objections (O*), decisions (D*), reading, candidates (C*)
+        knowledge.jsonl             #   working notes: episodes & semantic nodes (K*)
 ```
 
 Your generated project `.gitignore` ignores `.rai/*` except `.rai/ledger/`. Everything else in `.rai/` can be rebuilt with `rai refresh`; `.rai/ledger/` is your durable history.
@@ -137,12 +137,12 @@ rai --project ../my-essay selftest --slow --agents
 
 ## Configuration
 
-Settings and environment files resolve in clear precedence order so `rai/` can remain an unmodified git clone:
+Settings and environment files resolve in clear precedence order so `rai/` can remain an unmodified git clone. Local `.env` and `config.local.toml` files are looked for in the project and its parent (the writing directory) only, so a stray file further up, such as `~/.env`, is never picked up. Outside a project, the search stops before your home folder.
 
 - **TOML configuration:**
   `built-in defaults < rai/config.toml < rai/config.local.toml < <writing-dir>/config.local.toml < <project>/rai.toml < <project>/config.local.toml < RAI_OLLAMA_HOST`
 - **`.env` secrets:**
-  `shell environment < <project>/.env < <writing-dir>/.env < rai/.env`
+  highest priority first: `shell environment > <project>/.env > <writing-dir>/.env > rai/.env`
 
 | Setting | Default | Role |
 | --- | --- | --- |

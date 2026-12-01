@@ -130,3 +130,21 @@ def test_context_compiler_produces_well_formed_xml_with_pending_tend(project):
     assert children["writer_reading_log"].attrib["voice"] == "writer"
     assert children["pending_tend_plan"].attrib["count"] == "1"
     assert ContextCompiler(project).compile() == xml_text
+
+
+def test_prompt_glossaries_only_name_things_the_stage_handles():
+    internal = (
+        "CommitmentsStore",
+        "KnowledgeStore",
+        "KnowledgeNode",
+        "Plane 1",
+        "Plane 2",
+        "TendPlan",
+        "[models]",
+        "ruiz2021platform",
+    )
+    stages = ("chapter_note", "tend_plan", "deep_read", "corpus_map", "corpus_theme")
+    for name in stages:
+        text = (PROMPT_DIR / f"{name}.md").read_text(encoding="utf-8")
+        for word in internal:
+            assert word not in text, (name, word)

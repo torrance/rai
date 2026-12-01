@@ -617,3 +617,53 @@ def test_bad_paper_sources_are_rejected(tmp_path, toml, fragment):
     with pytest.raises(ConfigError) as err:
         load_project(root)
     assert fragment in str(err.value)
+
+
+def test_local_settings_are_searched_in_the_project_and_its_parent_only(
+    tmp_path, monkeypatch
+):
+    from pathlib import Path
+
+    from rai.config import _search_dirs
+
+    outer = tmp_path / "outer"
+    writing = outer / "writing"
+    project = writing / "essay"
+    (project / "drafts").mkdir(parents=True)
+    (project / "rai.toml").write_text("")
+    monkeypatch.setattr("rai.config._SEARCH_CEILING", tmp_path)
+
+    assert _search_dirs(project) == [project.resolve(), writing.resolve()]
+    # From a folder inside the project, the walk still stops at the writing dir.
+    drafts = (project / "drafts").resolve()
+    assert _search_dirs(drafts) == [drafts, project.resolve(), writing.resolve()]
+    assert _search_dirs(project, include_start=False) == [writing.resolve()]
+    assert outer.resolve() not in _search_dirs(project)
+
+    # Outside a project the search stops before the home folder.
+    home = outer.resolve()
+    monkeypatch.setattr(Path, "home", staticmethod(lambda: home))
+    elsewhere = writing / "scratch"
+    elsewhere.mkdir()
+    found = _search_dirs(elsewhere)
+    assert found == [elsewhere.resolve(), writing.resolve()]
+    assert home not in found
+
+
+def test_a_stray_env_above_the_writing_directory_is_ignored(tmp_path, monkeypatch):
+    from rai.config import load_env
+
+    writing = tmp_path / "writing"
+    project = writing / "essay"
+    project.mkdir(parents=True)
+    (project / "rai.toml").write_text("")
+    (tmp_path / ".env").write_text("RAI_STRAY_KEY=leaked\n")
+    (writing / ".env").write_text("RAI_WRITING_KEY=ok\n")
+    monkeypatch.setattr("rai.config._SEARCH_CEILING", tmp_path)
+    monkeypatch.delenv("RAI_STRAY_KEY", raising=False)
+    monkeypatch.delenv("RAI_WRITING_KEY", raising=False)
+    load_env(start=project)
+    import os
+
+    assert os.environ.get("RAI_WRITING_KEY") == "ok"
+    assert os.environ.get("RAI_STRAY_KEY") is None

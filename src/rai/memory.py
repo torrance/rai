@@ -1459,7 +1459,7 @@ def verify_citations_against_library(
 
 
 class KnowledgeStore:
-    """Unified episodic + semantic memory graph for the assistant's synthesis."""
+    """Unified episodic + semantic memory graph for the agents' synthesis."""
 
     def __init__(self, project: Project) -> None:
         self.project = project

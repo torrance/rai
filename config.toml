@@ -84,8 +84,8 @@ quick_reasoning_effort = "low"
 rai_command = []
 
 [scout]
-# The scholarly databases the paper search may use (the assistant and the Sparring
-# partner both have it), enforced: the search tool is started knowing only these,
+# The scholarly databases the paper search may use (the Peer and the Critic
+# both have it), enforced: the search tool is started knowing only these,
 # so no agent can reach the others even if it asks. The default leaves out arXiv, bioRxiv, medRxiv, PubMed, PMC, Europe PMC,
 # dblp, IACR and CiteSeerX, which are science and computing sources that drowned
 # out social science, humanities and economics results. Run `rai sync` after

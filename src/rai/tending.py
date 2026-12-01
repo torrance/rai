@@ -2,7 +2,7 @@
 
 Records episodic nodes when sessions end, analyzes overlapping active knowledge
 and newly refreshed sources during quiet/wrap windows, stages candidate memory
-operations as a ``TendPlan`` in ``.rai/state/pending_tend.json``, and applies
+operations as a ``TendPlan`` in ``.rai/pending_tend.json``, and applies
 them only after explicit writer approval (``approve`` / ``skip`` / ``edit``).
 """
 

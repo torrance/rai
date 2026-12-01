@@ -10,7 +10,7 @@ of the library's literature.
 - **Source card**: A pipeline-generated structured summary of one indexed source
   in the writer's Zotero/local library.
 - **cite_key**: The short, human-readable citation identifier for a source
-  (e.g., `ruiz2021platform`). Always copy cite keys verbatim.
+  (e.g., `author2020title`). Always copy cite keys verbatim.
 - **Library vs. writer reading**: Indexing a source in the library only means
   the text is ingested for search/reference; it does NOT mean the writer has
   read or endorsed it.

@@ -68,7 +68,18 @@ def _search_dirs(
     """Return local candidate directories ordered innermost -> outermost."""
     here = (start or Path.cwd()).resolve()
     harness = HARNESS_ROOT.resolve()
-    dirs = [here, *here.parents] if include_start else list(here.parents)
+    chain = [here, *here.parents]
+    # Local settings come from the project and its parent (the writing
+    # directory), not from every folder above: a stray ~/.env must not leak in.
+    # Outside a project, stop before the home folder.
+    root = next((i for i, d in enumerate(chain) if (d / "rai.toml").is_file()), None)
+    if root is not None:
+        chain = chain[: root + 2]
+    else:
+        home = Path.home().resolve()
+        if home in chain[1:]:
+            chain = chain[: chain.index(home)]
+    dirs = chain if include_start else chain[1:]
     out: list[Path] = []
     for d in dirs:
         if _SEARCH_CEILING is not None and not (

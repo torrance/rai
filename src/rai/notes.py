@@ -154,7 +154,7 @@ def _sources(project: Project) -> str:
                 "| " + " | ".join(value.replace("|", "/") for value in values) + " |"
             )
         return (
-            "Reading status is the writer's record only; the assistant has no "
+            "Reading status is the writer's record only; the agents have no "
             "reading status.\n\n"
             f"{len(rows)} source{'s' if len(rows) != 1 else ''} indexed.\n\n"
             + "\n".join(lines)
@@ -473,11 +473,11 @@ def read_notes(
         if not items:
             return (
                 "No writer reading status recorded: every source counts as not read. "
-                "Reading status belongs to the writer only; the assistant has no "
+                "Reading status belongs to the writer only; the agents have no "
                 "reading status."
             )
         return (
-            "Writer's reading status (the assistant has no reading status):\n"
+            "Writer's reading status (the agents have no reading status):\n"
             + "\n".join(
                 f"{k}: {v['status']} ({v['date']})"
                 + (f" - {v['note']}" if v["note"] else "")

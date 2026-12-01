@@ -48,7 +48,7 @@ Because projects live outside the harness folder (`Path.cwd() / name` or `--path
 | Layer / Component | Responsibility | Guarantee |
 | --- | --- | --- |
 | **PyMuPDF & CPU Docling** | PDF/EPUB/HTML block extraction | Printed page labels preserved; `needs_ocr` / `low_text` quality gates (no silent OCR guessing) |
-| **Pandoc + Typst fallback** | Draft AST & claim extraction | Exact paragraph indexing + cited key tracking into `claims.json` & `.rai/citations.json` |
+| **Pandoc + Typst fallback** | Draft AST & claim extraction | Exact paragraph indexing + cited key tracking into the claims ledger & `.rai/citations.json` |
 | **Hybrid retrieval** | `search_passages` & `search_knowledge` | SQLite FTS5 + sqlite-vec/NumPy fused via `1 / (60 + rank)` |
 | **`verify_quote`** | Exact, elided, & RapidFuzz quote check | Normalizes NFKC/hyphens/dashes; returns `exact | near | elsewhere | not_found` |
 | **Typed `Provenance`** | `provenance.py` (`Origin`, `EpistemicStatus`, `VoiceOwner`) | Separates writer commitments, primary excerpts, pipeline orientation, agent synthesis, and external candidates |
@@ -60,7 +60,7 @@ Because projects live outside the harness folder (`Path.cwd() / name` or `--path
 
 v2 eliminates Markdown-as-database round-tripping:
 
-- **Canonical truth** lives in `.rai/cards/<cite_key>.json`, `.rai/sources/<cite_key>.json`, `.rai/corpus/map.json`, `.rai/manuscript/<chapter>.json`, `.rai/manuscript/map.json`, `.rai/claims.json`, `.rai/pending_tend.json`, and SQLite `library.db`.
+- **Canonical truth** lives in `.rai/cards/<cite_key>.json`, `.rai/sources/<cite_key>.json`, `.rai/corpus/map.json`, `.rai/manuscript/<chapter>.json`, `.rai/manuscript/map.json`, `.rai/pending_tend.json`, the append-only ledgers in `.rai/ledger/` (which also hold the claims; `.rai/claims.md` is a rendered view), and SQLite `library.db`.
 - **`staleness`** compares source hashes, stage model identifiers, per-artefact prompt version (a hash of just the prompts that artefact is built from, `llm.ARTEFACT_PROMPTS`; the global `PROMPT_VERSION` is a manual "rebuild everything" epoch), and upstream JSON hashes directly.
 - **Markdown renders** (`.rai/cards/<cite_key>.md`, `.rai/sources/<cite_key>.md`, `.rai/corpus/map.md`, `reports/reading-list.md`, etc.) are strictly derived views for human reading or MCP string display—never parsed back into state.
 
@@ -135,7 +135,7 @@ Instead of juggling a separate OpenCode reader subagent, v2 runs only **two prim
   - Accessible to both `peer` and `critic`.
   - Invokes `[models].reading` (`chat_json(..., stage="reading", load_prompt("deep_read"))`) inside the MCP process.
   - Handles **both**:
-    1. **Indexed library sources** (`cite_key` / `source_id`): gathers TOC + requested section / targeted passage hits / opening blocks, synthesises claims & relevant passages, automatically verifies every candidate quotation through `verify_quote`, drops unverified quotes with warnings, and returns `ToolResult` (`primary_source_excerpt`).
+    1. **Indexed library sources** (`cite_key` / `source_id`): gathers TOC + requested section / targeted passage hits / opening blocks, synthesises claims & relevant passages, automatically verifies every candidate quotation through `verify_quote`, drops unverified quotes with warnings, and returns a `ToolResult` labelled `pipeline_summary` (the summary and claims are the reading model's own words), with each verified passage tagged individually as `primary_source_excerpt`.
     2. **External candidates** (`C*` ID, DOI, or URL): delegates to the library path if `in_library` is already set; otherwise calls `read_candidate`, automatically selects top-matching sections via `read_candidate_section` when `read_depth` returns a long profile, verifies verbatim quotes against the inspected excerpts, and returns `ToolResult` (`external_candidate`, `epistemic_status="unverified"`).
 
 ### Slash commands
@@ -157,7 +157,6 @@ Three focused OpenCode commands ship in `.opencode/commands/`:
 | `chunks`, `chunks_fts`, `chunks_vec` | Retrieval chunks (~300–800 tokens), FTS5 index, and embedding vectors |
 | `units` | Cached per-unit reading JSON keyed by `(source_id, unit_index, prompt_version, model)` |
 | `notes` | Metadata, hashes, and staleness tracking for cards, project notes, corpus/manuscript maps |
-| `claims` | Extracted draft claims keyed by draft file, paragraph, type, citations, status, evidence |
 | `knowledge_nodes`, `knowledge_nodes_fts`, `knowledge_nodes_vec` | Derived searchable index rebuilt deterministically from `.rai/ledger/knowledge.jsonl` |
 | `meta` | Schema version (`SCHEMA_VERSION`) and active embedding configuration |
 
@@ -186,7 +185,6 @@ Three focused OpenCode commands ship in `.opencode/commands/`:
 | `cards.py` | Canonical JSON card & project note builders + Markdown renderers |
 | `corpus_map.py` | Single-pass or scikit-learn clustered corpus map builder (JSON + rendered view) |
 | `manuscript.py` | Pandoc / Typst draft parser, canonical JSON chapter/manuscript maps, claims sync |
-| `claims.py` | Canonical JSON claims storage + rendered `.rai/claims.md` view |
 | `candidates.py` | OpenAlex/Unpaywall/arXiv candidate fetching, citation-graph snowballing (`trace_citations`), section extraction, `reading-list.md` rendering |
 | `notes.py` | Read-only formatted views for `read_notes` MCP tool and `rai show` CLI |
 | `pairings.py` | Deterministic co-citation graph across notes, claims, and reports |
