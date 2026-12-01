@@ -59,6 +59,11 @@ def _objections(items: list[dict]) -> str:
         )
         if o["note"]:
             line += f"\n    note: {o['note']}"
+        if o.get("disposition_utterance"):
+            by = f" (recorded by {o['disposition_recorded_by']})"
+            line += f'\n    writer said: "{o["disposition_utterance"]}"' + (
+                by if o.get("disposition_recorded_by") else ""
+            )
         if o["draft_changed_since"] and o["status"] != "open":
             line += "\n    (the draft has changed since this was decided)"
         elif o["draft_changed_since"]:

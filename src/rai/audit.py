@@ -146,6 +146,23 @@ def audit(project: Project) -> AuditReport:
     nodes = list(ks.nodes_state().values())
     records += [("note", n, n.title) for n in nodes]
 
+    # An objection is the Critic's; what the writer made of it is theirs.
+    for a in cs._anchors_state().values():
+        if a.kind != "objection" or a.disposition_provenance is None:
+            continue
+        row = AuditRow(
+            kind="objection disposition",
+            id=a.id,
+            author="writer",
+            recorded_by=a.disposition_recorded_by,
+            writer_utterance=a.disposition_utterance,
+            legacy=a.legacy,
+            summary=" ".join(f"{a.status}: {a.summary_or_claim}".split())[:80],
+        )
+        report.writer_records.append(row)
+        if not a.disposition_utterance.strip():
+            report.unquoted.append(row)
+
     for kind, rec, summary in records:
         if rec.provenance.origin != Origin.WRITER_RECORD:
             continue

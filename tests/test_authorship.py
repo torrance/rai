@@ -98,7 +98,7 @@ def test_nothing_an_agent_authors_is_labelled_a_writer_record(project, fake_olla
     report = audit(project)
     assert {(r.kind, r.id, r.author, r.recorded_by) for r in report.writer_records} == {
         ("decision", "D1", "writer", "peer"),
-        ("objection", "O1", "writer", "critic"),
+        ("objection disposition", "O1", "writer", "critic"),
         ("candidate decision", "C1", "writer", "peer"),
     }
     assert report.ok and report.decisions_without_utterance == []
@@ -174,8 +174,11 @@ def test_old_events_without_authorship_fields_replay_with_sensible_defaults(proj
     assert cand["assessment_provenance"]["origin"] == "agent_memory"
     assert cand["decision_provenance"]["origin"] == "writer_record"
     anchors = cs._anchors_state()
-    assert anchors["O1"].provenance.origin == Origin.WRITER_RECORD  # dismissed
-    assert anchors["O1"].author == "writer"
+    # The objection is the critic's; the writer's dismissal of it is theirs.
+    assert anchors["O1"].author == "critic"
+    assert anchors["O1"].provenance.origin == Origin.AGENT_MEMORY
+    assert anchors["O1"].disposition_provenance.origin == Origin.WRITER_RECORD
+    assert anchors["O2"].disposition_provenance is None  # never resolved
     assert (anchors["O2"].author, anchors["O2"].provenance.origin) == (
         "critic",
         Origin.AGENT_MEMORY,
@@ -360,3 +363,54 @@ def test_ideas_a_model_attributed_to_the_writer_are_listed_for_checking(
     detail = report.model_attributed[0].detail
     assert "attributed to the writer by wrap_recover" in detail
     assert report.ok
+
+
+def test_an_objection_stays_the_critics_whatever_the_writer_does_with_it(
+    project, fake_ollama
+):
+    (project.drafts_dir / "a.md").write_text("# A\n\nText.\n")
+    server = make_server(project)
+    call(server, "raise_objections", file="drafts/a.md",
+         objections=[{"paras": "1", "summary": "weak"}], agent="critic")
+
+    def objection():
+        return CommitmentsStore(project)._anchors_state()["O1"]
+
+    assert objection().disposition_provenance is None
+    steps = [
+        ("will_address", "I'll fix O1 later"),
+        ("answered", "I've dealt with O1"),
+        ("open", "reopen O1, I was wrong"),
+        ("dismissed", "O1 is fine, don't raise it again"),
+    ]
+    for status, said in steps:
+        call(server, "resolve_objection", objection_id="O1", status=status,
+             writer_utterance=said, agent="peer")
+        o = objection()
+        # Whatever the status, the objection is still the critic's point...
+        assert (o.author, o.recorded_by) == ("critic", "critic")
+        assert o.provenance.origin == "agent_memory"
+        # ...and the writer's words about it are kept, with who recorded them.
+        assert o.status == status
+        assert o.disposition_utterance == said and o.disposition_recorded_by == "peer"
+        assert o.disposition_provenance.origin == "writer_record"
+        assert o.disposition_provenance.voice == "writer"
+
+    listed = CommitmentsStore(project).list_objections()[0]
+    assert listed["disposition_utterance"] == "O1 is fine, don't raise it again"
+    from rai.notes import read_notes
+
+    shown = read_notes(project, "objections")
+    assert 'writer said: "O1 is fine, don\'t raise it again"' in shown
+    assert "(recorded by peer)" in shown
+
+    report = audit(project)
+    kinds = {(r.kind, r.id, r.writer_utterance) for r in report.writer_records}
+    assert ("objection disposition", "O1", "O1 is fine, don't raise it again") in kinds
+    assert not any(r.kind == "objection" for r in report.writer_records)
+    # A disposition recorded without their words is listed, not a failure.
+    call(server, "resolve_objection", objection_id="O1", status="open", agent="peer")
+    unquoted = audit(project)
+    ids = [r.id for r in unquoted.unquoted if r.kind == "objection disposition"]
+    assert ids == ["O1"]
+    assert unquoted.ok

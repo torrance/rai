@@ -168,6 +168,12 @@ class DraftAnchor(Authorship):
     # is kept, but worth checking again.
     text_changed_since_check: bool = False
     provenance: Provenance
+    # An objection is the Critic's point; what the writer made of it is theirs.
+    # Kept apart so a later "I'll fix it" or reopening neither hands the objection
+    # to the writer nor loses what they said.
+    disposition_provenance: Provenance | None = None
+    disposition_utterance: str = ""
+    disposition_recorded_by: str = ""
 
 
 class CandidateRecord(Authorship):
@@ -664,7 +670,6 @@ class CommitmentsStore:
     # Draft anchors (objections + claim checks) -------------------------------
     def _anchors_state(self) -> dict[str, DraftAnchor]:
         state: dict[str, DraftAnchor] = {}
-        raised_by: dict[str, dict[str, Any]] = {}
         for e in self._events():
             if e.get("entity") != "anchor":
                 continue
@@ -686,34 +691,23 @@ class CommitmentsStore:
                     provenance=agent_memory_provenance(
                         epistemic_status=EpistemicStatus.SYNTHESIS
                     ),
-                    **(
-                        raised_auth := _authorship(
-                            e, author=Author.CRITIC.value, confirmed=False
-                        )
-                    ),
+                    **_authorship(e, author=Author.CRITIC.value, confirmed=False),
                 )
-                raised_by[aid] = raised_auth
             elif ev == "resolve_objection" and aid in state:
                 anchor = state[aid]
                 anchor.status = str(e.get("status", anchor.status))
                 anchor.note = str(e.get("note", ""))
                 anchor.decided = str(e.get("ts", ""))[:10]
                 anchor.content_hash = str(e.get("file_hash", ""))
-                if anchor.status in {"answered", "dismissed"}:
-                    # The writer's disposition of the objection.
-                    auth = _authorship(e, author=Author.WRITER.value, confirmed=True)
-                    for key, value in auth.items():
-                        setattr(anchor, key, value)
-                    anchor.provenance = provenance_for(
-                        auth["author"], confirmed_by_writer=auth["confirmed_by_writer"]
-                    )
-                else:
-                    # Back to the critic's own point.
-                    for key, value in raised_by.get(aid, {}).items():
-                        setattr(anchor, key, value)
-                    anchor.provenance = agent_memory_provenance(
-                        epistemic_status=EpistemicStatus.SYNTHESIS
-                    )
+                # Whatever the status (dismissed, answered, will_address, or open
+                # again), this is the writer's disposition. The objection itself
+                # stays the Critic's.
+                auth = _authorship(e, author=Author.WRITER.value, confirmed=True)
+                anchor.disposition_utterance = auth["writer_utterance"]
+                anchor.disposition_recorded_by = auth["recorded_by"]
+                anchor.disposition_provenance = provenance_for(
+                    auth["author"], confirmed_by_writer=auth["confirmed_by_writer"]
+                )
             elif ev == "upsert_claim" and aid:
                 carries_check = bool(e.get("evidence")) or (
                     str(e.get("status", "unchecked")) != "unchecked"
@@ -896,6 +890,8 @@ class CommitmentsStore:
                     "note": item.note,
                     "raised": item.raised,
                     "decided": item.decided,
+                    "disposition_utterance": item.disposition_utterance,
+                    "disposition_recorded_by": item.disposition_recorded_by,
                     "hash_when_decided": item.content_hash,
                     "draft_changed_since": bool(current)
                     and current != item.content_hash,
