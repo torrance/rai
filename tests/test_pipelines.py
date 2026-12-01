@@ -1294,3 +1294,25 @@ def test_refresh_after_upgrading_rereads_nothing_but_the_notes_that_changed(buil
     assert "Cards:" not in out.output
     assert "about 0 on the reading model" in out.output
     assert "Corpus map: yes" in out.output
+
+
+def test_a_tag_that_looks_like_a_position_is_not_a_tag(project):
+    project.project_md.write_text(
+        "# T\n\n## Open questions\n"
+        "- [q-pay] How is pay set?\n"
+        "- [q1] Who is deactivated?\n"
+        "- [Q9] Left as written.\n"
+    )
+    questions = cards.open_questions(project)
+    assert questions[0] == ("q-pay", "How is pay set?")
+    # [q1] is not an id: the question keeps its position, Q2, and the tag goes.
+    assert questions[1] == ("Q2", "Who is deactivated?")
+    assert questions[2][0] == "Q3"
+    assert cards.ignored_question_tags(project) == ["q1"]
+    warnings = compute(project).question_warnings
+    assert any("[q1] looks like a position" in w for w in warnings)
+    # A real name is untouched, and no warning appears for it.
+    project.project_md.write_text("# T\n\n## Open questions\n- [q-one] Fine?\n")
+    assert cards.open_questions(project) == [("q-one", "Fine?")]
+    after = compute(project).question_warnings
+    assert not any("looks like a position" in w for w in after)

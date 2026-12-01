@@ -317,6 +317,9 @@ def legacy_project_hash(project: Project) -> str:
 
 
 QUESTION_TAG = re.compile(r"^\[([a-z][a-z0-9-]{1,40})\]\s*")
+# A tag that looks like a position (`q3`) would be indistinguishable from the
+# positional id Q3, and a link to it would silently mean whatever is third.
+POSITIONAL_LOOKING = re.compile(r"q\d+")
 
 
 def open_questions(project: Project) -> list[tuple[str, str]]:
@@ -330,11 +333,24 @@ def open_questions(project: Project) -> list[tuple[str, str]]:
     out: list[tuple[str, str]] = []
     for position, raw in enumerate(_open_question_items(project), start=1):
         tag = QUESTION_TAG.match(raw)
-        if tag:
+        if tag and POSITIONAL_LOOKING.fullmatch(tag.group(1)):
+            # Not accepted as a name: the question keeps its position.
+            out.append((f"Q{position}", raw[tag.end() :].strip()))
+        elif tag:
             out.append((tag.group(1), raw[tag.end() :].strip()))
         else:
             out.append((f"Q{position}", raw))
     return out
+
+
+def ignored_question_tags(project: Project) -> list[str]:
+    """Tags on open questions that look like positions and so are not used."""
+    found = []
+    for raw in _open_question_items(project):
+        tag = QUESTION_TAG.match(raw)
+        if tag and POSITIONAL_LOOKING.fullmatch(tag.group(1)):
+            found.append(tag.group(1))
+    return found
 
 
 def open_question_texts(project: Project) -> list[str]:

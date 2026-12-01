@@ -6,7 +6,12 @@ import json
 import re
 from dataclasses import dataclass, field
 
-from .cards import open_questions, stale_card_details, stale_project_note_details
+from .cards import (
+    ignored_question_tags,
+    open_questions,
+    stale_card_details,
+    stale_project_note_details,
+)
 from .config import Project
 from .corpus_map import corpus_map_stale_reasons
 from .manuscript import (
@@ -30,6 +35,11 @@ def _question_warnings(project: Project, nodes: dict) -> list[str]:
     if not questions:
         return []
     out: list[str] = []
+    for tag in ignored_question_tags(project):
+        out.append(
+            f"The open question tag [{tag}] looks like a position (Q-number) and is "
+            "ignored: choose a name instead, such as [q-autonomy]."
+        )
     ids = [qid for qid, _ in questions]
     if any(re.fullmatch(r"Q\d+", qid) for qid in ids):
         out.append(
