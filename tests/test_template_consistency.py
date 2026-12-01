@@ -13,6 +13,11 @@ AGENTS = TEMPLATE_DIR / ".opencode" / "agents"
 COMMANDS = TEMPLATE_DIR / ".opencode" / "commands"
 
 
+def flat(text):
+    """Text with line wrapping ignored, for checking what the prose says."""
+    return " ".join(text.split())
+
+
 def frontmatter(path):
     match = re.match(r"^---\n(.*?)\n---\n", path.read_text(), re.DOTALL)
     assert match, f"{path.name} has no frontmatter"
@@ -77,7 +82,7 @@ def test_provenance_and_reading_rules_are_in_the_templates():
     agents = (TEMPLATE_DIR / "AGENTS.md").read_text()
     assert "Reading status belongs to the writer only" in agents
     assert "Provenance and epistemic boundaries" in agents
-    peer = (AGENTS / "peer.md").read_text()
+    peer = flat((AGENTS / "peer.md").read_text())
     assert "never call `set_reading_status` for your own reading" in peer
 
 
@@ -238,7 +243,7 @@ def test_outside_search_and_deep_read_go_to_peer_and_critic():
 
 
 def test_peer_is_told_to_search_outside_only_when_asked():
-    text = (AGENTS / "peer.md").read_text()
+    text = flat((AGENTS / "peer.md").read_text())
     assert "## Stay in the library unless asked" in text
     assert "only when the writer asks you to" in text
     assert "Never go looking on your own initiative" in text
@@ -274,7 +279,81 @@ def test_remember_and_wrap_return_note_writing_to_the_conversational_agent():
     wrap = (COMMANDS / "wrap.md").read_text()
     assert "keep, edit or skip" in wrap and "at most three" in wrap
     assert "Do NOT create" not in wrap and "/remember" in wrap
-    peer = (AGENTS / "peer.md").read_text()
+    peer = flat((AGENTS / "peer.md").read_text())
     # The two no longer disagree about creating notes at /wrap.
     assert "during `/wrap`" not in peer
     assert "keeps a proposal at the end of `/wrap`" in peer
+
+
+RECORDING_TOOLS = {
+    "peer": [
+        "update_claim", "resolve_objection", "record_decision", "revoke_decision",
+        "set_reading_status", "save_candidate", "save_candidates", "decide_candidate",
+        "save_note", "save_notes", "revise_note", "set_note_status", "wrap_session",
+        "tend_memory",
+    ],
+    "critic": [
+        "raise_objections", "resolve_objection", "record_decision",
+        "revoke_decision", "set_reading_status", "save_candidate", "save_candidates",
+        "decide_candidate", "wrap_session",
+    ],
+}
+
+
+def test_each_agent_is_told_about_every_recording_tool_it_may_use():
+    for name, tools in RECORDING_TOOLS.items():
+        text = (AGENTS / f"{name}.md").read_text()
+        allowed = {
+            r["action"]
+            for r in frontmatter(AGENTS / f"{name}.md")["permissions"]
+            if r["effect"] == "allow"
+        }
+        for tool in tools:
+            assert f"rai_{tool}" in allowed, f"{name} cannot call {tool}"
+            assert f"`{tool}`" in text or f"`{tool}(" in text, f"{name} not told {tool}"
+        assert f'agent="{name}"' in text and "writer_utterance" in text
+
+
+def test_agent_prompts_do_not_leak_implementation_vocabulary():
+    texts = [(TEMPLATE_DIR / "AGENTS.md").read_text()]
+    texts += [p.read_text() for p in AGENTS.glob("*.md")]
+    texts += [p.read_text() for p in COMMANDS.glob("*.md")]
+    for text in texts:
+        body = text.split("\n---\n", 1)[-1]
+        for word in ("[models]", "ToolResult", "Plane 1", "Plane 2", "ContextCompiler"):
+            assert word not in body, word
+
+
+def test_the_critic_may_wrap_but_not_write_other_notes():
+    critic = flat((AGENTS / "critic.md").read_text())
+    allowed = {
+        r["action"]
+        for r in frontmatter(AGENTS / "critic.md")["permissions"]
+        if r["effect"] == "allow"
+    }
+    assert "rai_wrap_session" in allowed
+    assert not allowed & {"rai_save_note", "rai_save_notes", "rai_revise_note"}
+    assert "the only working note you may create" in critic
+    assert "never create or revise them" in critic
+
+
+def test_the_old_craft_guidance_is_back():
+    peer = flat((AGENTS / "peer.md").read_text())
+    for phrase in (
+        "Citation counts favour older work",
+        "which sources are not worth the writer's time",
+        "These are seeds",
+        "best first",
+        "A status reports what the library says, not a verdict on the argument",
+        "is shortlisted",
+        "is dismissed with their reason",
+    ):
+        assert phrase in peer, phrase
+    critic = flat((AGENTS / "critic.md").read_text())
+    for phrase in (
+        "Say when an objection is your own",
+        "Remind the writer briefly of any that are `will_address`",
+        "is `dismissed`",
+        "is `answered`",
+    ):
+        assert phrase in critic, phrase
