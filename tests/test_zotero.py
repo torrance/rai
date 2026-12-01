@@ -167,3 +167,58 @@ def test_annotations_come_from_the_attachment_and_notes_from_the_item(tmp_path):
     z2 = make_client(tmp_path / "again", [])
     items = z2.items(collection="Review")
     assert items[0].attachment_key == "ATT1"
+
+
+def _paging_client(tmp_path, children_by_parent, default_limit=25):
+    """A local API that, like the web API, returns only `default_limit` rows unless
+    a `limit` is given (at most 100), and honours `start`."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if not path.endswith("/children"):
+            return httpx.Response(404)
+        parent = path.split("/")[-2]
+        rows = children_by_parent.get(parent, [])
+        limit = min(int(request.url.params.get("limit", default_limit)), 100)
+        start = int(request.url.params.get("start", 0))
+        return httpx.Response(200, json=rows[start : start + limit])
+
+    z = Zotero(ZoteroSettings(data_dir=str(tmp_path / "Zotero")))
+    z.client = httpx.Client(transport=httpx.MockTransport(handler))
+    return z
+
+
+def test_a_heavily_annotated_pdf_is_not_truncated_at_the_default_page_size(tmp_path):
+    marks = [
+        {"key": f"AN{i}", "data": {"itemType": "annotation", "annotationText": f"t{i}"}}
+        for i in range(130)
+    ]
+    notes = [
+        {"key": f"N{i}", "data": {"itemType": "note", "note": f"<p>{i}</p>"}}
+        for i in range(40)
+    ]
+    z = _paging_client(tmp_path, {"ATT1": marks, "AAA": notes})
+    assert len(z.annotations("ATT1")) == 130
+    assert len(z.child_notes("AAA")) == 40
+
+
+def test_the_attachment_is_found_even_after_many_other_children(tmp_path):
+    storage = tmp_path / "Zotero" / "storage" / "PDFKEY"
+    storage.mkdir(parents=True)
+    (storage / "book.pdf").write_bytes(b"%PDF-1.4")
+    notes = [
+        {"key": f"N{i}", "data": {"itemType": "note", "note": "x"}} for i in range(60)
+    ]
+    pdf = {
+        "key": "PDFKEY",
+        "data": {
+            "itemType": "attachment",
+            "key": "PDFKEY",
+            "linkMode": "imported_file",
+            "contentType": "application/pdf",
+            "filename": "book.pdf",
+        },
+    }
+    z = _paging_client(tmp_path, {"AAA": [*notes, pdf]})
+    path, note, key = z._best_file("AAA")
+    assert path == storage / "book.pdf" and note == "" and key == "PDFKEY"

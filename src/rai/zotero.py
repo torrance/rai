@@ -130,7 +130,7 @@ class Zotero:
         """
         return [
             {**c["data"], "key": c["data"].get("key") or c.get("key", "")}
-            for c in self._get(f"/items/{attachment_key}/children")
+            for c in self._paged(f"/items/{attachment_key}/children", [])
             if c["data"].get("itemType") == "annotation"
         ]
 
@@ -138,12 +138,14 @@ class Zotero:
         """Notes the writer attached to an item (HTML in ``note``)."""
         return [
             {**c["data"], "key": c["data"].get("key") or c.get("key", "")}
-            for c in self._get(f"/items/{item_key}/children")
+            for c in self._paged(f"/items/{item_key}/children", [])
             if c["data"].get("itemType") == "note"
         ]
 
     def _best_file(self, key: str) -> tuple[Path | None, str, str]:
-        children = self._get(f"/items/{key}/children")
+        # Paged: the local API may apply the web API's default limit of 25, and a
+        # heavily annotated item has many children.
+        children = self._paged(f"/items/{key}/children", [])
         attachments = [
             c["data"] for c in children if c["data"].get("itemType") == "attachment"
         ]
