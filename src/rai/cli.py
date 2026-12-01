@@ -354,14 +354,26 @@ def sync(
         bool, typer.Option(help="Overwrite generated files you've edited by hand")
     ] = False,
     all_projects: Annotated[
-        bool, typer.Option("--all", help="Every project in projects/")
+        bool,
+        typer.Option(
+            "--all",
+            help="Every project in your writing folder, the rai folder or "
+            "rai/projects/",
+        ),
     ] = False,
 ) -> None:
     """Re-render opencode.jsonc, agent models and the git hook from the settings."""
     if all_projects:
-        roots = sorted(p.parent for p in PROJECTS_DIR.glob("*/rai.toml"))
+        # Projects live beside the rai folder (the README's layout), inside it, or in
+        # rai/projects/. De-duplicated by real path.
+        found = {
+            p.parent.resolve()
+            for base in (HARNESS_ROOT.parent, HARNESS_ROOT, PROJECTS_DIR)
+            for p in base.glob("*/rai.toml")
+        }
+        roots = sorted(found)
         if not roots:
-            say("No projects in projects/.")
+            say("No projects found beside or inside the rai folder.")
             return
     else:
         roots = [_project().root]
