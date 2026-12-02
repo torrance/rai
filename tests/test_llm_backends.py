@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 
 import httpx
 import pytest
@@ -49,6 +50,91 @@ def test_payloads_match_the_provider(project):
     assert remote["response_format"]["json_schema"]["schema"] == schema
     assert "format" not in remote and "think" not in remote
     assert remote["temperature"] == 0.2
+
+
+def test_usage_reads_both_backend_shapes():
+    local = llm._usage(
+        {
+            "prompt_eval_count": 12,
+            "eval_count": 34,
+            "total_duration": 2_500_000_000,
+            "load_duration": 500_000_000,
+        },
+        parse_ref("ollama/model"),
+    )
+    assert local == {
+        "prompt_eval_count": 12,
+        "eval_count": 34,
+        "total_duration_s": 2.5,
+        "load_duration_s": 0.5,
+    }
+    remote = llm._usage(
+        {"usage": {"prompt_tokens": 5, "completion_tokens": 7}},
+        parse_ref("opencode-go/model"),
+    )
+    assert remote == {"prompt_tokens": 5, "completion_tokens": 7}
+    assert llm._usage({"usage": None}, parse_ref("opencode-go/model")) == {}
+    assert llm._usage(
+        {"total_duration": "unknown"}, parse_ref("ollama/model")
+    ) == {"total_duration": "unknown"}
+
+
+def test_post_logs_status_and_transport_failure(project, monkeypatch, caplog):
+    project.models.reading = "opencode-go/model"
+    monkeypatch.setenv("OPENCODE_API_KEY", "test-key")
+
+    class Client:
+        def __init__(self, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def post(self, url, json, headers):
+            return Response(200, {})
+
+    monkeypatch.setattr("rai.llm.httpx.Client", Client)
+    with caplog.at_level(logging.INFO, logger="rai.llm"):
+        llm._post(project, {"messages": []}, "reading")
+    assert "HTTP 200 in" in caplog.text
+
+    caplog.clear()
+
+    class BadRequest(Client):
+        def post(self, url, json, headers):
+            return Response(400, {})
+
+    monkeypatch.setattr("rai.llm.httpx.Client", BadRequest)
+    with caplog.at_level(logging.INFO, logger="rai.llm"):
+        llm._post(project, {"messages": []}, "reading")
+    assert any(
+        record.levelno == logging.WARNING and "HTTP 400" in record.getMessage()
+        for record in caplog.records
+    )
+
+    caplog.clear()
+    with caplog.at_level(logging.INFO, logger="rai.llm"):
+        llm._post(project, {"messages": [], "response_format": {}}, "reading")
+    assert any(
+        record.levelno == logging.INFO
+        and "rejected response_format" in record.getMessage()
+        for record in caplog.records
+    )
+
+    caplog.clear()
+
+    class Failing(Client):
+        def post(self, url, json, headers):
+            raise httpx.ReadTimeout("slow")
+
+    monkeypatch.setattr("rai.llm.httpx.Client", Failing)
+    with caplog.at_level(logging.INFO, logger="rai.llm"):
+        with pytest.raises(llm.LLMError, match="Could not reach"):
+            llm._post(project, {"messages": []}, "reading")
+    assert "request failed after" in caplog.text
 
 
 def test_go_key_accepts_either_environment_name(monkeypatch):
@@ -110,6 +196,46 @@ def test_go_schema_rejection_falls_back_to_prompted_json(project, monkeypatch):
     assert len(calls) == 2
     assert "response_format" not in calls[1]
     assert "JSON only" in calls[1]["messages"][-1]["content"]
+
+
+def test_chat_json_logs_retries_and_token_usage(project, monkeypatch, caplog):
+    project.models.reading = "opencode-go/model"
+    replies = [
+        go_reply("not JSON"),
+        Response(
+            200,
+            {
+                "choices": [{"message": {"content": '{"ok": true}'}}],
+                "usage": {
+                    "prompt_tokens": 120,
+                    "completion_tokens": 30,
+                    "total_tokens": 150,
+                },
+            },
+        ),
+    ]
+    monkeypatch.setattr(llm, "_post", lambda p, payload, stage: replies.pop(0))
+    with caplog.at_level(logging.INFO, logger="rai.llm"):
+        assert llm.chat_json(
+            project, "s", "u", {"type": "object"}, stage="reading"
+        ) == {"ok": True}
+    logged = caplog.text
+    assert "attempt 1/2 returned invalid JSON" in logged
+    assert "ok in" in logged and "2 attempt(s)" in logged
+    assert "prompt_tokens" in logged and "total_tokens" in logged
+
+
+def test_chat_json_logs_terminal_failure(project, monkeypatch, caplog):
+    project.models.reading = "ollama/model"
+    monkeypatch.setattr(
+        llm, "_post", lambda p, payload, stage: ollama_reply("not JSON")
+    )
+    with caplog.at_level(logging.INFO, logger="rai.llm"):
+        with pytest.raises(llm.LLMError, match="did not return valid JSON"):
+            llm.chat_json(
+                project, "s", "u", {"type": "object"}, retries=0, stage="reading"
+            )
+    assert "failed after" in caplog.text
 
 
 def test_chat_json_accepts_a_fenced_reply(project, monkeypatch):

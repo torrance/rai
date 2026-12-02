@@ -829,8 +829,10 @@ def build_card(
         output = chat_json(
             project, system_unit, user, UNIT_SCHEMA, think=True, stage="reading"
         )
+        model_elapsed = time.monotonic() - started
         output, ok, dropped = check_unit(store, source["id"], unit, output)
         elapsed = time.monotonic() - started
+        check_elapsed = elapsed - model_elapsed
         checked += ok
         dropped_total += dropped
         output["_unit"] = {"title": unit["title"], "loc": unit["loc_label"]}
@@ -852,7 +854,8 @@ def build_card(
         store.conn.commit()
         say(
             f"    {ok} locations verified, {dropped} dropped "
-            f"({elapsed:.1f}s)"
+            f"({elapsed:.1f}s model+check: model {model_elapsed:.1f}s, "
+            f"check {check_elapsed:.2f}s)"
         )
     store.conn.execute(
         "DELETE FROM units WHERE source_id=? AND unit_no>=?", (source["id"], len(units))

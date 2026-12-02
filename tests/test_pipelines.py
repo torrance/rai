@@ -1,6 +1,7 @@
 """Cards, maps, manuscript and briefing with a scripted stand-in for the model."""
 
 import json
+import re
 import shutil
 
 import pytest
@@ -167,9 +168,11 @@ def test_card_drops_bad_locations_and_quotes(project, scripted):
     assert "hallucinated in the combine step" not in text
     assert "Bogus part" not in text
     assert any(
-        "locations verified" in message
-        and "dropped" in message
-        and message.rstrip().endswith("s)")
+        re.search(
+            r"locations verified, \d+ dropped "
+            r"\(\d+\.\ds model\+check: model \d+\.\ds, check \d+\.\d\ds\)",
+            message,
+        )
         for message in messages
     )
     unit = store.conn.execute("SELECT output_json FROM units").fetchone()[0]

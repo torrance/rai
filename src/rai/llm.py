@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import re
+import time
 from typing import Any
 
 import httpx
@@ -25,6 +27,16 @@ from .config import (
     ollama_host,
     opencode_go_key,
     parse_ref,
+)
+
+log = logging.getLogger("rai.llm")
+
+_OLLAMA_TOKEN_FIELDS = ("prompt_eval_count", "eval_count")
+_OLLAMA_DURATION_FIELDS = (
+    "total_duration",
+    "load_duration",
+    "prompt_eval_duration",
+    "eval_duration",
 )
 
 
@@ -107,24 +119,76 @@ def _headers(project: Project, stage: str) -> dict[str, str]:
     }
 
 
+def _usage(data: dict[str, Any], ref: ModelRef) -> dict[str, Any]:
+    """Token counts and timings a backend reports, if it reports any."""
+    if ref.provider == "ollama":
+        usage = {
+            key: data[key] for key in _OLLAMA_TOKEN_FIELDS if data.get(key) is not None
+        }
+        for key in _OLLAMA_DURATION_FIELDS:
+            value = data.get(key)
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                usage[f"{key}_s"] = round(value / 1_000_000_000, 2)
+            elif value is not None:
+                usage[key] = value
+        return usage
+    usage = data.get("usage")
+    return usage if isinstance(usage, dict) else {}
+
+
 def _post(project: Project, payload: dict[str, Any], stage: str) -> httpx.Response:
     ref = stage_ref(project, stage)
+    if ref.provider not in {"ollama", "opencode-go"}:
+        raise LLMError(f"No chat backend for provider {ref.provider!r}.")
+    started = time.monotonic()
     try:
         if ref.provider == "ollama":
             with httpx.Client(timeout=None) as client:
-                return client.post(f"{ollama_host(project)}/api/chat", json=payload)
-        if ref.provider == "opencode-go":
+                response = client.post(f"{ollama_host(project)}/api/chat", json=payload)
+        else:
             with httpx.Client(timeout=300) as client:
-                return client.post(
+                response = client.post(
                     OPENCODE_GO_CHAT_URL,
                     json=payload,
                     headers=_headers(project, stage),
                 )
     except httpx.HTTPError as exc:
+        log.warning(
+            "chat %s %s: request failed after %.1fs: %s",
+            stage,
+            ref,
+            time.monotonic() - started,
+            exc,
+        )
         raise LLMError(
             f"Could not reach the {stage} model {ref} ({ref.provider}): {exc}"
         ) from exc
-    raise LLMError(f"No chat backend for provider {ref.provider!r}.")
+    elapsed = time.monotonic() - started
+    schema_rejected = (
+        response.status_code in {400, 404, 422}
+        and ref.provider == "opencode-go"
+        and "response_format" in payload
+    )
+    if response.status_code == 200:
+        log.info("chat %s %s: HTTP 200 in %.1fs", stage, ref, elapsed)
+    elif schema_rejected:
+        log.info(
+            "chat %s %s: HTTP %s rejected response_format in %.1fs; "
+            "retrying without it",
+            stage,
+            ref,
+            response.status_code,
+            elapsed,
+        )
+    else:
+        log.warning(
+            "chat %s %s: HTTP %s in %.1fs",
+            stage,
+            ref,
+            response.status_code,
+            elapsed,
+        )
+    return response
 
 
 def _payload(
@@ -186,6 +250,9 @@ def _content(response: httpx.Response, ref: ModelRef, stage: str) -> str:
             f"The {stage} model {ref} ({ref.provider}) returned an unexpected "
             "response shape."
         )
+    usage = _usage(data, ref)
+    if usage:
+        log.info("chat %s %s: usage %s", stage, ref, usage)
     if ref.provider == "ollama":
         message = data.get("message")
         content = message.get("content") if isinstance(message, dict) else None
@@ -287,7 +354,8 @@ def chat_json(
 ) -> dict[str, Any]:
     """Structured call; retries once if the reply isn't valid JSON."""
     last_error: Exception | None = None
-    for _ in range(retries + 1):
+    started = time.monotonic()
+    for attempt in range(retries + 1):
         text = chat(
             project,
             system,
@@ -298,11 +366,34 @@ def chat_json(
             stage=stage,
         )
         try:
-            return _loads(text)
+            result = _loads(text)
         except json.JSONDecodeError as exc:
             last_error = exc
+            log.warning(
+                "chat_json %s: attempt %d/%d returned invalid JSON after %.1fs",
+                stage,
+                attempt + 1,
+                retries + 1,
+                time.monotonic() - started,
+            )
             user = (
                 user
                 + "\n\nYour previous reply was not valid JSON. Reply with JSON only."
             )
+        else:
+            log.log(
+                logging.INFO if attempt else logging.DEBUG,
+                "chat_json %s: ok in %.1fs after %d attempt(s)",
+                stage,
+                time.monotonic() - started,
+                attempt + 1,
+            )
+            return result
+    log.warning(
+        "chat_json %s: failed after %.1fs and %d attempt(s): %s",
+        stage,
+        time.monotonic() - started,
+        retries + 1,
+        last_error,
+    )
     raise LLMError(f"The {stage} model did not return valid JSON: {last_error}")
