@@ -266,6 +266,9 @@ class Limits:
     unit_min_tokens: int = 5000
     unit_max_tokens: int = 40000
     single_unit_tokens: int = 60000
+    # How many card units may be read at once. Their results are still checked
+    # and stored in unit order, so the combined card is unchanged.
+    unit_read_workers: int = 4
     candidate_max_tokens: int = 60000
     search_results: int = 8
     corpus_single_pass_cards: int = 40
@@ -524,6 +527,8 @@ def _validate(project: Project) -> None:
         problems.append("[models] num_ctx must be 0 (server default) or positive")
     if m.embedding_dims <= 0:
         problems.append("[models] embedding_dims must be positive")
+    if project.limits.unit_read_workers < 1:
+        problems.append("[limits] unit_read_workers must be at least 1")
     if project.opencode.provider not in MODEL_PROVIDERS:
         problems.append(
             f"[opencode] provider must be one of {', '.join(MODEL_PROVIDERS)}"

@@ -18,6 +18,7 @@ import json
 import re
 import time
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -765,6 +766,21 @@ def _combine_units(
     return card or {}
 
 
+def _read_unit(
+    project: Project, system: str, user: str
+) -> tuple[dict[str, Any], float]:
+    """Read one unit and return its output and the model's share of the time.
+
+    This is the only part of a unit read that runs in a worker thread. It
+    touches no database connection and no mutable module state.
+    """
+    started = time.monotonic()
+    output = chat_json(
+        project, system, user, UNIT_SCHEMA, think=True, stage="reading"
+    )
+    return output, time.monotonic() - started
+
+
 def build_card(
     project: Project,
     store: Store,
@@ -789,8 +805,9 @@ def build_card(
     system_unit = load_prompt(
         "card_unit_primary" if unit_kind == "unit_primary" else "card_unit"
     )
-    outputs: list[dict[str, Any]] = []
+    outputs_by_unit: dict[int, dict[str, Any]] = {}
     checked = dropped_total = 0
+    jobs: list[tuple[int, dict[str, Any], str]] = []
     for n, unit in enumerate(units):
         cached = store.conn.execute(
             "SELECT * FROM units WHERE source_id=? AND unit_no=?", (source["id"], n)
@@ -804,13 +821,9 @@ def build_card(
             and cached["last_block"] == unit["last_block"]
         ):
             cached_output = json.loads(cached["output_json"])
-            outputs.append(cached_output)
+            outputs_by_unit[n] = cached_output
             checked += _entry_count(cached_output)
             continue
-        say(
-            f"  reading unit {n + 1}/{len(units)}: "
-            f"{unit['title']} ({unit['loc_label']})"
-        )
         user = (
             f"Source: {_source_header(source)}\n"
             f"Unit {n + 1} of {len(units)}: {unit['title']} ({unit['loc_label']})\n"
@@ -825,38 +838,82 @@ def build_card(
                 loc=unit["loc_label"],
             )
         )
-        started = time.monotonic()
-        output = chat_json(
-            project, system_unit, user, UNIT_SCHEMA, think=True, stage="reading"
-        )
-        model_elapsed = time.monotonic() - started
-        output, ok, dropped = check_unit(store, source["id"], unit, output)
-        elapsed = time.monotonic() - started
-        check_elapsed = elapsed - model_elapsed
-        checked += ok
-        dropped_total += dropped
-        output["_unit"] = {"title": unit["title"], "loc": unit["loc_label"]}
-        outputs.append(output)
-        store.conn.execute(
-            "INSERT OR REPLACE INTO units(source_id, unit_no, first_block, last_block, "
-            "title, output_json, prompt_version, model) VALUES(?,?,?,?,?,?,?,?)",
-            (
-                source["id"],
-                n,
-                unit["first_block"],
-                unit["last_block"],
-                unit["title"],
-                json.dumps(output),
-                unit_cache_version(unit_kind, role),
-                model_identity(project.models.reading),
-            ),
-        )
-        store.conn.commit()
-        say(
-            f"    {ok} locations verified, {dropped} dropped "
-            f"({elapsed:.1f}s model+check: model {model_elapsed:.1f}s, "
-            f"check {check_elapsed:.2f}s)"
-        )
+        jobs.append((n, unit, user))
+
+    if jobs:
+        workers = min(len(jobs), max(1, project.limits.unit_read_workers))
+        if len(jobs) > 1:
+            say(f"  reading {len(jobs)} units, up to {workers} at once")
+        for n, unit, _user in jobs:
+            say(
+                f"  reading unit {n + 1}/{len(units)}: "
+                f"{unit['title']} ({unit['loc_label']})"
+            )
+
+        def read_results():
+            # Only the model call runs in a worker. The SQLite connection,
+            # check_unit, and cache writes stay on this thread, and results are
+            # yielded in unit order so the combined card is unchanged.
+            if len(jobs) == 1:
+                n, unit, user = jobs[0]
+                output, model_elapsed = _read_unit(project, system_unit, user)
+                yield n, unit, output, model_elapsed
+                return
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                try:
+                    futures = {
+                        n: pool.submit(_read_unit, project, system_unit, user)
+                        for n, _unit, user in jobs
+                    }
+                    for n, unit, _user in jobs:
+                        try:
+                            output, model_elapsed = futures[n].result()
+                        except Exception as exc:
+                            exc.add_note(
+                                f"while reading unit {n + 1}/{len(units)} "
+                                f"({unit['title']})"
+                            )
+                            raise
+                        yield n, unit, output, model_elapsed
+                except BaseException:
+                    # One failed unit should not spend tokens on every unit
+                    # still queued behind it. In-flight calls finish; queued
+                    # ones are cancelled.
+                    pool.shutdown(wait=False, cancel_futures=True)
+                    raise
+
+        for n, unit, output, model_elapsed in read_results():
+            check_started = time.monotonic()
+            output, ok, dropped = check_unit(store, source["id"], unit, output)
+            check_elapsed = time.monotonic() - check_started
+            checked += ok
+            dropped_total += dropped
+            output["_unit"] = {"title": unit["title"], "loc": unit["loc_label"]}
+            outputs_by_unit[n] = output
+            store.conn.execute(
+                "INSERT OR REPLACE INTO units"
+                "(source_id, unit_no, first_block, last_block, title, output_json, "
+                "prompt_version, model) VALUES(?,?,?,?,?,?,?,?)",
+                (
+                    source["id"],
+                    n,
+                    unit["first_block"],
+                    unit["last_block"],
+                    unit["title"],
+                    json.dumps(output),
+                    unit_cache_version(unit_kind, role),
+                    model_identity(project.models.reading),
+                ),
+            )
+            store.conn.commit()
+            total_elapsed = model_elapsed + check_elapsed
+            say(
+                f"    unit {n + 1}/{len(units)}: {ok} locations verified, "
+                f"{dropped} dropped ({total_elapsed:.1f}s model+check: "
+                f"model {model_elapsed:.1f}s, check {check_elapsed:.2f}s)"
+            )
+
+    outputs = [outputs_by_unit[n] for n in range(len(units))]
     store.conn.execute(
         "DELETE FROM units WHERE source_id=? AND unit_no>=?", (source["id"], len(units))
     )

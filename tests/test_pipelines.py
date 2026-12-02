@@ -3,6 +3,7 @@
 import json
 import re
 import shutil
+import threading
 
 import pytest
 
@@ -169,7 +170,7 @@ def test_card_drops_bad_locations_and_quotes(project, scripted):
     assert "Bogus part" not in text
     assert any(
         re.search(
-            r"locations verified, \d+ dropped "
+            r"unit \d+/\d+: \d+ locations verified, \d+ dropped "
             r"\(\d+\.\ds model\+check: model \d+\.\ds, check \d+\.\d\ds\)",
             message,
         )
@@ -223,6 +224,301 @@ def test_card_drops_bad_locations_and_quotes(project, scripted):
 
     results = check_quotes(project)
     assert results and all(r.status == "exact" for r in results)
+    store.close()
+
+
+def _three_unit_source(project):
+    project.project_md.write_text("# T\n\n## Open questions\n- Is it flexible?\n")
+    (project.sources_local_dir / "r.md").write_text(SAMPLE)
+    (project.sources_local_dir / "r.md.yaml").write_text("cite_key: writer2024\n")
+    ingest_local(project, say=lambda _: None)
+    store = Store(project)
+    return store, store.source("writer2024")
+
+
+def _three_units(blocks, *_limits):
+    size = max(1, len(blocks) // 3)
+    parts = [blocks[:size], blocks[size : 2 * size], blocks[2 * size :]]
+    return [
+        {
+            "first_block": part[0]["seq"],
+            "last_block": part[-1]["seq"],
+            "title": f"U{n}",
+            "loc_label": f"part {n}",
+            "blocks": list(part),
+        }
+        for n, part in enumerate(parts, start=1)
+    ]
+
+
+def _unit_output(number):
+    return {
+        "summary": f"unit {number}",
+        "claims": [],
+        "concepts": [],
+        "passages": [],
+        "interlocutors": [],
+        "limits": [],
+    }
+
+
+def _combined_card():
+    return {
+        "thesis": "t",
+        "structure": [],
+        "concepts": [],
+        "claims": [],
+        "passages": [],
+        "interlocutors": [],
+        "limits": [],
+    }
+
+
+def test_unit_reads_run_concurrently_but_keep_their_order(
+    project, scripted, monkeypatch
+):
+    store, source = _three_unit_source(project)
+    project.limits.unit_read_workers = 3
+
+    monkeypatch.setattr(cards, "make_units", _three_units)
+    checked_units: list[str] = []
+
+    def check(store, source_id, unit, output):
+        checked_units.append(unit["title"])
+        return output, 1, 0
+
+    monkeypatch.setattr(cards, "check_unit", check)
+    monkeypatch.setattr(cards, "_index_card", lambda *args, **kwargs: None)
+    monkeypatch.setattr(cards, "build_project_note", lambda *args, **kwargs: None)
+
+    barrier = threading.Barrier(3, timeout=5)
+    unit3_done = threading.Event()
+    unit2_done = threading.Event()
+    threads: list[str] = []
+
+    def read_unit(project, system, user, schema, think=True, retries=1, *, stage=""):
+        match = re.search(r"Unit (\d+) of 3", user)
+        assert match is not None
+        number = int(match.group(1))
+        threads.append(threading.current_thread().name)
+        barrier.wait()
+        # Finish 3, then 2, then 1: results are consumed in unit order even
+        # though the model calls complete out of order.
+        if number == 1:
+            assert unit2_done.wait(5)
+        elif number == 2:
+            assert unit3_done.wait(5)
+        if number == 3:
+            unit3_done.set()
+        elif number == 2:
+            unit2_done.set()
+        return _unit_output(number)
+
+    monkeypatch.setattr(cards, "chat_json", read_unit)
+    summaries: list[str] = []
+
+    def combine(project, source, outputs, say=print):
+        summaries.extend(output["summary"] for output in outputs)
+        return _combined_card()
+
+    monkeypatch.setattr(cards, "_combine_units", combine)
+    messages: list[str] = []
+    cards.build_card(project, store, source, say=messages.append)
+
+    assert summaries == ["unit 1", "unit 2", "unit 3"]
+    assert len(set(threads)) == 3
+    assert checked_units == ["U1", "U2", "U3"]
+    starts = [m for m in messages if "reading unit" in m]
+    results = [m for m in messages if "locations verified" in m]
+    assert [re.search(r"reading unit (\d+)/", m).group(1) for m in starts] == [
+        "1",
+        "2",
+        "3",
+    ]
+    assert [re.search(r"unit (\d+)/", m).group(1) for m in results] == ["1", "2", "3"]
+    first_result = messages.index(results[0])
+    assert messages.index(starts[-1]) < first_result
+    assert not any("reading unit" in m for m in messages[first_result:])
+    rows = store.conn.execute(
+        "SELECT output_json FROM units WHERE source_id=? ORDER BY unit_no",
+        (source["id"],),
+    ).fetchall()
+    assert [json.loads(row["output_json"])["summary"] for row in rows] == summaries
+    store.close()
+
+
+def test_a_cached_unit_is_not_read_again_and_order_is_kept(
+    project, scripted, monkeypatch
+):
+    store, source = _three_unit_source(project)
+    project.limits.unit_read_workers = 2
+    monkeypatch.setattr(cards, "make_units", _three_units)
+    monkeypatch.setattr(
+        cards, "check_unit", lambda store, source_id, unit, output: (output, 1, 0)
+    )
+    monkeypatch.setattr(cards, "_index_card", lambda *args, **kwargs: None)
+    monkeypatch.setattr(cards, "build_project_note", lambda *args, **kwargs: None)
+
+    calls: list[int] = []
+
+    def read_unit(project, system, user, schema, think=True, retries=1, *, stage=""):
+        match = re.search(r"Unit (\d+) of 3", user)
+        assert match is not None
+        number = int(match.group(1))
+        calls.append(number)
+        return _unit_output(number)
+
+    monkeypatch.setattr(cards, "chat_json", read_unit)
+    summaries: list[str] = []
+
+    def combine(project, source, outputs, say=print):
+        summaries.extend(output["summary"] for output in outputs)
+        return _combined_card()
+
+    monkeypatch.setattr(cards, "_combine_units", combine)
+    cards.build_card(project, store, source, say=lambda _: None)
+    assert sorted(calls) == [1, 2, 3]
+
+    store.conn.execute(
+        "DELETE FROM units WHERE source_id=? AND unit_no=1", (source["id"],)
+    )
+    store.conn.commit()
+    calls.clear()
+    summaries.clear()
+    cards.build_card(project, store, source, say=lambda _: None)
+
+    assert calls == [2]
+    assert summaries == ["unit 1", "unit 2", "unit 3"]
+    store.close()
+
+
+def test_unit_read_worker_limit_bounds_concurrency(project, scripted, monkeypatch):
+    store, source = _three_unit_source(project)
+    project.limits.unit_read_workers = 2
+    monkeypatch.setattr(cards, "make_units", _three_units)
+    monkeypatch.setattr(
+        cards, "check_unit", lambda store, source_id, unit, output: (output, 1, 0)
+    )
+    monkeypatch.setattr(cards, "_index_card", lambda *args, **kwargs: None)
+    monkeypatch.setattr(cards, "build_project_note", lambda *args, **kwargs: None)
+
+    real_executor = cards.ThreadPoolExecutor
+    seen_workers: list[int] = []
+
+    def executor(max_workers):
+        seen_workers.append(max_workers)
+        return real_executor(max_workers=max_workers)
+
+    monkeypatch.setattr(cards, "ThreadPoolExecutor", executor)
+    started = threading.Barrier(2, timeout=5)
+    calls = active = peak = 0
+    lock = threading.Lock()
+
+    def read_unit(project, system, user, schema, think=True, retries=1, *, stage=""):
+        nonlocal calls, active, peak
+        match = re.search(r"Unit (\d+) of 3", user)
+        assert match is not None
+        with lock:
+            calls += 1
+            first_two = calls <= 2
+            active += 1
+            peak = max(peak, active)
+        if first_two:
+            # Both workers must be inside a read at the same time; with only
+            # one worker this times out instead of passing by accident.
+            started.wait()
+        with lock:
+            active -= 1
+        return _unit_output(int(match.group(1)))
+
+    monkeypatch.setattr(cards, "chat_json", read_unit)
+    monkeypatch.setattr(
+        cards, "_combine_units", lambda *args, **kwargs: _combined_card()
+    )
+    cards.build_card(project, store, source, say=lambda _: None)
+
+    assert seen_workers == [2]
+    assert peak == 2
+    store.close()
+
+
+def test_a_failed_unit_read_reports_which_unit_failed(project, scripted, monkeypatch):
+    store, source = _three_unit_source(project)
+    project.limits.unit_read_workers = 1
+    monkeypatch.setattr(cards, "make_units", _three_units)
+    monkeypatch.setattr(
+        cards, "check_unit", lambda store, source_id, unit, output: (output, 1, 0)
+    )
+    monkeypatch.setattr(cards, "_index_card", lambda *args, **kwargs: None)
+    monkeypatch.setattr(cards, "build_project_note", lambda *args, **kwargs: None)
+
+    def read_unit(project, system, user, schema, think=True, retries=1, *, stage=""):
+        match = re.search(r"Unit (\d+) of 3", user)
+        assert match is not None
+        number = int(match.group(1))
+        if number == 1:
+            raise RuntimeError("model failed")
+        return _unit_output(number)
+
+    monkeypatch.setattr(cards, "chat_json", read_unit)
+    with pytest.raises(RuntimeError, match="model failed") as err:
+        cards.build_card(project, store, source, say=lambda _: None)
+
+    notes = getattr(err.value, "__notes__", [])
+    assert any("while reading unit 1/3 (U1)" in note for note in notes)
+    store.close()
+
+
+def test_a_failed_unit_read_cancels_the_units_queued_behind_it(
+    project, scripted, monkeypatch
+):
+    store, source = _three_unit_source(project)
+    project.limits.unit_read_workers = 2
+    monkeypatch.setattr(cards, "make_units", _three_units)
+
+    class FailedFuture:
+        def result(self):
+            raise RuntimeError("model failed")
+
+    class OkFuture:
+        def __init__(self, number):
+            self.number = number
+
+        def result(self):
+            return _unit_output(self.number), 0.0
+
+    class FakePool:
+        def __init__(self, max_workers):
+            self.max_workers = max_workers
+            self.shutdowns = []
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            self.shutdown(wait=True)
+
+        def submit(self, fn, project, system, user):
+            match = re.search(r"Unit (\d+) of 3", user)
+            assert match is not None
+            number = int(match.group(1))
+            return FailedFuture() if number == 1 else OkFuture(number)
+
+        def shutdown(self, wait=True, cancel_futures=False):
+            self.shutdowns.append((wait, cancel_futures))
+
+    pools: list[FakePool] = []
+
+    def make_pool(max_workers):
+        pool = FakePool(max_workers)
+        pools.append(pool)
+        return pool
+
+    monkeypatch.setattr(cards, "ThreadPoolExecutor", make_pool)
+    with pytest.raises(RuntimeError, match="model failed"):
+        cards.build_card(project, store, source, say=lambda _: None)
+
+    assert pools[0].shutdowns[0] == (False, True)
     store.close()
 
 

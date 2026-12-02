@@ -199,7 +199,7 @@ rai uses a separate model for each job, so you can spend where it matters. Each 
 
 If you change `research`, `sparring`, the `[ollama]`, `[opencode]` or `[scout]` sections, run `rai sync` so each project's OpenCode files follow (see [below](#what-rai-sync-does)). If you change the embedding model, run `rai ingest --reembed` to recompute the search index.
 
-Other settings you may meet: `[models] num_ctx` (the context size rai asks Ollama for), `[scout] paper_sources` (which scholarly databases the paper search may use; the default leaves out science and computing sources that crowd out social science and humanities results), and `[limits]` (for example `deep_read_max_units`, how many chapters of a book one deep read may open; default 3).
+Other settings you may meet: `[models] num_ctx` (the context size rai asks Ollama for), `[scout] paper_sources` (which scholarly databases the paper search may use; the default leaves out science and computing sources that crowd out social science and humanities results), and `[limits]` (for example `deep_read_max_units`, how many chapters of a book one deep read may open, default 3; and `unit_read_workers`, how many card units may be read at once, default 4).
 
 ### Per-project settings (`rai.toml`)
 
@@ -211,7 +211,7 @@ Every project has a `rai.toml`, written by `rai new` with comments:
   - `tags` and `tag_match`: Zotero tags, matched as `"any"` or `"all"`. If you set both a collection and tags, an item must match both. If you set neither, Zotero is skipped (handy if you only use `sources-local/`).
   - `data_dir` and `api`: where Zotero keeps its files (default `~/Zotero`) and its local address. You rarely change these.
   - `annotations`: whether rai also reads your highlights and notes from Zotero (default `true`).
-- `[limits]`: `candidate_max_tokens`, how long an outside text may be before it is summarised by structure instead of returned whole.
+- `[limits]`: `candidate_max_tokens`, how long an outside text may be before it is summarised by structure instead of returned whole; `unit_read_workers`, how many card units may be read at once (default 4; lower it if your model host struggles with concurrent calls).
 - `[drafts]`: `dir`, where your drafts are (default `drafts`). Leave it as it is unless you also change the agents' permissions.
 
 ### What `rai sync` does

@@ -192,6 +192,7 @@ def test_project_template_gitignores_local_env_and_local_config(project):
         ("[modles]\nreading = 'x'\n", "unknown section [modles]"),
         ('[models]\nnum_ctx = "big"\n', "num_ctx should be a int"),
         ("[models]\nnum_ctx = -1\n", "num_ctx must be 0"),
+        ("[limits]\nunit_read_workers = 0\n", "unit_read_workers must be at least 1"),
         ('[models]\nquery_template = "no placeholder"\n', "must contain {query}"),
         ('[models]\ndocument_template = "none"\n', "must contain {text}"),
         ('[ollama]\nhost = " "\n', "host can't be empty"),
@@ -206,6 +207,13 @@ def test_bad_settings_are_rejected_with_a_useful_message(tmp_path, toml, fragmen
         load_project(root)
     assert fragment in str(err.value)
     assert "rai.toml" in str(err.value) or "rai config" in str(err.value)
+
+
+def test_unit_read_workers_is_loaded(tmp_path):
+    root = tmp_path / "p"
+    root.mkdir()
+    (root / "rai.toml").write_text("[limits]\nunit_read_workers = 2\n")
+    assert load_project(root).limits.unit_read_workers == 2
 
 
 # The Ollama address ---------------------------------------------------------
