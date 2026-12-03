@@ -363,7 +363,7 @@ def chat_json(
     *,
     stage: str,
 ) -> dict[str, Any]:
-    """Structured call; retries once if the reply isn't valid JSON."""
+    """Structured call; retries if the reply isn't valid JSON or isn't an object."""
     last_error: Exception | None = None
     started = time.monotonic()
     for attempt in range(retries + 1):
@@ -391,6 +391,21 @@ def chat_json(
                 + "\n\nYour previous reply was not valid JSON. Reply with JSON only."
             )
         else:
+            if not isinstance(result, dict):
+                last_error = ValueError(
+                    f"expected a JSON object, got {type(result).__name__}"
+                )
+                log.warning(
+                    "chat_json %s: attempt %d/%d returned %s, not an object "
+                    "after %.1fs",
+                    stage,
+                    attempt + 1,
+                    retries + 1,
+                    type(result).__name__,
+                    time.monotonic() - started,
+                )
+                user = user + "\n\nReply with a single JSON object only."
+                continue
             log.log(
                 logging.INFO if attempt else logging.DEBUG,
                 "chat_json %s: ok in %.1fs after %d attempt(s)",
@@ -406,4 +421,4 @@ def chat_json(
         retries + 1,
         last_error,
     )
-    raise LLMError(f"The {stage} model did not return valid JSON: {last_error}")
+    raise LLMError(f"The {stage} model did not return a JSON object: {last_error}")

@@ -313,11 +313,37 @@ def test_chat_json_logs_terminal_failure(project, monkeypatch, caplog):
         llm, "_post", lambda p, payload, stage: opencode_reply("not JSON")
     )
     with caplog.at_level(logging.INFO, logger="rai.llm"):
-        with pytest.raises(llm.LLMError, match="did not return valid JSON"):
+        with pytest.raises(llm.LLMError, match="did not return a JSON object"):
             llm.chat_json(
                 project, "s", "u", {"type": "object"}, retries=0, stage="reading"
             )
     assert "failed after" in caplog.text
+
+
+def test_chat_json_retries_a_non_object_reply(project, monkeypatch):
+    replies = ["[1, 2]", '{"a": 1}']
+    users: list[str] = []
+
+    def fake_chat(project, system, user, schema=None, temperature=None, *, stage=""):
+        users.append(user)
+        return replies.pop(0)
+
+    monkeypatch.setattr(llm, "chat", fake_chat)
+    assert llm.chat_json(project, "s", "u", {"type": "object"}, stage="reading") == {
+        "a": 1
+    }
+    assert len(users) == 2
+    assert "Reply with a single JSON object only." in users[1]
+
+
+def test_chat_json_rejects_a_non_object_without_retrying(project, monkeypatch):
+    monkeypatch.setattr(llm, "chat", lambda *args, **kwargs: "42")
+    with pytest.raises(
+        llm.LLMError, match="did not return a JSON object: expected a JSON object"
+    ):
+        llm.chat_json(
+            project, "s", "u", {"type": "object"}, retries=0, stage="reading"
+        )
 
 
 def test_chat_json_accepts_a_fenced_reply(project, monkeypatch):
