@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import random
 import re
 import time
 from typing import Any
@@ -30,6 +31,11 @@ from .config import (
 )
 
 log = logging.getLogger("rai.llm")
+
+RETRY_STATUSES = {408, 409, 425, 429, 500, 502, 503, 504}
+MAX_ATTEMPTS = 4  # 1 try + 3 retries
+BACKOFF_BASE = 2.0  # seconds: 2, 4, 8 (plus jitter)
+CHAT_TIMEOUT = httpx.Timeout(300, connect=10)
 
 
 class LLMError(RuntimeError):
@@ -119,6 +125,14 @@ def _usage(data: dict[str, Any]) -> dict[str, Any]:
     return usage if isinstance(usage, dict) else {}
 
 
+def _retry_delay(response: httpx.Response | None, attempt: int) -> float:
+    if response is not None:
+        header = response.headers.get("retry-after", "").strip()
+        if header.isdigit():
+            return min(float(header), 60.0)
+    return BACKOFF_BASE * (2**attempt) + random.uniform(0, 1)
+
+
 def _post(project: Project, payload: dict[str, Any], stage: str) -> httpx.Response:
     ref = stage_ref(project, stage)
     if ref.provider not in CHAT_PROVIDERS:
@@ -126,45 +140,74 @@ def _post(project: Project, payload: dict[str, Any], stage: str) -> httpx.Respon
     url = OPENCODE_CHAT_URLS.get(ref.provider)
     if url is None:
         raise LLMError(f"No chat endpoint for provider {ref.provider!r}.")
-    started = time.monotonic()
-    try:
-        with httpx.Client(timeout=300) as client:
-            response = client.post(url, json=payload, headers=_headers(project, stage))
-    except httpx.HTTPError as exc:
-        log.warning(
-            "chat %s %s: request failed after %.1fs: %s",
-            stage,
-            ref,
-            time.monotonic() - started,
-            exc,
+    headers = _headers(project, stage)
+    for attempt in range(MAX_ATTEMPTS):
+        started = time.monotonic()
+        try:
+            with httpx.Client(timeout=CHAT_TIMEOUT) as client:
+                response = client.post(url, json=payload, headers=headers)
+        except httpx.HTTPError as exc:
+            if attempt + 1 < MAX_ATTEMPTS:
+                delay = _retry_delay(None, attempt)
+                log.warning(
+                    "chat %s %s: %s; retrying in %.1fs (%d/%d)",
+                    stage,
+                    ref,
+                    exc,
+                    delay,
+                    attempt + 1,
+                    MAX_ATTEMPTS - 1,
+                )
+                time.sleep(delay)
+                continue
+            log.warning(
+                "chat %s %s: request failed after %.1fs: %s",
+                stage,
+                ref,
+                time.monotonic() - started,
+                exc,
+            )
+            raise LLMError(
+                f"Could not reach the {stage} model {ref} ({ref.provider}): {exc}"
+            ) from exc
+        if response.status_code in RETRY_STATUSES and attempt + 1 < MAX_ATTEMPTS:
+            delay = _retry_delay(response, attempt)
+            log.warning(
+                "chat %s %s: HTTP %s; retrying in %.1fs (%d/%d)",
+                stage,
+                ref,
+                response.status_code,
+                delay,
+                attempt + 1,
+                MAX_ATTEMPTS - 1,
+            )
+            time.sleep(delay)
+            continue
+        elapsed = time.monotonic() - started
+        schema_rejected = (
+            response.status_code in {400, 404, 422} and "response_format" in payload
         )
-        raise LLMError(
-            f"Could not reach the {stage} model {ref} ({ref.provider}): {exc}"
-        ) from exc
-    elapsed = time.monotonic() - started
-    schema_rejected = (
-        response.status_code in {400, 404, 422} and "response_format" in payload
-    )
-    if response.status_code == 200:
-        log.info("chat %s %s: HTTP 200 in %.1fs", stage, ref, elapsed)
-    elif schema_rejected:
-        log.info(
-            "chat %s %s: HTTP %s rejected response_format in %.1fs; "
-            "retrying without it",
-            stage,
-            ref,
-            response.status_code,
-            elapsed,
-        )
-    else:
-        log.warning(
-            "chat %s %s: HTTP %s in %.1fs",
-            stage,
-            ref,
-            response.status_code,
-            elapsed,
-        )
-    return response
+        if response.status_code == 200:
+            log.info("chat %s %s: HTTP 200 in %.1fs", stage, ref, elapsed)
+        elif schema_rejected:
+            log.info(
+                "chat %s %s: HTTP %s rejected response_format in %.1fs; "
+                "retrying without it",
+                stage,
+                ref,
+                response.status_code,
+                elapsed,
+            )
+        else:
+            log.warning(
+                "chat %s %s: HTTP %s in %.1fs",
+                stage,
+                ref,
+                response.status_code,
+                elapsed,
+            )
+        return response
+    raise AssertionError("unreachable")  # pragma: no cover
 
 
 def _payload(

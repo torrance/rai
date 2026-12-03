@@ -18,10 +18,11 @@ from rai.config import (
 
 
 class Response:
-    def __init__(self, status: int, body: dict):
+    def __init__(self, status: int, body: dict, headers: dict | None = None):
         self.status_code = status
         self._body = body
         self.text = json.dumps(body)
+        self.headers = headers or {}
 
     def json(self):
         return self._body
@@ -54,6 +55,7 @@ def test_usage_reads_the_opencode_shape():
 def test_post_logs_status_and_transport_failure(project, monkeypatch, caplog):
     project.models.reading = "opencode-go/model"
     monkeypatch.setenv("OPENCODE_API_KEY", "test-key")
+    monkeypatch.setattr(llm.time, "sleep", lambda _: None)
 
     class Client:
         def __init__(self, **kwargs):
@@ -98,15 +100,91 @@ def test_post_logs_status_and_transport_failure(project, monkeypatch, caplog):
 
     caplog.clear()
 
+    attempts: list[int] = []
+
     class Failing(Client):
         def post(self, url, json, headers):
+            attempts.append(1)
             raise httpx.ReadTimeout("slow")
 
     monkeypatch.setattr("rai.llm.httpx.Client", Failing)
     with caplog.at_level(logging.INFO, logger="rai.llm"):
         with pytest.raises(llm.LLMError, match="Could not reach"):
             llm._post(project, {"messages": []}, "reading")
+    assert len(attempts) == llm.MAX_ATTEMPTS
     assert "request failed after" in caplog.text
+
+
+def _sequence_client(monkeypatch, responses):
+    calls: list[dict] = []
+    sleeps: list[float] = []
+
+    class Client:
+        def __init__(self, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def post(self, url, json, headers):
+            calls.append({"url": url, "json": json, "headers": headers})
+            return responses.pop(0)
+
+    monkeypatch.setattr("rai.llm.httpx.Client", Client)
+    monkeypatch.setattr(llm.time, "sleep", sleeps.append)
+    return calls, sleeps
+
+
+def test_chat_retries_a_rate_limited_request(project, monkeypatch):
+    project.models.reading = "opencode-go/model"
+    monkeypatch.setenv("OPENCODE_API_KEY", "test-key")
+    calls, sleeps = _sequence_client(
+        monkeypatch,
+        [
+            Response(429, {"error": "slow down"}, {"retry-after": "0"}),
+            Response(429, {"error": "slow down"}, {"retry-after": "0"}),
+            opencode_reply("ok"),
+        ],
+    )
+    assert llm.chat(project, "s", "u", stage="reading") == "ok"
+    assert len(calls) == 3
+    assert sleeps == [0.0, 0.0]
+
+
+def test_chat_retries_a_server_error(project, monkeypatch):
+    project.models.reading = "opencode-go/model"
+    monkeypatch.setenv("OPENCODE_API_KEY", "test-key")
+    calls, sleeps = _sequence_client(
+        monkeypatch, [Response(500, {"error": "boom"}), opencode_reply("ok")]
+    )
+    assert llm.chat(project, "s", "u", stage="reading") == "ok"
+    assert len(calls) == 2 and len(sleeps) == 1
+
+
+def test_chat_gives_up_after_the_maximum_attempts(project, monkeypatch):
+    project.models.reading = "opencode-go/model"
+    monkeypatch.setenv("OPENCODE_API_KEY", "test-key")
+    calls, sleeps = _sequence_client(
+        monkeypatch,
+        [Response(503, {"error": "down"}) for _ in range(llm.MAX_ATTEMPTS)],
+    )
+    with pytest.raises(llm.LLMError, match="503"):
+        llm.chat(project, "s", "u", stage="reading")
+    assert len(calls) == llm.MAX_ATTEMPTS
+    assert len(sleeps) == llm.MAX_ATTEMPTS - 1
+
+
+def test_chat_does_not_retry_a_non_transient_status(project, monkeypatch):
+    project.models.reading = "opencode-go/model"
+    monkeypatch.setenv("OPENCODE_API_KEY", "test-key")
+    calls, sleeps = _sequence_client(monkeypatch, [Response(400, {"error": "bad"})])
+    with pytest.raises(llm.LLMError, match="400"):
+        llm.chat(project, "s", "u", stage="reading")
+    assert len(calls) == 1
+    assert sleeps == []
 
 
 def test_opencode_key_accepts_either_environment_name(monkeypatch):
