@@ -72,6 +72,17 @@ CANDIDATE_FIELDS = (
     "access",
     "verdict",
 )
+# Bibliographic metadata captured from the cached read_candidate result. These
+# are not supplied by the agent; they come from OpenAlex or the source itself.
+CANDIDATE_BIB_FIELDS = (
+    "authors",
+    "year",
+    "venue",
+    "work_type",
+    "cited_by_count",
+    "is_retracted",
+    "is_oa",
+)
 
 MATCH_THRESHOLD = 80
 # Below this similarity a re-extracted claim counts as a different claim and its
@@ -184,6 +195,13 @@ class CandidateRecord(Authorship):
     proposed: str = ""
     decided: str = ""
     title: str = ""
+    authors: list[str] = Field(default_factory=list)
+    year: str = ""
+    venue: str = ""
+    work_type: str = ""
+    cited_by_count: int | None = None
+    is_retracted: bool = False
+    is_oa: bool = False
     serves: str = ""
     claim: str = ""
     evidence: str = ""
@@ -1252,6 +1270,15 @@ class CommitmentsStore:
                 auth = _authorship(e)
                 state[cid] = {
                     **{k: e.get(k, "") for k in CANDIDATE_FIELDS},
+                    **{
+                        "authors": list(e.get("authors") or []),
+                        "year": str(e.get("year") or ""),
+                        "venue": str(e.get("venue") or ""),
+                        "work_type": str(e.get("work_type") or ""),
+                        "cited_by_count": e.get("cited_by_count"),
+                        "is_retracted": bool(e.get("is_retracted", False)),
+                        "is_oa": bool(e.get("is_oa", False)),
+                    },
                     "id": cid,
                     "ref": e.get("ref", ""),
                     "status": "proposed",
@@ -1328,6 +1355,10 @@ class CommitmentsStore:
                     e.get("entity") == "candidate" and e.get("event") == "propose"
                 ),
             )
+            authors = entry.get("authors")
+            if isinstance(authors, str):
+                authors = [authors]
+            cited_by_count = entry.get("cited_by_count")
             self._append(
                 {
                     "entity": "candidate",
@@ -1335,6 +1366,20 @@ class CommitmentsStore:
                     "id": cid,
                     "ref": ref,
                     **{k: str(entry.get(k, "")).strip() for k in CANDIDATE_FIELDS},
+                    "authors": [
+                        str(a).strip() for a in (authors or []) if str(a).strip()
+                    ],
+                    "year": str(entry.get("year") or "").strip(),
+                    "venue": str(entry.get("venue") or "").strip(),
+                    "work_type": str(entry.get("work_type") or "").strip(),
+                    "cited_by_count": (
+                        cited_by_count
+                        if isinstance(cited_by_count, int)
+                        and not isinstance(cited_by_count, bool)
+                        else None
+                    ),
+                    "is_retracted": bool(entry.get("is_retracted")),
+                    "is_oa": bool(entry.get("is_oa")),
                     **_stamp(
                         agent_author(agent),
                         recorded_by=agent,

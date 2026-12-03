@@ -19,7 +19,7 @@ import httpx
 
 from .config import Project, estimate_tokens
 from .extract import extract, extract_html_string
-from .memory import CANDIDATE_FIELDS, CommitmentsStore
+from .memory import CANDIDATE_BIB_FIELDS, CANDIDATE_FIELDS, CommitmentsStore
 from .provenance import ToolResult, candidate_provenance
 from .store import Store, now
 
@@ -51,6 +51,189 @@ def _is_openalex_id(value: str) -> bool:
 def candidate_id(ref: str) -> str:
     key = normalise_doi(ref) if is_doi(ref) else ref.strip().lower()
     return hashlib.sha1(key.encode()).hexdigest()[:12]
+
+
+def _metadata_fields(meta: dict[str, Any]) -> dict[str, Any]:
+    authors = meta.get("authors") or []
+    if isinstance(authors, str):
+        authors = [authors]
+    cited_by_count = meta.get("cited_by_count")
+    return {
+        "title": str(meta.get("title") or "").strip(),
+        "authors": [str(a).strip() for a in authors if str(a).strip()],
+        "year": str(meta.get("year") or "").strip(),
+        "venue": str(meta.get("venue") or "").strip(),
+        "work_type": str(meta.get("type") or "").strip(),
+        "cited_by_count": (
+            cited_by_count
+            if isinstance(cited_by_count, int) and not isinstance(cited_by_count, bool)
+            else None
+        ),
+        "is_retracted": bool(meta.get("is_retracted")),
+        "is_oa": bool(meta.get("is_oa")),
+    }
+
+
+def _read_json(path: Path) -> dict[str, Any] | None:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _metadata_from_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    meta = payload.get("metadata")
+    if not isinstance(meta, dict):
+        meta = payload
+    return _metadata_fields(meta)
+
+
+def _metadata_sidecar(data: dict[str, Any]) -> dict[str, Any]:
+    meta = data.get("metadata")
+    if not isinstance(meta, dict):
+        meta = {}
+    return {
+        "ref": str(data.get("ref") or ""),
+        "doi": str(data.get("doi") or meta.get("doi") or ""),
+        "url": str(data.get("url") or meta.get("url") or ""),
+        "openalex_id": str(meta.get("openalex_id") or ""),
+        "metadata": meta,
+    }
+
+
+def _write_metadata_sidecar(folder: Path, data: dict[str, Any]) -> None:
+    """Keep a small metadata file beside the full candidate cache."""
+    try:
+        (folder / "metadata.json").write_text(
+            json.dumps(_metadata_sidecar(data), ensure_ascii=False),
+            encoding="utf-8",
+        )
+    except OSError:
+        pass
+
+
+def _same_ref(left: str, right: str) -> bool:
+    a, b = str(left or "").strip(), str(right or "").strip()
+    if not a or not b:
+        return False
+    if is_doi(a) and is_doi(b):
+        return normalise_doi(a) == normalise_doi(b)
+    if _is_openalex_id(a) and _is_openalex_id(b):
+        return _normalise_openalex_id(a) == _normalise_openalex_id(b)
+    if a.startswith(("http://", "https://")) or b.startswith(("http://", "https://")):
+        return a.rstrip("/").lower() == b.rstrip("/").lower()
+    return a.lower() == b.lower()
+
+
+def _ref_aliases(payload: dict[str, Any]) -> list[str]:
+    meta = payload.get("metadata")
+    if not isinstance(meta, dict):
+        meta = {}
+    values = [
+        payload.get("ref"),
+        payload.get("doi"),
+        payload.get("url"),
+        payload.get("openalex_id"),
+        meta.get("doi"),
+        meta.get("url"),
+        meta.get("openalex_id"),
+    ]
+    return [str(value).strip() for value in values if str(value or "").strip()]
+
+
+def _cached_metadata(project: Project, ref: str) -> dict[str, Any]:
+    """Bibliographic metadata from the cached read_candidate result, if any."""
+    ref = str(ref or "").strip()
+    if not ref:
+        return {}
+    exact = project.candidates_dir / candidate_id(ref)
+    for name in ("metadata.json", "candidate.json"):
+        data = _read_json(exact / name)
+        if data is not None:
+            return _metadata_from_payload(data)
+    # A candidate can be read by one alias (DOI, OpenAlex URL/ID) and saved by
+    # another. Match the small metadata sidecars, not the full candidate caches.
+    for path in project.candidates_dir.glob("*/metadata.json"):
+        data = _read_json(path)
+        if data is not None and any(
+            _same_ref(ref, alias) for alias in _ref_aliases(data)
+        ):
+            return _metadata_from_payload(data)
+    return {}
+
+
+def candidate_metadata(project: Project, candidate: dict[str, Any]) -> dict[str, Any]:
+    """Display metadata for a candidate, falling back to its cached read."""
+    meta = {
+        "title": str(candidate.get("title") or "").strip(),
+        "authors": candidate.get("authors") or [],
+        "year": str(candidate.get("year") or "").strip(),
+        "venue": str(candidate.get("venue") or "").strip(),
+        "work_type": str(candidate.get("work_type") or "").strip(),
+        "cited_by_count": candidate.get("cited_by_count"),
+        "is_retracted": bool(candidate.get("is_retracted", False)),
+        "is_oa": bool(candidate.get("is_oa", False)),
+    }
+    if isinstance(meta["authors"], str):
+        meta["authors"] = [meta["authors"]]
+    meta["authors"] = [str(a).strip() for a in meta["authors"] or [] if str(a).strip()]
+    cached = _cached_metadata(project, str(candidate.get("ref") or ""))
+    for key in CANDIDATE_BIB_FIELDS:
+        if key in {"is_retracted", "is_oa"}:
+            if not meta.get(key) and cached.get(key):
+                meta[key] = True
+        elif meta.get(key) in (None, "", []) and cached.get(key) not in (None, "", []):
+            meta[key] = cached[key]
+    if not meta["title"]:
+        meta["title"] = cached.get("title", "")
+    return meta
+
+
+def authors_label(authors: list[str]) -> str:
+    names = [str(a).strip() for a in authors if str(a).strip()]
+    if not names:
+        return "Unknown author"
+    if len(names) > 3:
+        return "; ".join(names[:3]) + "; et al."
+    return "; ".join(names)
+
+
+def year_label(year: str) -> str:
+    return str(year or "").strip() or "n.d."
+
+
+def reference_link(ref: str) -> str:
+    ref = str(ref or "").strip()
+    if not ref:
+        return "-"
+    if is_doi(ref):
+        url = f"https://doi.org/{normalise_doi(ref)}"
+    elif _is_openalex_id(ref):
+        url = f"https://openalex.org/{_normalise_openalex_id(ref)}"
+    elif ref.startswith(("http://", "https://")):
+        url = ref
+    else:
+        return ref
+    return f"[{url}]({url})"
+
+
+def _with_cached_metadata(project: Project, entry: dict[str, Any]) -> dict[str, Any]:
+    """Fill bibliographic fields from the cached read_candidate metadata.
+
+    Bibliographic fields are never taken from the agent's entry: they come from
+    the cached read, so a model cannot invent authors, years or venues.
+    """
+    enriched = {
+        key: value for key, value in entry.items() if key not in CANDIDATE_BIB_FIELDS
+    }
+    cached = _cached_metadata(project, str(entry.get("url_or_doi") or ""))
+    for key in CANDIDATE_BIB_FIELDS:
+        if key in cached:
+            enriched[key] = cached[key]
+    if not str(enriched.get("title") or "").strip():
+        enriched["title"] = cached.get("title") or ""
+    return enriched
 
 
 def _client() -> httpx.Client:
@@ -241,6 +424,7 @@ def read_candidate(
     else:
         data = _build_candidate(project, ref, folder, cid)
         cache.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    _write_metadata_sidecar(folder, data)
 
     store = Store(project)
     in_library = store.source_by_doi_or_url(data.get("doi", ""), data.get("url", ""))
@@ -322,8 +506,8 @@ def _build_candidate(project: Project, ref: str, folder: Path, cid: str) -> dict
                 _assign_pdf_headings(path, result.blocks)
             else:
                 result = extract_html_string(path.read_text("utf-8", errors="replace"))
-                for k, v in result.metadata.items():
-                    data["metadata"].setdefault(k, v)
+            for k, v in result.metadata.items():
+                data["metadata"].setdefault(k, v)
             if result.blocks and result.status != "needs_ocr":
                 data["text_url"] = url
                 data["blocks"] = result.blocks
@@ -359,40 +543,71 @@ READING_LIST_FIELDS = (
     ("Evidence", "evidence"),
     ("Standing", "standing"),
     ("Fit", "fit"),
-    ("Read depth", "read_depth"),
     ("Access", "access"),
-    ("Verdict", "verdict"),
 )
 
 
 def render_reading_list(project: Project) -> Path:
-    """Write reports/reading-list.md from proposed works and your decisions."""
+    """Write reports/reading-list.md from approved works and writer decisions."""
     items = CommitmentsStore(project).candidates()
     lines = [
         "# Reading list",
         "",
-        "Written by the agents from the works they proposed and your decisions. "
-        "This is a candidate list, not a record of what you have read: reading "
-        "status lives in the ledger and only ever records the writer's reading. "
-        "Don't edit "
-        'this file: tell the agents in chat ("shortlist C3", "skip C5") and it '
+        "Works you approve adding appear here, with the agents' assessments and "
+        "your decisions. This is a candidate list, not a record of what you have "
+        "read: reading status lives in the ledger and only ever records the "
+        "writer's reading. The agent's assessment is a prior assessment, not "
+        "memory; the status and note are your decisions. Re-read the work before "
+        "relying on its content. Don't edit this file: "
+        'tell the agents in chat ("add this", "shortlist C3", "skip C5") and it '
         "updates. To read a source, add it to Zotero (Connector, or 'Add item by "
         "identifier'), then run `rai refresh`.",
         "",
     ]
-    for title, status in (
+    if not items:
+        lines.append("No works added yet.")
+    for heading, status in (
         ("Shortlisted", "shortlisted"),
-        ("Proposed", "proposed"),
+        ("Awaiting your decision", "proposed"),
         ("Dismissed", "dismissed"),
     ):
         group = [c for c in items if c["status"] == status]
-        lines += [f"## {title} ({len(group)})", ""]
+        if not group:
+            continue
+        lines += [f"## {heading} ({len(group)})", ""]
         for c in group:
+            meta = candidate_metadata(project, c)
+            authors = authors_label(meta["authors"])
+            year = year_label(meta["year"])
+            title = meta["title"] or c["title"] or "Untitled"
             if status == "dismissed":
-                note = f" ({c['note']})" if c["note"] else ""
-                lines.append(f"- {c['id']}: {c['title']}{note}")
+                note = f" (note: {c['note']})" if c["note"] else ""
+                lines.append(f"- {c['id']} · {authors} ({year}) — {title}{note}")
+                lines.append("")
                 continue
-            lines += [f"### {c['id']}: {c['title']}", f"- Reference: {c['ref']}"]
+            lines += [
+                f"### {c['id']} · {authors} ({year})",
+                f"**Title:** {title}",
+            ]
+            details = []
+            if meta["venue"]:
+                details.append(f"**Venue:** {meta['venue']}")
+            if meta["work_type"]:
+                details.append(f"**Type:** {meta['work_type']}")
+            if meta["cited_by_count"] is not None:
+                details.append(f"**Cited by:** {meta['cited_by_count']}")
+            if meta["is_oa"]:
+                details.append("**Open access:** yes")
+            if details:
+                lines.append(" · ".join(details))
+            if c["ref"]:
+                lines.append(f"**Reference:** {reference_link(c['ref'])}")
+            if meta["is_retracted"]:
+                lines.append("**Retracted:** yes")
+            lines.append(
+                f"**Recommendation:** {c['verdict'] or '-'} · "
+                f"**Assessment basis:** {c['read_depth'] or '-'}"
+            )
             lines += [
                 f"- {label}: {str(c.get(key, '')).strip() or '-'}"
                 for label, key in READING_LIST_FIELDS
@@ -400,7 +615,6 @@ def render_reading_list(project: Project) -> Path:
             if c["note"]:
                 lines.append(f"- Your note: {c['note']}")
             lines.append("")
-        lines.append("")
     path = project.reading_list
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("\n".join(lines).rstrip() + "\n", encoding="utf-8")
@@ -410,8 +624,10 @@ def render_reading_list(project: Project) -> Path:
 def save_candidate(
     project: Project, entry: dict[str, Any], *, agent: str = ""
 ) -> dict[str, Any]:
-    """Record a proposed work (unless it's a duplicate) and refresh the list."""
-    result = CommitmentsStore(project).propose_candidate(entry, agent=agent)
+    """Record an approved work (unless it's a duplicate) and refresh the list."""
+    result = CommitmentsStore(project).propose_candidate(
+        _with_cached_metadata(project, entry), agent=agent
+    )
     render_reading_list(project)
     result["list"] = project.rel(project.reading_list)
     return result
@@ -448,7 +664,9 @@ def save_candidates(
             )
             errors += 1
             continue
-        result = CommitmentsStore(project).propose_candidate(entry, agent=agent)
+        result = CommitmentsStore(project).propose_candidate(
+            _with_cached_metadata(project, entry), agent=agent
+        )
         if result.get("ok"):
             saved += 1
         elif result.get("duplicate"):

@@ -139,8 +139,12 @@ def test_provenance_and_reading_rules_are_in_the_templates():
     agents = (TEMPLATE_DIR / "AGENTS.md").read_text()
     assert "Reading status belongs to the writer only" in agents
     assert "Provenance and epistemic boundaries" in agents
+    assert "prior assessments, not memory" in agents
     peer = flat((AGENTS / "peer.md").read_text())
     assert "never call `set_reading_status` for your own reading" in peer
+    assert "prior assessments, not memory" in peer
+    critic = flat((AGENTS / "critic.md").read_text())
+    assert "prior assessments, not memory" in critic
 
 
 def test_working_note_permissions_split_by_agent():
@@ -304,6 +308,23 @@ def test_peer_is_told_to_search_outside_only_when_asked():
     assert "## Stay in the library unless asked" in text
     assert "only when the writer asks you to" in text
     assert "Never go looking on your own initiative" in text
+    assert "ask whether to add it to the reading list" in text
+    assert "Save only the works the writer approves" in text
+
+
+def test_writes_need_a_request_or_explicit_approval():
+    agents = flat((TEMPLATE_DIR / "AGENTS.md").read_text())
+    assert "## Before you write" in agents
+    assert "An explicit request" in agents
+    assert "plainly stated in chat" in agents
+    assert "a search request is not permission to add candidates" in agents
+    assert "a research question is not permission to write a report" in agents
+    peer = flat((AGENTS / "peer.md").read_text())
+    assert 'the writer explicitly says "add it"' in peer
+    assert "only when the writer explicitly asks or agrees to your" in peer
+    critic = flat((AGENTS / "critic.md").read_text())
+    assert "ask whether to add it to the reading list" in critic
+    assert "write it only when the writer asks or agrees" in critic
 
 
 def test_wrap_asks_for_the_three_parts_and_both_primary_agents_can_record_them():

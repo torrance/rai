@@ -33,7 +33,7 @@ WHAT = {
     "decisions": "decisions the writer has stated",
     "reading": "the writer's reading status only",
     "sources": "the library inventory: authors, titles, sizes, reading and citations",
-    "candidates": "works proposed for reading and what the writer decided",
+    "candidates": "works you approved for the reading list and what you decided",
     "sessions": "past conversations: what was discussed, understood, where it stopped",
     "notes": "knowledge nodes: durable, revisable synthesis recorded over time",
     "note": "one knowledge node in full (note_id=), with evidence and links",
@@ -498,13 +498,35 @@ def read_notes(
     if key == "candidates":
         items = commitments.candidates()
         if not items:
-            return "No candidates proposed yet."
-        return "\n".join(
-            f"{c['id']} [{c['status']}] {c['title']} <{c['ref']}> "
-            f"verdict: {c['verdict'] or '-'}"
-            + (f" (note: {c['note']})" if c["note"] else "")
-            for c in items
-        )
+            return "No candidates added yet."
+        from .candidates import authors_label, candidate_metadata, year_label
+
+        lines = [
+            "Candidate assessment fields are prior assessments, not memory; the "
+            "status and note are the writer's recorded decision. Re-read the work "
+            "with deep_read (by C id) or read_candidate (by DOI/URL) before "
+            "discussing its content or using it as evidence.",
+            "",
+        ]
+        for c in items:
+            meta = candidate_metadata(project, c)
+            authors = authors_label(meta["authors"])
+            year = year_label(meta["year"])
+            line = (
+                f"{c['id']} [{c['status']}] "
+                f"{meta['title'] or c['title'] or 'Untitled'} — "
+                f"{authors} ({year}) <{c['ref']}>"
+            )
+            if meta["venue"]:
+                line += f". {meta['venue']}"
+            line += (
+                f"; assessment basis: {c['read_depth'] or '-'}; "
+                f"recommendation: {c['verdict'] or '-'}"
+            )
+            if c["note"]:
+                line += f" (note: {c['note']})"
+            lines.append(line)
+        return "\n".join(lines)
     if key == "sessions":
         return _sessions(project, limit)
     if key == "notes":

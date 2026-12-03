@@ -76,7 +76,7 @@ Append-only JSONL with per-record provenance. It holds writer-authoritative stat
 - **Objections (`O*`)**: `open | will_address | answered | dismissed`, with `draft_changed_since` staleness detection. Raised by Critic (`agent_memory` synthesis until disposed by writer via `resolve_objection`).
 - **Decisions (`D*`)**: writer choices in their own words (`record_decision` / `revoke_decision`).
 - **Writer reading log**: `not read | skimmed | read | studied` per `source_key`. Strictly writer-only; agents have no reading status.
-- **Candidate queue (`C*`)**: proposed works (`proposed | shortlisted | dismissed`), with the assessment's own provenance.
+- **Candidate queue (`C*`)**: works the writer approved adding (`proposed | shortlisted | dismissed`), with bibliographic metadata and the assessment's own provenance; `proposed` means awaiting the writer's shortlist/skip decision.
 - **Claim checks**: draft-anchored claims synced from `drafts/`, with checking status and evidence. The claim wording is a pipeline model's paraphrase; a status is the checking agent's reading, never the writer's word.
 
 ### Plane 2: `KnowledgeStore` (`.rai/ledger/knowledge.jsonl` + SQLite `knowledge_nodes*`)
@@ -127,11 +127,11 @@ Every pipeline and deep-reading prompt begins with three explicit structural sec
 Instead of juggling a separate OpenCode reader subagent, v2 runs only **two primary OpenCode agents** (`opencode.jsonc` denies `subagent: *`):
 
 - **`peer`** (`mode: primary`, `model: [models].research`, default):
-  - Full read/write access to `reports/plans/**`, `reports/research/**`, and candidate proposals; read/write access to `K*` working memory (`save_note`, `save_notes`, `revise_note`, `set_note_status`, `tend_memory`); asks before editing `project.md`.
+  - Read/write access to `reports/plans/**`, `reports/research/**`, and candidate additions the writer has approved, but instructed to write reports and add candidates only when the writer explicitly asks or agrees. Read/write access to `K*` working memory (`save_note`, `save_notes`, `revise_note`, `set_note_status`, `tend_memory`), likewise gated by the writer's request or approval; asks before editing `project.md`.
   - Denied `edit drafts/**` (last `edit` rule) and `rai_raise_objections`.
   - Instructed to remain in the library + working memory unless explicitly asked to search outside (`websearch`, `papers_search_papers`, `trace_citations`).
 - **`critic`** (`mode: primary`, `model: [models].sparring`):
-  - Full adversarial draft critique: raises objections (`rai_raise_objections`), logs writer resolutions, runs web/paper/candidate checks for counter-evidence, and saves feedback only in `reports/feedback/**`.
+  - Full adversarial draft critique: raises objections (`rai_raise_objections`), logs writer resolutions, runs web/paper/candidate checks for counter-evidence, and writes feedback only in `reports/feedback/**` when the writer asks or agrees.
   - Read-only over durable `K*` notes (`rai_read_note`, `rai_search_notes`, `rai_read_notes`); may record only its own session episode via `wrap_session`; denied `save_note`/`revise_note`/`tend_memory`/`update_claim` and denied `edit drafts/**`.
 - **Internal `deep_read` (`src/rai/deep_read.py`, MCP `rai_deep_read`)**:
   - Accessible to both `peer` and `critic`.
@@ -191,7 +191,7 @@ Four focused OpenCode commands ship in `.opencode/commands/`:
 | `cards.py` | Canonical JSON card & project note builders + Markdown renderers |
 | `corpus_map.py` | Single-pass or scikit-learn clustered corpus map builder (JSON + rendered view) |
 | `manuscript.py` | Pandoc-based Markdown/Typst draft parser with regex fallback, canonical JSON chapter/manuscript maps, claims sync |
-| `candidates.py` | OpenAlex/Unpaywall/arXiv candidate fetching, citation-graph snowballing (`trace_citations`), section extraction, `reading-list.md` rendering |
+| `candidates.py` | OpenAlex/Unpaywall/arXiv candidate fetching, citation-graph snowballing (`trace_citations`), section extraction, bibliographic metadata capture, readable `reading-list.md` rendering |
 | `references.py` | Local citation graph parsed from the library's own footnotes and bibliographies |
 | `notes.py` | Read-only formatted views for `read_notes` MCP tool and `rai show` CLI |
 | `memory_render.py` | One-way Markdown view of notes and decisions in `reports/memory/` |
@@ -241,6 +241,9 @@ deterministic harness text is not attributed to the writer or a source.
   pending tend operations, and the Critic's objections.
 - `external_candidate` (`unverified`, `voice=external`): candidate records (`C*`),
   open-access web/paper reads and external `deep_read` findings until ingested.
+  A candidate record is a prior assessment, not memory: it records what an earlier
+  session read and concluded. Re-read the work before discussing its content or
+  using it as evidence.
 
 The README's five ideas map onto the design as: preparing the library before
 questions (ingest, cards and the hybrid index); the fixed-size briefing

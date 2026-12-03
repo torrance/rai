@@ -160,7 +160,11 @@ def test_read_notes_views(project):
     assert "O1 [open] drafts/ch1.md paras 1" in read_notes(project, "objections")
     assert "D1" in read_notes(project, "decisions")
     assert "arendt1958: read" in read_notes(project, "reading")
-    assert "C1 [proposed] T" in read_notes(project, "candidates")
+    candidate_view = read_notes(project, "candidates")
+    assert "C1 [proposed] T" in candidate_view
+    assert "prior assessments, not memory" in candidate_view
+    assert "assessment basis:" in candidate_view
+    assert "recommendation:" in candidate_view
     assert "Not built yet" in read_notes(project, "corpus-map")
     assert "No sources indexed" in read_notes(project, "sources")
     assert "needs file=" in read_notes(project, "chapter_note")

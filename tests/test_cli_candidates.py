@@ -3,6 +3,7 @@ from typer.testing import CliRunner
 
 from rai import candidates
 from rai.cli import app
+from rai.memory import CommitmentsStore
 
 runner = CliRunner()
 
@@ -56,6 +57,7 @@ def test_read_candidate_full_text_and_profile(project, monkeypatch, fake_ollama)
             return httpx.Response(
                 200,
                 json={
+                    "id": "https://openalex.org/W123",
                     "display_name": "Riders",
                     "publication_year": 2020,
                     "authorships": [{"author": {"display_name": "B. Author"}}],
@@ -97,9 +99,117 @@ def test_read_candidate_full_text_and_profile(project, monkeypatch, fake_ollama)
     assert "couriers" in section["text"]
 
 
+def test_saved_candidate_keeps_bibliographic_metadata_in_the_reading_list(
+    project, monkeypatch
+):
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "api.openalex.org":
+            return httpx.Response(
+                200,
+                json={
+                    "id": "https://openalex.org/W123",
+                    "display_name": "Riders",
+                    "publication_year": 2020,
+                    "authorships": [{"author": {"display_name": "B. Author"}}],
+                    "type": "article",
+                    "cited_by_count": 12,
+                    "is_retracted": False,
+                    "primary_location": {
+                        "source": {"display_name": "J. Work", "type": "journal"}
+                    },
+                    "open_access": {"is_oa": True},
+                    "best_oa_location": {
+                        "is_oa": True,
+                        "landing_page_url": "https://example.org/a",
+                    },
+                    "abstract_inverted_index": {"Couriers": [0], "matter": [1]},
+                },
+            )
+        if request.url.host == "api.unpaywall.org":
+            return httpx.Response(404)
+        return httpx.Response(200, text=ARTICLE, headers={"content-type": "text/html"})
+
+    monkeypatch.setattr(
+        candidates,
+        "_client",
+        lambda: httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+    candidates.read_candidate(project, "https://doi.org/10.1234/ABC")
+    alias = candidates.candidate_metadata(
+        project, {"title": "alias", "ref": "https://openalex.org/W123"}
+    )
+    assert alias["authors"] == ["B. Author"]
+    candidates.save_candidate(
+        project,
+        {
+            "title": "Agent title",
+            "url_or_doi": "10.1234/abc",
+            "serves": "q1",
+            "claim": "Riders matter.",
+            "evidence": "The article says so.",
+            "standing": "Journal article.",
+            "fit": "Strong.",
+            "read_depth": "full text",
+            "access": "open access",
+            "verdict": "read in full",
+            "authors": ["Fake Author"],
+            "year": "1999",
+        },
+        agent="peer",
+    )
+
+    saved = CommitmentsStore(project).candidates()[0]
+    assert saved["authors"] == ["B. Author"]
+    assert saved["year"] == "2020"
+    assert saved["venue"] == "J. Work"
+    zero = candidates.candidate_metadata(
+        project, {"title": "x", "ref": "10.1234/abc", "cited_by_count": 0}
+    )
+    assert zero["cited_by_count"] == 0
+
+    text = project.reading_list.read_text()
+    assert "**Title:** Agent title" in text
+    assert "Fake Author" not in text
+    assert "B. Author (2020)" in text
+    assert "**Venue:** J. Work" in text
+    assert "**Type:** article" in text
+    assert "**Cited by:** 12" in text
+    assert "**Open access:** yes" in text
+    assert "**Recommendation:** read in full" in text
+    assert "**Assessment basis:** full text" in text
+
+    from rai.notes import read_notes
+
+    assert "B. Author (2020)" in read_notes(project, "candidates")
+
+    # Existing candidates saved before metadata capture still use their cached read.
+    candidates.read_candidate(project, "10.1234/legacy")
+    CommitmentsStore(project).propose_candidate(
+        {
+            "title": "Legacy paper",
+            "url_or_doi": "10.1234/legacy",
+            "verdict": "read in full",
+        },
+        agent="peer",
+    )
+    legacy = candidates.render_reading_list(project).read_text()
+    assert "### C2 · B. Author (2020)" in legacy
+
+
 def test_the_reading_list_header_reads_correctly(project):
     from rai import candidates as cand
 
     text = cand.render_reading_list(project).read_text()
-    assert "Written by the agents from the works they proposed" in text
+    assert "Works you approve adding appear here" in text
+    assert "prior assessment, not memory" in text
     assert "works it proposed" not in text
+
+
+def test_reference_links_handle_doi_openalex_ids_and_plain_text():
+    assert candidates.reference_link("10.1234/x") == (
+        "[https://doi.org/10.1234/x](https://doi.org/10.1234/x)"
+    )
+    assert candidates.reference_link("W123") == (
+        "[https://openalex.org/W123](https://openalex.org/W123)"
+    )
+    assert candidates.reference_link("not a reference") == "not a reference"

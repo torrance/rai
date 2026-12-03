@@ -1191,11 +1191,19 @@ def make_server(project: Project) -> FastMCP:
         verdict: str,
         agent: str = "",
     ) -> dict[str, Any]:
-        """Propose an assessed candidate; it gets an id (C1, C2...) on the list.
+        """Record an assessed work the writer has approved for the reading list.
 
-        verdict: "read in full", "read sections: ...", or "skip", each with a
-        one-line reason. Base it on what you actually read; say so in read_depth.
-        agent: your own name ("peer" or "critic"). Returns a ToolResult envelope.
+        Only call this after the writer explicitly asks to add the work or agrees
+        to your proposal. It gets an id (C1, C2...) on the list. Bibliographic
+        details (authors, year, venue, type, citation count, retraction) are
+        filled from the cached read_candidate metadata when available.
+
+        read_depth: what you actually read. verdict: your recommendation to the
+        writer ("read in full", "read sections: ...", or "skip"), each with a
+        one-line reason. Candidate assessment fields are a prior assessment, not
+        memory: re-read the work before discussing its content later; the status
+        and note are the writer's decision. agent: your own name ("peer" or
+        "critic"). Returns a ToolResult envelope.
         """
         entry = {
             "title": title,
@@ -1216,11 +1224,14 @@ def make_server(project: Project) -> FastMCP:
 
     @mcp.tool()
     def save_candidates(candidates: list[dict], agent: str = "") -> dict[str, Any]:
-        """Propose several assessed candidates in one call (returns ToolResult).
+        """Record several assessed works the writer has approved, in one call.
 
-        Each entry needs the same ten fields as save_candidate. Returns one
-        result per entry in input order, plus saved, duplicate and error counts.
-        Record one work per entry; never bundle several works into one id.
+        Each entry needs the same ten fields as save_candidate. Only call this
+        after the writer approves adding the works; an explicit "add these" is
+        approval. Returns one result per entry in input order, plus saved,
+        duplicate and error counts. Record one work per entry; never bundle
+        several works into one id. Candidate assessment fields are prior
+        assessments, not memory: re-read before discussing their content.
         """
         res = cand.save_candidates(project, candidates, agent=agent)
         if _recorded(res):
@@ -1239,8 +1250,8 @@ def make_server(project: Project) -> FastMCP:
 
         Returns a ToolResult(external_candidate) envelope annotating which
         works are already in the library or previously proposed/dismissed.
-        Inspect promising works with deep_read / read_candidate before calling
-        save_candidate.
+        Inspect promising works with deep_read / read_candidate, then ask the
+        writer whether to add them; call save_candidate only after approval.
         """
         return cand.trace_citations(
             project, target=target, direction=direction, limit=limit

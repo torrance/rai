@@ -126,7 +126,9 @@ def test_decision_tools_round_trip_through_the_server(project):
     )
     assert decided["provenance"]["origin"] == "writer_record"
     text = project.reading_list.read_text()
-    assert "## Shortlisted (1)" in text and "### C1: A paper" in text
+    assert "## Shortlisted (1)" in text
+    assert "### C1 · Unknown author (n.d.)" in text
+    assert "**Title:** A paper" in text
     notes = call(server, "read_notes", what="decisions")
     assert notes is not None
 
@@ -222,7 +224,7 @@ def test_save_candidate_builds_the_reading_list(project):
     again = save_candidate(project, {**entry, "url_or_doi": "https://doi.org/10.1/ABC"})
     assert again["duplicate"] and again["id"] == "C1"
     text = project.reading_list.read_text()
-    assert text.count("A paper") == 1 and "Verdict: skip: old" in text
+    assert text.count("A paper") == 1 and "**Recommendation:** skip: old" in text
     assert "Don't edit this file" in text
 
 
@@ -258,7 +260,8 @@ def test_save_candidates_batch_reports_each_entry(project):
     again = save_candidates(project, [candidate("10.1/a", "A")])
     assert again["duplicates"] == 1 and again["results"][0]["duplicate"]
     text = project.reading_list.read_text()
-    assert text.count("### C1: A") == 1 and "### C2: B" in text
+    assert "### C1 · Unknown author (n.d.)" in text
+    assert "**Title:** A" in text and "**Title:** B" in text
 
 
 def test_save_candidates_tool_accepts_a_batch(project):

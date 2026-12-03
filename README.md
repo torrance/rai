@@ -58,11 +58,11 @@ The briefing is rebuilt whenever something is recorded, and the agent sees the n
 
 The conversation itself is not stored as memory. Only what is recorded carries over to the next session, in three kinds:
 
-- **What you have said**: your decisions, how you responded to each objection, which sources you have read, which candidate works you shortlisted. These are recorded when you say them in chat.
+- **What you have said**: your decisions, how you responded to each objection, which sources you have read, which candidate works you added to the reading list and shortlisted. These are recorded when you say them in chat.
 - **Working notes**: a shared notebook of what you and the agents have worked out. Some notes are yours, some are the agents'; rai always keeps track of which.
 - **Session summaries**: a short account of each conversation, written when you type `/wrap`.
 
-[What rai remembers](#what-rai-remembers) covers all three in detail. The practical consequence is simple: **say your decisions in chat, and end a session with `/wrap`.**
+The agents may propose a note, a reading candidate or a written report, but they add it only when you ask or agree. [What rai remembers](#what-rai-remembers) covers these records in detail. The practical consequence is simple: **say your decisions in chat, approve what you want kept, and end a session with `/wrap`.**
 
 ### 4. Your words, sources' words, and a model's words are kept apart
 
@@ -76,7 +76,7 @@ An agent is instructed not to mark something as yours unless you said it. `rai a
 
 ### 5. The agents work through a fixed set of actions
 
-Inside OpenCode the agents can only do what rai allows. Both can search and read your library, read your notes, and record what you tell them. Neither can edit your drafts or anything inside `.rai/`. Peer can write plans and research reports into `reports/` and keep working notes; Critic can save feedback to `reports/feedback/` if you ask. Peer searches the web and scholarly databases only when you ask; Critic may also look outside to sharpen an objection.
+Inside OpenCode the agents can only do what rai allows. Both can search and read your library, read your notes, and record what you tell them. Neither can edit your drafts or anything inside `.rai/`. Peer can write plans and research reports into `reports/` only when you ask or approve, and keep working notes when you ask or agree; Critic can save feedback to `reports/feedback/` when you ask or agree. Peer searches the web and scholarly databases only when you ask; Critic may also look outside to sharpen an objection.
 
 ### Quick guide: when do I run what?
 
@@ -262,6 +262,7 @@ In the session you just talk. Some things happen because you say them:
 > "Keep the Weber comparison in chapter 2." → recorded as a decision (`D1`)
 > "I've read chapters 1 and 2 of Smith." → recorded in your reading log
 > "O3 is fine, don't raise it again." → objection `O3` is marked dismissed
+> "Add the Smith paper to my reading list." → candidate `C4` is added
 > "Shortlist C4; skip C5, it's about Germany." → recorded on the reading list
 
 and some because you use a slash command:
@@ -273,7 +274,7 @@ and some because you use a slash command:
 | `/tend` | To review proposed tidy-ups to your notes (see [Tidying your notes](#tidying-your-notes)). |
 | `/check-claims drafts/ch1.md` | To check the claims in a draft against your library. |
 
-Every agent confirms what it records in one line ("Recorded: O3 dismissed"). If it does not say so, it did not record it: ask again.
+An agent may propose a candidate, a note or a report, but it does not add or write it until you explicitly ask or agree. Every agent confirms what it records in one line ("Recorded: O3 dismissed"). If it does not say so, it did not record it: ask again.
 
 ---
 
@@ -300,9 +301,9 @@ Understanding this helps you ask better questions.
 
 ### Going outside the library
 
-Only when you ask, Peer can search the web and scholarly databases and follow citation chains (who a work cites, who cites it). Each work it puts on your reading list gets a **candidate** id (`C1`, `C2`, ...) and an assessment: what it is, its standing (venue, peer review, citations, any retraction), how much of it Peer actually read, and a verdict. Candidates are collected in `reports/reading-list.md`.
+Only when you ask, Peer can search the web and scholarly databases and follow citation chains (who a work cites, who cites it). It presents each assessed work in chat with its authors, year, venue, reference, how much of it Peer actually read, and a recommendation. If you say to add it, it gets a **candidate** id (`C1`, `C2`, ...) and is recorded on your reading list. Peer does not add a work you have not approved. Candidates are collected in `reports/reading-list.md`, with authors, year, title, venue, reference, citation details, the agent's assessment, and your decisions. The list is a triage list, not a queue you must clear: works await your shortlist/skip decision, and dismissed works stay out of the way.
 
-You decide what to do with them, in chat: "shortlist C3", "skip C5, it's about Germany", "undo C5". rai never adds anything to Zotero. To bring a shortlisted work into your library, add it to Zotero yourself and then run `rai refresh`: from then on it is an ordinary source.
+You decide what to do with them, in chat: "shortlist C3", "skip C5, it's about Germany", "undo C5". A candidate record is a prior assessment, not memory: if you ask Peer about the work in a later session, it re-reads it before discussing its content. rai never adds anything to Zotero. To bring a shortlisted work into your library, add it to Zotero yourself and then run `rai refresh`: from then on it is an ordinary source.
 
 For works in your own library there is also `rai refs KEY`, which uses the footnotes and bibliographies rai has already read to list what a source cites and which other sources in your library cite it (with the page). It works well for books and chapters the online databases cover poorly. The matches are heuristic (by DOI, or by a close title and year), so treat them as leads.
 
@@ -312,7 +313,7 @@ For works in your own library there is also `rai refs KEY`, which uses the footn
 
 ### What Peer writes
 
-Short answers stay in the chat. Substantial, cited findings go to `reports/research/`, and longer plans to `reports/plans/`. Peer says where it saved them. It may propose edits to `project.md` in the chat, but makes them only after you approve each one.
+Short answers stay in the chat. If you ask for a report, or accept Peer's offer to write one, substantial cited findings go to `reports/research/` and longer plans to `reports/plans/`. Peer says where it saved them. It does not write a report or plan on its own initiative. It may propose edits to `project.md` in the chat, but makes them only after you approve each one.
 
 ---
 
@@ -347,7 +348,7 @@ Think of rai's memory as three things sitting beside your sources:
 
 | What | What it holds | How it gets there | See it |
 | --- | --- | --- | --- |
-| **Your record** | Decisions (`D1`, ...), your responses to objections (`O1`, ...), your reading log, your shortlist and skips (`C1`, ...) | You say it in chat and the agent records it, in your words | `rai show decisions`, `objections`, `reading`, `candidates` |
+| **Your record** | Decisions (`D1`, ...), your responses to objections (`O1`, ...), your reading log, your candidate works and shortlist/skips (`C1`, ...) | You say it in chat and the agent records it, in your words | `rai show decisions`, `objections`, `reading`, `candidates` |
 | **Working notes** (`K1`, ...) | Ideas worth keeping: what you have worked out, tensions, how a source bears on a question, threads to return to | `/remember`, the end of `/wrap`, `rai note add`, or a tidy-up you approve | `rai show notes`, `rai show note K7`, the `reports/memory/` folder |
 | **Session summaries** | What each session covered, which ideas emerged and whose they were, and where you left off | `/wrap` | `rai show sessions` |
 
