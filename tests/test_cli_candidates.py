@@ -259,6 +259,61 @@ def test_the_reading_list_shows_the_three_status_sections(project):
     assert "note: not relevant" in text
 
 
+def test_a_work_read_by_openalex_and_saved_by_doi_is_one_candidate(
+    project, monkeypatch
+):
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "api.openalex.org" and request.url.path.endswith(
+            "/W777"
+        ):
+            return httpx.Response(
+                200,
+                json={
+                    "id": "https://openalex.org/W777",
+                    "doi": "https://doi.org/10.1234/alias",
+                    "display_name": "Alias Work",
+                    "publication_year": 2024,
+                    "authorships": [{"author": {"display_name": "A. Author"}}],
+                    "type": "article",
+                    "cited_by_count": 1,
+                    "is_retracted": False,
+                    "primary_location": {
+                        "source": {"display_name": "J. Work", "type": "journal"}
+                    },
+                    "open_access": {"is_oa": False},
+                    "abstract_inverted_index": {"Alias": [0], "work": [1]},
+                },
+            )
+        return httpx.Response(404)
+
+    monkeypatch.setattr(
+        candidates,
+        "_client",
+        lambda: httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+    candidates.read_candidate(project, "W777")
+    first = candidates.save_candidate(
+        project,
+        {"title": "Alias Work", "url_or_doi": "10.1234/alias"},
+        status="shortlisted",
+        agent="peer",
+    )
+    second = candidates.save_candidate(
+        project,
+        {"title": "Alias Work", "url_or_doi": "W777"},
+        status="maybe",
+        agent="peer",
+    )
+    assert first["id"] == second["id"] == "C1"
+    assert second["updated"]
+    assert len(CommitmentsStore(project).candidates()) == 1
+    found = CommitmentsStore(project).find_candidate(
+        "https://openalex.org/w777",
+        aliases=candidates.candidate_aliases(project, "https://openalex.org/w777"),
+    )
+    assert found["id"] == "C1"
+
+
 def test_previous_decisions_say_whose_decision_it_was():
     for status, phrase in (
         ("shortlisted", "The writer added this to their shortlist (C3)"),

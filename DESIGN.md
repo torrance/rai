@@ -172,6 +172,7 @@ Four focused OpenCode commands ship in `.opencode/commands/`:
 | Module | Responsibility |
 | --- | --- |
 | `config.py` | Built-in defaults, one `rai.toml` loader, project/global env handling, `ModelRef` parsing, `PROMPT_VERSION = "5"` |
+| `refs.py` | Canonical DOI/OpenAlex/URL reference keys shared by candidates and memory |
 | `provenance.py` | `Origin`, `EpistemicStatus`, `VoiceOwner`, `Provenance`, `ToolResult[T]`, XML helpers |
 | `llm.py` | OpenCode Go HTTP client, transient-failure retries with backoff, defensive JSON extraction, invalid-JSON retry |
 | `cli.py` | Typer CLI (`new`, `doctor`, `config`, `sync`, `ingest`, `cards`, `map`, `manuscript`, `brief`, `refresh`, `tend`, `status`, `check`, `show`, `inspect`, `note`, `wrap`, `refs`, `audit`, `open`, `selftest`, `serve`) |

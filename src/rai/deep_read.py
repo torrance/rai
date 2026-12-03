@@ -822,7 +822,9 @@ def deep_read(
         s.close()
 
     # Check recorded candidate IDs (C*) or DOI/URL refs in CommitmentsStore.
-    found_cand = CommitmentsStore(project).find_candidate(target_clean)
+    found_cand = CommitmentsStore(project).find_candidate(
+        target_clean, aliases=cand.candidate_aliases(project, target_clean)
+    )
     ref = str(found_cand["ref"]) if found_cand else target_clean
     return _deep_read_candidate(
         project, ref, target_clean, location_or_section, query, question

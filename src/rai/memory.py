@@ -47,6 +47,7 @@ from .provenance import (
     provenance_for,
     writer_record_provenance,
 )
+from .refs import ref_key
 from .search import fts_query
 from .store import VEC_K_MAX, Store, now
 
@@ -457,13 +458,6 @@ def file_hash(project: Project, rel: str) -> str:
     if not path.is_file():
         return ""
     return hashlib.sha256(path.read_bytes()).hexdigest()[:16]
-
-
-def norm_ref(ref: str) -> str:
-    ref = ref.strip().lower()
-    ref = re.sub(r"^(https?://)?(dx\.)?doi\.org/", "", ref)
-    ref = re.sub(r"^doi:\s*", "", ref)
-    return ref.rstrip("/")
 
 
 def _source_maps(
@@ -1363,11 +1357,17 @@ class CommitmentsStore:
         return [item for item in items if item["status"] in CANDIDATE_DECISIONS]
 
     def find_candidate(
-        self, ref: str, *, include_invalid: bool = False
+        self,
+        ref: str,
+        *,
+        include_invalid: bool = False,
+        aliases: set[str] | None = None,
     ) -> dict[str, Any] | None:
         raw = ref.strip()
-        wanted = norm_ref(raw)
-        if not wanted:
+        keys = {ref_key(raw)}
+        keys.update(aliases or ())
+        keys.discard("")
+        if not keys:
             return None
         id_wanted = raw.upper() if re.fullmatch(r"C\d+", raw, re.IGNORECASE) else ""
         items = (
@@ -1376,7 +1376,7 @@ class CommitmentsStore:
         for item in items:
             if id_wanted and item["id"] == id_wanted:
                 return item
-            if norm_ref(item["ref"]) == wanted:
+            if ref_key(item["ref"]) in keys:
                 return item
         return None
 
@@ -1389,6 +1389,7 @@ class CommitmentsStore:
         writer_utterance: str = "",
         agent: str = "",
         session: str = "",
+        aliases: set[str] | None = None,
     ) -> dict[str, Any]:
         status = str(status or "").strip()
         if status not in CANDIDATE_DECISIONS:
@@ -1399,7 +1400,7 @@ class CommitmentsStore:
         if not ref:
             return {"ok": False, "error": "A candidate needs a DOI or URL."}
         with ledger_lock(self.path):
-            existing = self.find_candidate(ref)
+            existing = self.find_candidate(ref, aliases=aliases)
             if existing:
                 if existing["status"] == status:
                     return {
@@ -1428,7 +1429,7 @@ class CommitmentsStore:
                     "status": status,
                     "updated": True,
                 }
-            invalid = self.find_candidate(ref, include_invalid=True)
+            invalid = self.find_candidate(ref, include_invalid=True, aliases=aliases)
             if invalid is not None:
                 return {
                     "ok": False,

@@ -21,36 +21,21 @@ from .config import Project, estimate_tokens
 from .extract import extract, extract_html_string
 from .memory import CANDIDATE_BIB_FIELDS, CANDIDATE_FIELDS, CommitmentsStore
 from .provenance import ToolResult, candidate_provenance
+from .refs import (
+    is_doi,
+    is_openalex_id,
+    normalise_doi,
+    normalise_openalex_id,
+    ref_key,
+)
 from .store import Store, now
 
 UA = "rai/0.1 (non-fiction research harness; mailto:{email})"
 OPENALEX_BASE = "https://api.openalex.org"
 
 
-def normalise_doi(value: str) -> str:
-    value = value.strip()
-    value = re.sub(r"^(https?://)?(dx\.)?doi\.org/", "", value, flags=re.IGNORECASE)
-    value = re.sub(r"^doi:\s*", "", value, flags=re.IGNORECASE)
-    return value.lower()
-
-
-def is_doi(value: str) -> bool:
-    return bool(re.match(r"^10\.\d{4,9}/\S+$", normalise_doi(value)))
-
-
-def _normalise_openalex_id(value: str) -> str:
-    value = value.strip()
-    value = re.sub(r"^https?://openalex\.org/", "", value, flags=re.IGNORECASE)
-    return value.upper()
-
-
-def _is_openalex_id(value: str) -> bool:
-    return bool(re.fullmatch(r"W\d+", _normalise_openalex_id(value)))
-
-
 def candidate_id(ref: str) -> str:
-    key = normalise_doi(ref) if is_doi(ref) else ref.strip().lower()
-    return hashlib.sha1(key.encode()).hexdigest()[:12]
+    return hashlib.sha1(ref_key(ref).encode()).hexdigest()[:12]
 
 
 def _metadata_fields(meta: dict[str, Any]) -> dict[str, Any]:
@@ -114,16 +99,8 @@ def _write_metadata_sidecar(folder: Path, data: dict[str, Any]) -> None:
 
 
 def _same_ref(left: str, right: str) -> bool:
-    a, b = str(left or "").strip(), str(right or "").strip()
-    if not a or not b:
-        return False
-    if is_doi(a) and is_doi(b):
-        return normalise_doi(a) == normalise_doi(b)
-    if _is_openalex_id(a) and _is_openalex_id(b):
-        return _normalise_openalex_id(a) == _normalise_openalex_id(b)
-    if a.startswith(("http://", "https://")) or b.startswith(("http://", "https://")):
-        return a.rstrip("/").lower() == b.rstrip("/").lower()
-    return a.lower() == b.lower()
+    a, b = ref_key(left), ref_key(right)
+    return a == b != ""
 
 
 def _ref_aliases(payload: dict[str, Any]) -> list[str]:
@@ -142,16 +119,15 @@ def _ref_aliases(payload: dict[str, Any]) -> list[str]:
     return [str(value).strip() for value in values if str(value or "").strip()]
 
 
-def _cached_metadata(project: Project, ref: str) -> dict[str, Any]:
-    """Bibliographic metadata from the cached read_candidate result, if any."""
+def _cached_payload(project: Project, ref: str) -> dict[str, Any] | None:
     ref = str(ref or "").strip()
     if not ref:
-        return {}
+        return None
     exact = project.candidates_dir / candidate_id(ref)
     for name in ("metadata.json", "candidate.json"):
         data = _read_json(exact / name)
         if data is not None:
-            return _metadata_from_payload(data)
+            return data
     # A candidate can be read by one alias (DOI, OpenAlex URL/ID) and saved by
     # another. Match the small metadata sidecars, not the full candidate caches.
     for path in project.candidates_dir.glob("*/metadata.json"):
@@ -159,8 +135,23 @@ def _cached_metadata(project: Project, ref: str) -> dict[str, Any]:
         if data is not None and any(
             _same_ref(ref, alias) for alias in _ref_aliases(data)
         ):
-            return _metadata_from_payload(data)
-    return {}
+            return data
+    return None
+
+
+def _cached_metadata(project: Project, ref: str) -> dict[str, Any]:
+    """Bibliographic metadata from the cached read_candidate result, if any."""
+    data = _cached_payload(project, ref)
+    return _metadata_from_payload(data) if data is not None else {}
+
+
+def candidate_aliases(project: Project, ref: str) -> set[str]:
+    """Every identifier key the cached read knows for a candidate work."""
+    keys = {ref_key(ref)}
+    data = _cached_payload(project, ref)
+    if data is not None:
+        keys.update(ref_key(alias) for alias in _ref_aliases(data))
+    return {key for key in keys if key}
 
 
 def candidate_metadata(project: Project, candidate: dict[str, Any]) -> dict[str, Any]:
@@ -209,8 +200,8 @@ def reference_link(ref: str) -> str:
         return "-"
     if is_doi(ref):
         url = f"https://doi.org/{normalise_doi(ref)}"
-    elif _is_openalex_id(ref):
-        url = f"https://openalex.org/{_normalise_openalex_id(ref)}"
+    elif is_openalex_id(ref):
+        url = f"https://openalex.org/{normalise_openalex_id(ref)}"
     elif ref.startswith(("http://", "https://")):
         url = ref
     else:
@@ -275,7 +266,7 @@ def _summarise_openalex_work(w: dict[str, Any]) -> dict[str, Any]:
     primary = (w.get("primary_location") or {}).get("source") or {}
     doi = normalise_doi(str(w.get("doi") or "")) if w.get("doi") else ""
     raw_id = str(w.get("id") or "")
-    oa_id = _normalise_openalex_id(raw_id) if raw_id else ""
+    oa_id = normalise_openalex_id(raw_id) if raw_id else ""
     oa_urls = _oa_urls(w)
     landing = (w.get("primary_location") or {}).get("landing_page_url") or ""
     url = (
@@ -420,8 +411,9 @@ def previous_decision(found: dict[str, Any]) -> dict[str, str]:
 def _previous_decision(
     project: Project, ref: str, data: dict[str, Any]
 ) -> dict[str, str] | None:
+    lookup = data.get("doi") or data.get("url") or ref
     found = CommitmentsStore(project).find_candidate(
-        data.get("doi") or data.get("url") or ref
+        lookup, aliases=candidate_aliases(project, ref)
     )
     return previous_decision(found) if found is not None else None
 
@@ -505,6 +497,22 @@ def _build_candidate(project: Project, ref: str, folder: Path, cid: str) -> dict
             data["metadata"] = meta or {"note": "not found in OpenAlex"}
             urls += meta.get("oa_urls", [])
             urls += unpaywall(client, doi)
+        elif is_openalex_id(ref):
+            oa_id = normalise_openalex_id(ref)
+            work = _fetch_openalex_work(client, openalex_id=oa_id)
+            if work is not None:
+                meta = _summarise_openalex_work(work)
+                data["openalex_id"] = meta["openalex_id"] or oa_id
+                data["doi"] = meta["doi"]
+                data["url"] = meta["url"]
+                data["metadata"] = meta
+                urls += meta.get("oa_urls", [])
+                if meta["doi"]:
+                    urls += unpaywall(client, meta["doi"])
+            else:
+                data["openalex_id"] = oa_id
+                data["url"] = f"https://openalex.org/{oa_id}"
+                data["metadata"] = {"note": "not found in OpenAlex"}
         else:
             data["url"] = ref
             data["metadata"] = {}
@@ -648,12 +656,14 @@ def save_candidate(
     agent: str = "",
 ) -> dict[str, Any]:
     """Record a work the writer decided about, and refresh the list."""
+    ref = str(entry.get("url_or_doi") or "").strip()
     result = CommitmentsStore(project).add_candidate(
         _with_cached_metadata(project, entry),
         status=status,
         note=note,
         writer_utterance=writer_utterance,
         agent=agent,
+        aliases=candidate_aliases(project, ref),
     )
     render_reading_list(project)
     result["list"] = project.rel(project.reading_list)
@@ -718,6 +728,7 @@ def save_candidates(
             note=entry_note,
             writer_utterance=entry_utterance,
             agent=agent,
+            aliases=candidate_aliases(project, str(entry.get("url_or_doi") or "")),
         )
         if result.get("ok"):
             saved += 1
@@ -748,8 +759,8 @@ def _fetch_openalex_work(
     openalex_id: str = "",
     search_query: str = "",
 ) -> dict[str, Any] | None:
-    if openalex_id and _is_openalex_id(openalex_id):
-        norm_id = _normalise_openalex_id(openalex_id)
+    if openalex_id and is_openalex_id(openalex_id):
+        norm_id = normalise_openalex_id(openalex_id)
         resp = client.get(f"{OPENALEX_BASE}/works/{norm_id}", params=_oa_params())
         if resp.status_code == 200:
             return resp.json()
@@ -776,7 +787,7 @@ def _extract_embedded_ref(url: str) -> tuple[str, str]:
     """Return (doi, openalex_id) embedded in a URL string if any."""
     if not url:
         return ("", "")
-    doi_match = re.search(r"(10\.\d{4,9}/\S+)", url)
+    doi_match = re.search(r"(10\.\d+/\S+)", url)
     oa_match = re.search(r"openalex\.org/(W\d+)", url, re.IGNORECASE)
     return (
         normalise_doi(doi_match.group(1)) if doi_match else "",
@@ -814,7 +825,9 @@ def _resolve_seed_work(
         openalex_id = oa_id
         search_query = str(src["title"] or "")
     else:
-        cand_row = CommitmentsStore(project).find_candidate(raw)
+        cand_row = CommitmentsStore(project).find_candidate(
+            raw, aliases=candidate_aliases(project, raw)
+        )
         if cand_row is not None:
             ref = str(cand_row["ref"] or "")
             context = {
@@ -824,15 +837,15 @@ def _resolve_seed_work(
             }
             if is_doi(ref):
                 doi = normalise_doi(ref)
-            elif _is_openalex_id(ref):
-                openalex_id = _normalise_openalex_id(ref)
+            elif is_openalex_id(ref):
+                openalex_id = normalise_openalex_id(ref)
             else:
                 doi, openalex_id = _extract_embedded_ref(ref)
             search_query = str(cand_row["title"] or "")
         elif is_doi(raw):
             doi = normalise_doi(raw)
-        elif _is_openalex_id(raw):
-            openalex_id = _normalise_openalex_id(raw)
+        elif is_openalex_id(raw):
+            openalex_id = normalise_openalex_id(raw)
         else:
             doi, openalex_id = _extract_embedded_ref(raw)
             if not doi and not openalex_id:
@@ -861,7 +874,10 @@ def _annotate_citation_work(
             in_lib = store.source_by_doi_or_url("", alt_url)
             if in_lib is not None:
                 break
-    cand = commitments.find_candidate(doi or url)
+    lookup = doi or url
+    cand = commitments.find_candidate(
+        lookup, aliases=candidate_aliases(commitments.project, lookup)
+    )
     previous = previous_decision(cand) if cand is not None else None
     return {
         "openalex_id": summary["openalex_id"],
@@ -953,9 +969,9 @@ def trace_citations(
             backward_raw: list[dict[str, Any]] = []
             if norm_dir in {"backward", "both"} and ref_urls:
                 ref_ids = [
-                    _normalise_openalex_id(r)
+                    normalise_openalex_id(r)
                     for r in ref_urls
-                    if _is_openalex_id(_normalise_openalex_id(r))
+                    if is_openalex_id(normalise_openalex_id(r))
                 ][:capped]
                 if ref_ids:
                     resp = client.get(
