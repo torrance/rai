@@ -83,16 +83,15 @@ def seed(project: Project) -> list[Fact]:
         agent="peer",
         title="Weber and chapter two",
     )
-    cs.propose_candidate(
+    cs.add_candidate(
         {
             "url_or_doi": "10.1000/rooms",
             "title": "Rooms Without Doors",
             "verdict": "read in full: the best account of deactivation",
         },
+        status="shortlisted",
+        writer_utterance="C1 looks good",
         agent="peer",
-    )
-    cs.decide_candidate(
-        "C1", "shortlisted", writer_utterance="C1 looks good", agent="peer"
     )
     cs.set_reading_status("smith2020", "read", "chapter 3 only")
     try:

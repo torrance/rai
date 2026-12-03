@@ -308,10 +308,11 @@ def doctor() -> None:
         for ledger in ("commitments.jsonl", "knowledge.jsonl"):
             lines = broken.get(ledger, [])
             all_ok &= _ok(
-                f"{ledger} is readable",
+                f"{ledger} has no problems",
                 not lines,
                 "; ".join(lines[:3])
-                + " (fix it with git; rai never repairs a ledger itself)",
+                + " (if a line is unreadable, fix it with git; rai never "
+                "repairs a ledger itself)",
             )
     all_ok &= _ok("pandoc", bool(shutil.which("pandoc")), "sudo apt install pandoc")
     import sqlite3
@@ -593,8 +594,9 @@ def status() -> None:
         typer.secho(f"LEDGER: {problem}", fg="red")
     if s.ledger_problems:
         typer.secho(
-            "Some records may be missing. Fix the ledger with git (it is never "
-            "repaired automatically), then run `rai status` again.",
+            "Some ledger problems need attention. If a line is unreadable, fix it "
+            "with git (it is never repaired automatically); otherwise follow the "
+            "guidance above, then run `rai status` again.",
             fg="red",
         )
     if s.note_index_problem:
@@ -663,8 +665,8 @@ def show(
     status: Annotated[
         str,
         typer.Option(
-            help="For objections: open, will_address, ...; for notes: "
-            "active, deleted, all"
+            help="For objections: open, will_address, ...; for candidates: "
+            "shortlisted, maybe, dismissed; for notes: active, deleted, all"
         ),
     ] = "",
     limit: Annotated[

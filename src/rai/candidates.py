@@ -400,15 +400,30 @@ def _text(blocks: list[dict], max_tokens: int | None = None) -> str:
     return "\n\n".join(out)
 
 
+DECISION_PHRASES = {
+    "shortlisted": "The writer added this to their shortlist",
+    "maybe": "The writer put this on their maybe pile",
+    "dismissed": "The writer asked not to see this again",
+}
+
+
+def previous_decision(found: dict[str, Any]) -> dict[str, str]:
+    text = DECISION_PHRASES.get(found["status"], found["status"])
+    return {
+        "id": found["id"],
+        "status": f"{text} ({found['id']})",
+        "decision": found["status"],
+        "note": found["note"],
+    }
+
+
 def _previous_decision(
     project: Project, ref: str, data: dict[str, Any]
 ) -> dict[str, str] | None:
     found = CommitmentsStore(project).find_candidate(
         data.get("doi") or data.get("url") or ref
     )
-    if found is None:
-        return None
-    return {"id": found["id"], "status": found["status"], "note": found["note"]}
+    return previous_decision(found) if found is not None else None
 
 
 def read_candidate(
@@ -548,28 +563,30 @@ READING_LIST_FIELDS = (
 
 
 def render_reading_list(project: Project) -> Path:
-    """Write reports/reading-list.md from approved works and writer decisions."""
+    """Write reports/reading-list.md from works the writer has decided about."""
     items = CommitmentsStore(project).candidates()
     lines = [
         "# Reading list",
         "",
-        "Works you approve adding appear here, with the agents' assessments and "
-        "your decisions. This is a candidate list, not a record of what you have "
-        "read: reading status lives in the ledger and only ever records the "
-        "writer's reading. The agent's assessment is a prior assessment, not "
-        "memory; the status and note are your decisions. Re-read the work before "
-        "relying on its content. Don't edit this file: "
-        'tell the agents in chat ("add this", "shortlist C3", "skip C5") and it '
-        "updates. To read a source, add it to Zotero (Connector, or 'Add item by "
-        "identifier'), then run `rai refresh`.",
+        "Works you have added to your shortlist or maybe pile, with the agents' "
+        "assessments. A work is only listed when you say so: 'add this to my "
+        "shortlist', 'put this on the maybe pile', or 'don't show me this again'. "
+        "This is not a record of what you have read: reading status lives in the "
+        "ledger and only ever records the writer's reading. The agent's assessment "
+        "is a prior assessment, not memory; the status and note are your decisions. "
+        "Re-read the work before relying on its content. Don't edit this file: tell "
+        'the agents in chat ("add this to my shortlist", "put this on the maybe '
+        'pile", "don\'t show me this again") and it updates. To read a source, add '
+        "it to Zotero (Connector, or 'Add item by identifier'), then run "
+        "`rai refresh`.",
         "",
     ]
     if not items:
         lines.append("No works added yet.")
     for heading, status in (
         ("Shortlisted", "shortlisted"),
-        ("Awaiting your decision", "proposed"),
-        ("Dismissed", "dismissed"),
+        ("Maybe pile", "maybe"),
+        ("Not shown again", "dismissed"),
     ):
         group = [c for c in items if c["status"] == status]
         if not group:
@@ -622,11 +639,21 @@ def render_reading_list(project: Project) -> Path:
 
 
 def save_candidate(
-    project: Project, entry: dict[str, Any], *, agent: str = ""
+    project: Project,
+    entry: dict[str, Any],
+    *,
+    status: str,
+    note: str = "",
+    writer_utterance: str = "",
+    agent: str = "",
 ) -> dict[str, Any]:
-    """Record an approved work (unless it's a duplicate) and refresh the list."""
-    result = CommitmentsStore(project).propose_candidate(
-        _with_cached_metadata(project, entry), agent=agent
+    """Record a work the writer decided about, and refresh the list."""
+    result = CommitmentsStore(project).add_candidate(
+        _with_cached_metadata(project, entry),
+        status=status,
+        note=note,
+        writer_utterance=writer_utterance,
+        agent=agent,
     )
     render_reading_list(project)
     result["list"] = project.rel(project.reading_list)
@@ -637,7 +664,13 @@ CANDIDATE_REQUIRED = ("url_or_doi", *CANDIDATE_FIELDS)
 
 
 def save_candidates(
-    project: Project, entries: list[dict[str, Any]], *, agent: str = ""
+    project: Project,
+    entries: list[dict[str, Any]],
+    *,
+    status: str = "",
+    note: str = "",
+    writer_utterance: str = "",
+    agent: str = "",
 ) -> dict[str, Any]:
     """Record several assessed works in one call, reporting each result."""
     if not entries:
@@ -664,8 +697,27 @@ def save_candidates(
             )
             errors += 1
             continue
-        result = CommitmentsStore(project).propose_candidate(
-            _with_cached_metadata(project, entry), agent=agent
+        entry_status = str(entry.get("status") or status or "").strip()
+        if not entry_status:
+            results.append(
+                {
+                    "ok": False,
+                    "error": (
+                        "A candidate needs a status: shortlisted, maybe or dismissed."
+                    ),
+                    "title": str(entry.get("title", "")).strip(),
+                }
+            )
+            errors += 1
+            continue
+        entry_note = entry.get("note") or note
+        entry_utterance = entry.get("writer_utterance") or writer_utterance
+        result = CommitmentsStore(project).add_candidate(
+            _with_cached_metadata(project, entry),
+            status=entry_status,
+            note=entry_note,
+            writer_utterance=entry_utterance,
+            agent=agent,
         )
         if result.get("ok"):
             saved += 1
@@ -810,11 +862,7 @@ def _annotate_citation_work(
             if in_lib is not None:
                 break
     cand = commitments.find_candidate(doi or url)
-    previous = (
-        {"id": cand["id"], "status": cand["status"], "note": cand["note"]}
-        if cand is not None
-        else None
-    )
+    previous = previous_decision(cand) if cand is not None else None
     return {
         "openalex_id": summary["openalex_id"],
         "doi": doi,

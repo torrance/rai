@@ -117,6 +117,8 @@ def test_decision_tools_round_trip_through_the_server(project):
             read_depth="full",
             access="open",
             verdict="read in full",
+            status="shortlisted",
+            writer_utterance="add it",
         )
     )
     assert saved["provenance"]["origin"] == "external_candidate"
@@ -219,9 +221,13 @@ def test_save_candidate_builds_the_reading_list(project):
     from rai.candidates import save_candidate
 
     entry = {"title": "A paper", "url_or_doi": "10.1/abc", "verdict": "skip: old"}
-    first = save_candidate(project, entry)
+    first = save_candidate(project, entry, status="shortlisted")
     assert first["ok"] and first["id"] == "C1"
-    again = save_candidate(project, {**entry, "url_or_doi": "https://doi.org/10.1/ABC"})
+    again = save_candidate(
+        project,
+        {**entry, "url_or_doi": "https://doi.org/10.1/ABC"},
+        status="shortlisted",
+    )
     assert again["duplicate"] and again["id"] == "C1"
     text = project.reading_list.read_text()
     assert text.count("A paper") == 1 and "**Recommendation:** skip: old" in text
@@ -230,6 +236,7 @@ def test_save_candidate_builds_the_reading_list(project):
 
 def test_save_candidates_batch_reports_each_entry(project):
     from rai.candidates import save_candidates
+    from rai.memory import CommitmentsStore
 
     def candidate(ref: str, title: str) -> dict[str, str]:
         return {
@@ -248,16 +255,49 @@ def test_save_candidates_batch_reports_each_entry(project):
     result = save_candidates(
         project,
         [
-            candidate("10.1/a", "A"),
+            {
+                **candidate("10.1/a", "A"),
+                "status": "shortlisted",
+                "note": "entry note",
+                "writer_utterance": "entry words",
+            },
             candidate("10.1/b", "B"),
             {"title": "Missing fields"},
+            {**candidate("10.1/d", "D"), "status": ""},
+        ],
+        status="maybe",
+        note="call note",
+        writer_utterance="call words",
+    )
+    assert (result["saved"], result["duplicates"], result["errors"]) == (3, 0, 1)
+    assert [r.get("id") for r in result["results"][:2]] == ["C1", "C2"]
+    assert [r.get("status") for r in result["results"][:2]] == [
+        "shortlisted",
+        "maybe",
+    ]
+    assert "Missing required fields" in result["results"][2]["error"]
+    saved = {c["title"]: c for c in CommitmentsStore(project).candidates()}
+    assert saved["A"]["note"] == "entry note"
+    assert saved["A"]["decision_utterance"] == "entry words"
+    assert saved["B"]["note"] == "call note"
+    assert saved["B"]["decision_utterance"] == "call words"
+    assert saved["D"]["status"] == "maybe" and saved["D"]["note"] == "call note"
+
+    missing_status = save_candidates(
+        project,
+        [
+            candidate("10.1/c", "C"),
+            {**candidate("10.1/e", "E"), "status": "maybe"},
         ],
     )
-    assert (result["saved"], result["duplicates"], result["errors"]) == (2, 0, 1)
-    assert [r.get("id") for r in result["results"][:2]] == ["C1", "C2"]
-    assert "Missing required fields" in result["results"][2]["error"]
+    assert (missing_status["saved"], missing_status["errors"]) == (1, 1)
+    assert "needs a status" in missing_status["results"][0]["error"]
+    assert "E" in {c["title"] for c in CommitmentsStore(project).candidates()}
 
-    again = save_candidates(project, [candidate("10.1/a", "A")])
+    again = save_candidates(
+        project,
+        [{**candidate("10.1/a", "A"), "status": "shortlisted"}],
+    )
     assert again["duplicates"] == 1 and again["results"][0]["duplicate"]
     text = project.reading_list.read_text()
     assert "### C1 · Unknown author (n.d.)" in text
@@ -278,7 +318,15 @@ def test_save_candidates_tool_accepts_a_batch(project):
         "access": "open",
         "verdict": "read in full",
     }
-    env = payload(call(server, "save_candidates", candidates=[entry]))
+    env = payload(
+        call(
+            server,
+            "save_candidates",
+            candidates=[entry],
+            status="shortlisted",
+            writer_utterance="add it",
+        )
+    )
     assert env["provenance"]["origin"] == "external_candidate"
     assert env["data"]["results"][0]["id"] == "C1"
     assert "Batch paper" in project.reading_list.read_text()
@@ -455,19 +503,27 @@ def test_the_reading_list_state_follows_candidate_tools(project, fake_ollama):
         "evidence": "e", "standing": "st", "fit": "f", "read_depth": "rd",
         "access": "a", "verdict": "read in full",
     }
-    payload(call(server, "save_candidate", agent="peer", **entry))
-    assert "Reading list: 0 shortlisted, 1 awaiting your decision, 0 skipped" in (
+    payload(call(server, "save_candidate", agent="peer", status="shortlisted",
+                 writer_utterance="add it", **entry))
+    assert "Reading list: 1 shortlisted, 0 on the maybe pile, 0 dismissed" in (
         _brief(project)
     )
     payload(call(server, "decide_candidate", candidate_id="C1",
-                 decision="shortlisted", writer_utterance="C1 looks good"))
-    assert "Reading list: 1 shortlisted, 0 awaiting your decision, 0 skipped" in (
+                 decision="maybe", writer_utterance="the maybe pile"))
+    assert "Reading list: 0 shortlisted, 1 on the maybe pile, 0 dismissed" in (
         _brief(project)
     )
-    others = [{**entry, "title": "Two", "url_or_doi": "10.1/y"},
+    notes = call(server, "read_notes", what="candidates", status="maybe")
+    assert "C1 [maybe]" in notes.content[0].text
+    others = [{**entry, "title": "Two", "url_or_doi": "10.1/y",
+               "status": "shortlisted"},
               {**entry, "title": "Three", "url_or_doi": "10.1/z"}]
-    payload(call(server, "save_candidates", candidates=others, agent="peer"))
-    assert "1 shortlisted, 2 awaiting your decision" in _brief(project)
+    payload(call(server, "save_candidates", candidates=others,
+                 status="maybe", writer_utterance="the rest", agent="peer"))
+    assert "1 shortlisted, 2 on the maybe pile, 0 dismissed" in _brief(project)
+    payload(call(server, "decide_candidate", candidate_id="C3",
+                 decision="dismissed", writer_utterance="not this one"))
+    assert "1 shortlisted, 1 on the maybe pile, 1 dismissed" in _brief(project)
 
 
 def test_a_claim_check_updates_the_briefing(project, fake_ollama):

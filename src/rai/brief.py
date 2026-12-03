@@ -245,8 +245,8 @@ class ContextCompiler:
         if works:
             lines.append(
                 f"- Reading list: {works['shortlisted']} shortlisted, "
-                f"{works['proposed']} awaiting your decision, "
-                f"{works['dismissed']} skipped"
+                f"{works['maybe']} on the maybe pile, "
+                f"{works['dismissed']} dismissed"
             )
         if status.unknown_citations:
             lines.append(
@@ -257,8 +257,8 @@ class ContextCompiler:
         if status.ledger_problems:
             lines.append(
                 f"- WARNING: the memory ledger has {len(status.ledger_problems)} "
-                "unreadable line(s); some records may be missing. Tell the writer "
-                "to run `rai status`."
+                "problem(s); some records may be missing or need attention. Tell "
+                "the writer to run `rai status`."
             )
         return render_xml_block(
             "state", _esc("\n".join(lines)), origin=Origin.HARNESS.value

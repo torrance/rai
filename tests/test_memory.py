@@ -13,7 +13,13 @@ from typer.testing import CliRunner
 from rai.brief import BUDGET_TOKENS, build_brief
 from rai.cli import app
 from rai.config import estimate_tokens
-from rai.memory import CommitmentsStore, KnowledgeStore, NodeKind, NodeLifecycle
+from rai.memory import (
+    CommitmentsStore,
+    KnowledgeStore,
+    NodeKind,
+    NodeLifecycle,
+    ledger_problems,
+)
 from rai.notes import read_notes
 from rai.provenance import EpistemicStatus, Origin
 from rai.store import Store
@@ -125,18 +131,82 @@ def test_reading_status_tracks_immutable_source_key_across_cite_key_rename(proje
     assert statuses["new"]["note"] == "chapter 2"
 
 
-def test_candidates_dedupe_and_remember_dismissals(project):
+def test_candidates_are_added_with_a_status_and_the_writers_words(project):
+    cs = CommitmentsStore(project)
+    short = cs.add_candidate(
+        {"title": "S", "url_or_doi": "10.1/s"},
+        status="shortlisted",
+        writer_utterance="add S to my shortlist",
+        agent="peer",
+    )
+    maybe = cs.add_candidate(
+        {"title": "M", "url_or_doi": "10.1/m"},
+        status="maybe",
+        writer_utterance="put M on the maybe pile",
+        agent="peer",
+    )
+    assert (short["id"], short["status"]) == ("C1", "shortlisted")
+    assert (maybe["id"], maybe["status"]) == ("C2", "maybe")
+    saved = {c["id"]: c for c in cs.candidates()}
+    assert saved["C1"]["status"] == "shortlisted"
+    assert saved["C1"]["decision_utterance"] == "add S to my shortlist"
+    assert saved["C1"]["decision_provenance"]["origin"] == "writer_record"
+    assert saved["C2"]["status"] == "maybe"
+    assert saved["C2"]["decision_utterance"] == "put M on the maybe pile"
+
+
+def test_candidate_statuses_are_validated_and_duplicates_update(project):
     cs = CommitmentsStore(project)
     entry = {"title": "T", "url_or_doi": "https://doi.org/10.1/ABC", "verdict": "v"}
-    assert cs.propose_candidate(entry)["id"] == "C1"
-    assert cs.decide_candidate("c1", "dismissed", "too old")["ok"]
-    again = cs.propose_candidate({**entry, "url_or_doi": "doi:10.1/abc"})
-    assert again["duplicate"] and "dismissed earlier" in again["message"]
-    found = cs.find_candidate("10.1/abc")
-    assert found["status"] == "dismissed" and found["note"] == "too old"
-    assert cs.decide_candidate("C1", "proposed")["ok"]
-    assert cs.find_candidate("10.1/abc")["status"] == "proposed"
+    assert "status must be" in cs.add_candidate(entry, status="")["error"]
+    assert "status must be" in cs.add_candidate(entry, status="proposed")["error"]
+    first = cs.add_candidate(entry, status="maybe", note="keep this note")
+    before = sum(1 for e in cs._events() if e.get("event") == "decide")
+    again = cs.add_candidate({**entry, "url_or_doi": "doi:10.1/abc"}, status="maybe")
+    assert again["duplicate"] and not again["ok"] and again["id"] == first["id"]
+    after = sum(1 for e in cs._events() if e.get("event") == "decide")
+    assert after == before
+    moved = cs.add_candidate(entry, status="shortlisted")
+    assert moved["ok"] and moved["updated"] and moved["id"] == first["id"]
+    assert cs.find_candidate("10.1/abc")["status"] == "shortlisted"
+    assert cs.find_candidate("10.1/abc")["note"] == "keep this note"
+    dismissed = cs.add_candidate(entry, status="dismissed", note="about Germany")
+    assert dismissed["ok"] and dismissed["updated"]
+    assert cs.find_candidate("10.1/abc")["note"] == "about Germany"
+    # A later, explicit change of mind is recorded rather than refused, and
+    # keeps the note when the writer does not repeat it.
+    revived = cs.add_candidate(entry, status="maybe")
+    assert revived["ok"] and revived["updated"]
+    assert cs.find_candidate("10.1/abc")["status"] == "maybe"
+    assert cs.find_candidate("10.1/abc")["note"] == "about Germany"
+    cs.decide_candidate("C1", "shortlisted")
+    assert cs.find_candidate("10.1/abc")["note"] == "about Germany"
+    cs.decide_candidate("C1", "dismissed", note="now for good")
+    assert cs.find_candidate("10.1/abc")["note"] == "now for good"
     assert "No candidate" in cs.decide_candidate("C9", "dismissed")["error"]
+    assert "decision must be" in cs.decide_candidate("C1", "proposed")["error"]
+
+
+def test_a_proposal_without_a_decision_has_no_valid_status(project):
+    cs = CommitmentsStore(project)
+    cs._append(
+        {
+            "entity": "candidate",
+            "event": "propose",
+            "id": "C1",
+            "ref": "10.1/old",
+            "title": "Old proposal",
+        }
+    )
+    assert cs.candidates() == []
+    problems = ledger_problems(project)
+    assert len(problems) == 1
+    assert "candidate C1 has no valid status (`proposed`)" in problems[0]
+    assert "one-off candidate upgrade" in problems[0]
+    blocked = cs.add_candidate({"url_or_doi": "10.1/old"}, status="maybe")
+    assert not blocked["ok"] and blocked["id"] == "C1"
+    assert "run the one-off candidate upgrade first" in blocked["error"]
+    assert cs.candidates() == []
 
 
 def test_a_damaged_commitments_line_does_not_lose_the_rest(project):
@@ -156,12 +226,14 @@ def test_read_notes_views(project):
     cs.raise_objections(rel, [{"paras": "1", "summary": "Too sweeping"}])
     cs.record_decision("Keep the Weber comparison")
     cs.set_reading_status("arendt1958", "read")
-    cs.propose_candidate({"title": "T", "url_or_doi": "10.1/x", "verdict": "v"})
+    cs.add_candidate(
+        {"title": "T", "url_or_doi": "10.1/x", "verdict": "v"}, status="maybe"
+    )
     assert "O1 [open] drafts/ch1.md paras 1" in read_notes(project, "objections")
     assert "D1" in read_notes(project, "decisions")
     assert "arendt1958: read" in read_notes(project, "reading")
     candidate_view = read_notes(project, "candidates")
-    assert "C1 [proposed] T" in candidate_view
+    assert "C1 [maybe] T" in candidate_view
     assert "prior assessments, not memory" in candidate_view
     assert "assessment basis:" in candidate_view
     assert "recommendation:" in candidate_view
@@ -170,6 +242,27 @@ def test_read_notes_views(project):
     assert "needs file=" in read_notes(project, "chapter_note")
     assert "Unknown notes" in read_notes(project, "journal")
     assert "No claims yet" in read_notes(project, "claims")
+
+
+def test_read_notes_candidates_filters_and_orders_statuses(project):
+    cs = CommitmentsStore(project)
+    cs.add_candidate({"title": "D", "url_or_doi": "10.1/d"}, status="dismissed")
+    cs.add_candidate({"title": "M", "url_or_doi": "10.1/m"}, status="maybe")
+    cs.add_candidate({"title": "S", "url_or_doi": "10.1/s"}, status="shortlisted")
+    text = read_notes(project, "candidates")
+    assert text.index("C3 [shortlisted] S") < text.index("C2 [maybe] M")
+    assert text.index("C2 [maybe] M") < text.index("C1 [dismissed] D")
+    only_maybe = read_notes(project, "candidates", status="maybe")
+    assert "C2 [maybe] M" in only_maybe
+    assert "C1 [dismissed]" not in only_maybe and "C3 [shortlisted]" not in only_maybe
+    assert "Unknown candidate status" in read_notes(
+        project, "candidates", status="proposed"
+    )
+
+
+def test_read_notes_candidates_reports_an_empty_status_filter(project):
+    text = read_notes(project, "candidates", status="maybe")
+    assert "No candidates with status 'maybe'" in text
 
 
 def test_rai_show_prints_decisions(project):
@@ -713,19 +806,19 @@ def test_status_audit_doctor_and_the_briefing_all_show_the_problem(
     status = runner.invoke(app, [*base, "status"])
     assert status.exit_code == 0
     assert "LEDGER: knowledge.jsonl line 2 is a git merge conflict" in status.output
-    assert "Some records may be missing" in status.output
+    assert "Some ledger problems need attention" in status.output
 
     audit_out = runner.invoke(app, [*base, "audit"])
     assert audit_out.exit_code == 1
-    assert "unreadable lines in the ledger" in audit_out.output
+    assert "ledger problems (unreadable lines or invalid records)" in audit_out.output
     assert "knowledge.jsonl line 3 is not valid JSON" in audit_out.output
 
     doctor = runner.invoke(app, [*base, "doctor"])
-    assert "FIX  knowledge.jsonl is readable" in doctor.output
-    assert "ok   commitments.jsonl is readable" in doctor.output
+    assert "FIX  knowledge.jsonl has no problems" in doctor.output
+    assert "ok   commitments.jsonl has no problems" in doctor.output
 
     brief = build_brief(project)
-    assert "the memory ledger has 4 unreadable line(s)" in brief
+    assert "the memory ledger has 4 problem(s)" in brief
     assert "rai status" in brief
 
 

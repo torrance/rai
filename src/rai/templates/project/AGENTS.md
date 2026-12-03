@@ -25,7 +25,8 @@ The writer communicates solely through chat and never hand-edits `.rai/` state:
   when the writer asks or agrees. Report the path when you do write.
 - Record writer commitments in their words immediately and confirm in one line:
   `resolve_objection`, `record_decision` / `revoke_decision`, `set_reading_status`,
-  `decide_candidate`. Never log your own suggestions as writer decisions.
+  `save_candidate` / `save_candidates`, `decide_candidate`. Never log your own
+  suggestions as writer decisions.
 - Before raising critique, check `read_notes("objections")` and
   `read_notes("decisions")`; never re-raise a dismissed objection.
 - On `/wrap`, record an episode via `wrap_session` (which also stages sleep-time
@@ -36,15 +37,17 @@ The writer communicates solely through chat and never hand-edits `.rai/` state:
 Reading, searching and thinking are free. Writing to rai's records is not. Before
 any tool that writes or changes durable state, one of these must be true:
 - the writer explicitly asked for that action (for example a slash command,
-  "add this to my reading list", "write a report on ...", "critique this draft",
-  or "remember this");
+  "add this to my shortlist", "put this on the maybe pile", "don't show me this
+  again", "write a report on ...", "critique this draft", or "remember this");
 - the writer just said the words you are recording (a decision, a reading
   status, or a disposition); or
 - you asked and the writer agreed.
 
 An explicit request, plainly stated in chat, is approval: do not ask again for
 the same action. If you are adding your own idea, proposal, objection or file,
-ask first. Never use a write tool to park an idea for later.
+ask first. Never use a write tool to park an idea for later. An offer the writer
+doesn't answer records nothing; that is fine, and the work may come up again
+later.
 
 This covers notes, candidates, reports, objections, claims, decisions, reading
 status and applying tend changes. `/wrap` may stage tend proposals as part of the

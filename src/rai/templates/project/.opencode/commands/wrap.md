@@ -4,9 +4,9 @@ description: "Record unrecorded writer commitments, summarise this conversation 
 We are ending this conversation. Follow these three steps:
 
 1. **Record unrecorded commitments.** For anything I decided, dismissed, deferred,
-   said I read, or decided about a candidate (`resolve_objection`, `record_decision`,
-   `set_reading_status`, `decide_candidate`), record it now in my words. Never log
-   your own suggestions as decisions.
+   said I read, or answered about a candidate (`resolve_objection`, `record_decision`,
+   `set_reading_status`, `save_candidate`, `save_candidates`, `decide_candidate`),
+   record it now in my words. Never log your own suggestions as decisions.
 
 2. **Summarise the conversation** by calling `wrap_session` (strictly covering this
    session):

@@ -80,14 +80,16 @@ def test_trace_citations_from_library_seed_annotates_local_matches(
 ):
     _seed_library_source(project, "seed2020", "10.1000/seed", "Platform Control")
     _seed_library_source(project, "classic2001", "10.1000/classic", "Old Theory")
-    CommitmentsStore(project).propose_candidate(
+    candidates.save_candidate(
+        project,
         {
             "title": "Newer Critique",
             "url_or_doi": "10.1000/fwd1",
             "verdict": "skip: off-topic",
-        }
+        },
+        status="dismissed",
+        note="about Germany",
     )
-    CommitmentsStore(project).decide_candidate("C1", "dismissed", "already checked")
 
     seed_work = _oa_work(
         "W100",
@@ -162,19 +164,23 @@ def test_trace_citations_from_library_seed_annotates_local_matches(
 
     forward = res.data["forward_citations"]
     assert [f["title"] for f in forward] == ["Newer Critique", "Fresh Reply"]
-    assert forward[0]["previous_decision"]["status"] == "dismissed"
+    assert forward[0]["previous_decision"]["status"] == (
+        "The writer asked not to see this again (C1)"
+    )
+    assert forward[0]["previous_decision"]["note"] == "about Germany"
     assert forward[1]["previous_decision"] is None
 
 
 def test_trace_citations_supports_candidate_id_direction_and_mcp_tool(
     project, monkeypatch
 ):
-    CommitmentsStore(project).propose_candidate(
+    CommitmentsStore(project).add_candidate(
         {
             "title": "Candidate Seed",
             "url_or_doi": "10.1000/cseed",
             "verdict": "read in full",
-        }
+        },
+        status="shortlisted",
     )
     seed_work = _oa_work(
         "W500",

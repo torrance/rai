@@ -60,7 +60,7 @@ CLAIM_STATUSES = (
     "unsupported",
 )
 READING_STATUSES = ("not read", "skimmed", "read", "studied")
-CANDIDATE_DECISIONS = ("proposed", "shortlisted", "dismissed")
+CANDIDATE_DECISIONS = ("shortlisted", "maybe", "dismissed")
 CANDIDATE_FIELDS = (
     "title",
     "serves",
@@ -190,9 +190,8 @@ class DraftAnchor(Authorship):
 class CandidateRecord(Authorship):
     id: str
     ref: str
-    status: Literal["proposed", "shortlisted", "dismissed"] = "proposed"
+    status: Literal["shortlisted", "maybe", "dismissed"]
     note: str = ""
-    proposed: str = ""
     decided: str = ""
     title: str = ""
     authors: list[str] = Field(default_factory=list)
@@ -362,19 +361,45 @@ def _parse_jsonl(path: Path) -> list[dict[str, Any]]:
     return out
 
 
+def _candidate_status_problems(events: list[dict[str, Any]]) -> list[str]:
+    """Candidates whose replayed status is missing or outside the vocabulary."""
+    statuses: dict[str, Any] = {}
+    for e in events:
+        if e.get("entity") != "candidate":
+            continue
+        cid = str(e.get("id", ""))
+        if not cid:
+            continue
+        if e.get("event") == "propose":
+            statuses[cid] = None
+        elif e.get("event") == "decide" and cid in statuses:
+            statuses[cid] = e.get("decision")
+    problems = []
+    for cid, status in statuses.items():
+        if status in CANDIDATE_DECISIONS:
+            continue
+        shown = status if isinstance(status, str) and status else "proposed"
+        problems.append(
+            f"candidate {cid} has no valid status (`{shown}`); "
+            "run the one-off candidate upgrade (see 3f)"
+        )
+    return problems
+
+
 def ledger_problems_by_file(project: Project) -> dict[str, list[str]]:
-    """Unreadable lines in each ledger, as sentences for the writer.
+    """Problems in each ledger, as sentences for the writer.
 
     A merge conflict in git, a half-written line after a crash or a hand edit gone
     wrong would otherwise make records vanish without a trace, and the ledger is the
-    one thing in `.rai/` that cannot be rebuilt. This only reports: repairing it is
-    the writer's to do, with git.
+    one thing in `.rai/` that cannot be rebuilt. This also reports candidates whose
+    replayed status is invalid. This only reports: repairing unreadable lines is the
+    writer's to do, with git.
     """
     out: dict[str, list[str]] = {}
     for path in (project.commitments_path, project.knowledge_path):
         if not path.exists():
             continue
-        _read_jsonl(path)  # parses (or finds it already parsed)
+        events = _read_jsonl(path)  # parses (or finds it already parsed)
         lines = []
         for number, text in _LEDGER_PROBLEMS.get(str(path), []):
             if _CONFLICT_MARKER.match(text):
@@ -386,6 +411,8 @@ def ledger_problems_by_file(project: Project) -> dict[str, list[str]]:
                 except json.JSONDecodeError:
                     what = f'is not valid JSON: "{text}"'
             lines.append(f"{path.name} line {number} {what}")
+        if path == project.commitments_path:
+            lines.extend(_candidate_status_problems(events))
         if lines:
             out[path.name] = lines
     return out
@@ -528,6 +555,31 @@ def _stamp(
         if text:
             out[key] = text
     return out
+
+
+def _decide_event(
+    cid: str,
+    decision: str,
+    note: str,
+    writer_utterance: str,
+    agent: str,
+    session: str,
+) -> dict[str, Any]:
+    """The writer's decision on a candidate, as a ledger event."""
+    return {
+        "entity": "candidate",
+        "event": "decide",
+        "id": cid,
+        "decision": decision,
+        "note": str(note or "").strip(),
+        **_stamp(
+            Author.WRITER.value,
+            recorded_by=agent,
+            writer_utterance=writer_utterance,
+            confirmed_by_writer=True,
+            session=session,
+        ),
+    }
 
 
 def _authorship(event: dict[str, Any]) -> dict[str, Any]:
@@ -1260,7 +1312,7 @@ class CommitmentsStore:
         return text
 
     # Candidates --------------------------------------------------------------
-    def candidates(self) -> list[dict[str, Any]]:
+    def _candidates_state(self) -> dict[str, dict[str, Any]]:
         state: dict[str, dict[str, Any]] = {}
         for e in self._events():
             if e.get("entity") != "candidate":
@@ -1281,9 +1333,8 @@ class CommitmentsStore:
                     },
                     "id": cid,
                     "ref": e.get("ref", ""),
-                    "status": "proposed",
+                    "status": None,
                     "note": "",
-                    "proposed": str(e.get("ts", ""))[:10],
                     # The assessment is the agent's; a decision, once made, is
                     # the writer's. Each carries its own provenance.
                     "assessed_by": auth["recorded_by"] or auth["author"],
@@ -1295,58 +1346,97 @@ class CommitmentsStore:
             elif e.get("event") == "decide" and cid in state:
                 auth = _authorship(e)
                 state[cid].update(
-                    status=e["decision"],
+                    status=e.get("decision"),
                     note=e.get("note", ""),
                     decided=str(e.get("ts", ""))[:10],
-                    decision_provenance=(
-                        provenance_for(
-                            auth["author"],
-                            confirmed_by_writer=auth["confirmed_by_writer"],
-                        ).model_dump(mode="json")
-                        if e["decision"] != "proposed"
-                        else None
-                    ),
+                    decision_provenance=provenance_for(
+                        auth["author"],
+                        confirmed_by_writer=auth["confirmed_by_writer"],
+                    ).model_dump(mode="json"),
                     decision_utterance=auth["writer_utterance"],
                     decision_recorded_by=auth["recorded_by"],
                 )
-        return list(state.values())
+        return state
 
-    def find_candidate(self, ref: str) -> dict[str, Any] | None:
+    def candidates(self) -> list[dict[str, Any]]:
+        items = self._candidates_state().values()
+        return [item for item in items if item["status"] in CANDIDATE_DECISIONS]
+
+    def find_candidate(
+        self, ref: str, *, include_invalid: bool = False
+    ) -> dict[str, Any] | None:
         raw = ref.strip()
         wanted = norm_ref(raw)
         if not wanted:
             return None
         id_wanted = raw.upper() if re.fullmatch(r"C\d+", raw, re.IGNORECASE) else ""
-        for item in self.candidates():
+        items = (
+            self._candidates_state().values() if include_invalid else self.candidates()
+        )
+        for item in items:
             if id_wanted and item["id"] == id_wanted:
                 return item
             if norm_ref(item["ref"]) == wanted:
                 return item
         return None
 
-    def propose_candidate(
-        self, entry: dict[str, Any], *, agent: str = "", session: str = ""
+    def add_candidate(
+        self,
+        entry: dict[str, Any],
+        *,
+        status: str,
+        note: str = "",
+        writer_utterance: str = "",
+        agent: str = "",
+        session: str = "",
     ) -> dict[str, Any]:
+        status = str(status or "").strip()
+        if status not in CANDIDATE_DECISIONS:
+            allowed = ", ".join(CANDIDATE_DECISIONS)
+            return {"ok": False, "error": f"status must be one of {allowed}"}
+        note = str(note or "").strip()
         ref = str(entry.get("url_or_doi", "")).strip()
         if not ref:
             return {"ok": False, "error": "A candidate needs a DOI or URL."}
         with ledger_lock(self.path):
             existing = self.find_candidate(ref)
             if existing:
-                message = (
-                    f"{existing['id']} is already on the list ({existing['status']}); "
-                    "not added again."
-                )
-                if existing["status"] == "dismissed":
-                    message = (
-                        f"{existing['id']} was dismissed earlier; not proposed again."
+                if existing["status"] == status:
+                    return {
+                        "ok": False,
+                        "duplicate": True,
+                        "id": existing["id"],
+                        "status": existing["status"],
+                        "message": (
+                            f"{existing['id']} is already on the list "
+                            f"({existing['status']}); not added again."
+                        ),
+                    }
+                self._append(
+                    _decide_event(
+                        existing["id"],
+                        status,
+                        note or existing.get("note", ""),
+                        writer_utterance,
+                        agent,
+                        session,
                     )
+                )
+                return {
+                    "ok": True,
+                    "id": existing["id"],
+                    "status": status,
+                    "updated": True,
+                }
+            invalid = self.find_candidate(ref, include_invalid=True)
+            if invalid is not None:
                 return {
                     "ok": False,
-                    "duplicate": True,
-                    "id": existing["id"],
-                    "status": existing["status"],
-                    "message": message,
+                    "id": invalid["id"],
+                    "error": (
+                        f"{invalid['id']} has no valid status; run the one-off "
+                        "candidate upgrade first."
+                    ),
                 }
             cid = _next_id(
                 self._events(),
@@ -1387,7 +1477,10 @@ class CommitmentsStore:
                     ),
                 }
             )
-            return {"ok": True, "id": cid, "status": "proposed"}
+            self._append(
+                _decide_event(cid, status, note, writer_utterance, agent, session)
+            )
+            return {"ok": True, "id": cid, "status": status}
 
     def decide_candidate(
         self,
@@ -1402,25 +1495,22 @@ class CommitmentsStore:
         if decision not in CANDIDATE_DECISIONS:
             allowed = ", ".join(CANDIDATE_DECISIONS)
             return {"error": f"decision must be one of {allowed}"}
+        note = str(note or "").strip()
         cid = cid.strip().upper()
-        if cid not in {c["id"] for c in self.candidates()}:
-            return {"error": f"No candidate {cid!r}."}
-        self._append(
-            {
-                "entity": "candidate",
-                "event": "decide",
-                "id": cid,
-                "decision": decision,
-                "note": str(note or "").strip(),
-                **_stamp(
-                    Author.WRITER.value,
-                    recorded_by=agent,
-                    writer_utterance=writer_utterance,
-                    confirmed_by_writer=True,
-                    session=session,
-                ),
-            }
-        )
+        with ledger_lock(self.path):
+            current = next((c for c in self.candidates() if c["id"] == cid), None)
+            if current is None:
+                return {"error": f"No candidate {cid!r}."}
+            self._append(
+                _decide_event(
+                    cid,
+                    decision,
+                    note or current.get("note", ""),
+                    writer_utterance,
+                    agent,
+                    session,
+                )
+            )
         return {"ok": True, "id": cid, "status": decision}
 
 

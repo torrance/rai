@@ -71,18 +71,26 @@ def test_nothing_an_agent_authors_is_labelled_a_writer_record(project, fake_olla
     call(server, "save_note", title="T", abstract="A.", agent="peer")
     call(server, "save_candidate", title="W", url_or_doi="10.1/x", serves="Q1",
          claim="c", evidence="e", standing="s", fit="f", read_depth="abstract",
-         access="open", verdict="skip: no", agent="peer")
+         access="open", verdict="skip: no", status="shortlisted",
+         writer_utterance="add it", agent="peer")
     call(server, "wrap_session", discussed="d", understandings=["u"], left_off="l",
          agent="critic")
 
     report = audit(project)
-    assert report.writer_records == [] and report.ok
+    # The candidate's assessment is the agent's, but its status is the writer's
+    # one-step decision, recorded with their words.
+    assert report.ok
+    assert [
+        (row.kind, row.id, row.author, row.writer_utterance)
+        for row in report.writer_records
+    ] == [("candidate decision", "C1", "writer", "add it")]
 
     ledger = [json.loads(x) for x in project.commitments_path.read_text().splitlines()]
     authored = {(e["event"], e["author"], e.get("recorded_by", "")) for e in ledger}
     assert ("raise_objection", "critic", "critic") in authored
     assert ("update_claim", "peer", "peer") in authored
     assert ("propose", "peer", "peer") in authored
+    assert ("decide", "writer", "peer") in authored
     nodes = {n.kind.value: n for n in KnowledgeStore(project).nodes_state().values()}
     assert nodes["concept_note"].author == "peer"
     assert nodes["episode"].author == "critic"
@@ -109,17 +117,23 @@ def test_nothing_an_agent_authors_is_labelled_a_writer_record(project, fake_olla
     assert cand["decision_utterance"] == "C1 looks good"
 
 
-def test_candidate_assessment_stays_the_agents_before_and_after_a_decision(project):
+def test_candidate_assessment_and_decision_keep_separate_provenance(project):
     cs = CommitmentsStore(project)
-    cs.propose_candidate({"url_or_doi": "10.1/y", "title": "W"}, agent="peer")
+    cs.add_candidate(
+        {"url_or_doi": "10.1/y", "title": "W"},
+        status="maybe",
+        writer_utterance="put it on the maybe pile",
+        agent="peer",
+    )
     cand = cs.candidates()[0]
-    assert cand["decision_provenance"] is None
+    assert cand["assessment_provenance"]["origin"] == "agent_memory"
+    assert cand["decision_provenance"]["voice"] == "writer"
+    assert cand["decision_utterance"] == "put it on the maybe pile"
     cs.decide_candidate("C1", "dismissed", writer_utterance="no thanks", agent="peer")
     cand = cs.candidates()[0]
     assert cand["assessment_provenance"]["origin"] == "agent_memory"
     assert cand["decision_provenance"]["voice"] == "writer"
-    cs.decide_candidate("C1", "proposed")
-    assert cs.candidates()[0]["decision_provenance"] is None
+    assert cand["decision_utterance"] == "no thanks"
 
 
 def test_record_decision_without_the_writers_words_warns_but_records(project):
@@ -259,11 +273,17 @@ def test_candidate_decisions_are_listed_and_a_missing_quote_is_noted(
     project, fake_ollama
 ):
     cs = CommitmentsStore(project)
-    cs.propose_candidate({"url_or_doi": "10.1/a", "title": "A"}, agent="peer")
-    cs.propose_candidate({"url_or_doi": "10.1/b", "title": "B"}, agent="peer")
-    cs.decide_candidate("C1", "shortlisted", writer_utterance="C1 looks good",
-                        agent="peer")
-    cs.decide_candidate("C2", "dismissed", agent="peer")
+    cs.add_candidate(
+        {"url_or_doi": "10.1/a", "title": "A"},
+        status="shortlisted",
+        writer_utterance="C1 looks good",
+        agent="peer",
+    )
+    cs.add_candidate(
+        {"url_or_doi": "10.1/b", "title": "B"},
+        status="dismissed",
+        agent="peer",
+    )
     report = audit(project)
     kinds = {(r.kind, r.id, bool(r.writer_utterance)) for r in report.writer_records}
     assert ("candidate decision", "C1", True) in kinds

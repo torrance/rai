@@ -58,11 +58,11 @@ The briefing is rebuilt whenever something is recorded, and the agent sees the n
 
 The conversation itself is not stored as memory. Only what is recorded carries over to the next session, in three kinds:
 
-- **What you have said**: your decisions, how you responded to each objection, which sources you have read, which candidate works you added to the reading list and shortlisted. These are recorded when you say them in chat.
+- **What you have said**: your decisions, how you responded to each objection, which sources you have read, and which candidate works you added to your shortlist or maybe pile, or dismissed. These are recorded when you say them in chat.
 - **Working notes**: a shared notebook of what you and the agents have worked out. Some notes are yours, some are the agents'; rai always keeps track of which.
 - **Session summaries**: a short account of each conversation, written when you type `/wrap`.
 
-The agents may propose a note, a reading candidate or a written report, but they add it only when you ask or agree. [What rai remembers](#what-rai-remembers) covers these records in detail. The practical consequence is simple: **say your decisions in chat, approve what you want kept, and end a session with `/wrap`.**
+The agents may offer a note, a reading candidate or a written report, but they add it only when you ask, agree or answer. An offer you don't answer records nothing, and a work may come up again later. [What rai remembers](#what-rai-remembers) covers these records in detail. The practical consequence is simple: **say your decisions in chat, answer the offers you want kept, and end a session with `/wrap`.**
 
 ### 4. Your words, sources' words, and a model's words are kept apart
 
@@ -262,8 +262,8 @@ In the session you just talk. Some things happen because you say them:
 > "Keep the Weber comparison in chapter 2." → recorded as a decision (`D1`)
 > "I've read chapters 1 and 2 of Smith." → recorded in your reading log
 > "O3 is fine, don't raise it again." → objection `O3` is marked dismissed
-> "Add the Smith paper to my reading list." → candidate `C4` is added
-> "Shortlist C4; skip C5, it's about Germany." → recorded on the reading list
+> "Add the Smith paper to my shortlist." → candidate `C4` is added
+> "Put C5 on the maybe pile; don't show me C6 again." → recorded on the reading list
 
 and some because you use a slash command:
 
@@ -274,7 +274,7 @@ and some because you use a slash command:
 | `/tend` | To review proposed tidy-ups to your notes (see [Tidying your notes](#tidying-your-notes)). |
 | `/check-claims drafts/ch1.md` | To check the claims in a draft against your library. |
 
-An agent may propose a candidate, a note or a report, but it does not add or write it until you explicitly ask or agree. Every agent confirms what it records in one line ("Recorded: O3 dismissed"). If it does not say so, it did not record it: ask again.
+An agent may offer a reading candidate, a note or a report, but it does not record or write one until you answer, ask or agree. An offer you don't answer records nothing. Every agent confirms what it records in one line ("Recorded: O3 dismissed"). If it does not say so, it did not record it: ask again.
 
 ---
 
@@ -301,9 +301,9 @@ Understanding this helps you ask better questions.
 
 ### Going outside the library
 
-Only when you ask, Peer can search the web and scholarly databases and follow citation chains (who a work cites, who cites it). It presents each assessed work in chat with its authors, year, venue, reference, how much of it Peer actually read, and a recommendation. If you say to add it, it gets a **candidate** id (`C1`, `C2`, ...) and is recorded on your reading list. Peer does not add a work you have not approved. Candidates are collected in `reports/reading-list.md`, with authors, year, title, venue, reference, citation details, the agent's assessment, and your decisions. The list is a triage list, not a queue you must clear: works await your shortlist/skip decision, and dismissed works stay out of the way.
+Only when you ask, Peer can search the web and scholarly databases and follow citation chains (who a work cites, who cites it). It presents each assessed work in chat with its authors, year, venue, reference, how much of it Peer actually read, and a recommendation. If you say to add it to your shortlist or maybe pile, or not to show it again, it gets a **candidate** id (`C1`, `C2`, ...) and is recorded on your reading list. Peer does not record a work until you answer. Candidates are collected in `reports/reading-list.md`, with authors, year, title, venue, reference, citation details, the agent's assessment, and your decision. The list is not a backlog: a work is only recorded when you say so, an offer you don't answer records nothing, and a work that seems irrelevant now may come up again later. Dismissed works stay out of the way.
 
-You decide what to do with them, in chat: "shortlist C3", "skip C5, it's about Germany", "undo C5". A candidate record is a prior assessment, not memory: if you ask Peer about the work in a later session, it re-reads it before discussing its content. rai never adds anything to Zotero. To bring a shortlisted work into your library, add it to Zotero yourself and then run `rai refresh`: from then on it is an ordinary source.
+You decide in chat: "add C3 to my shortlist", "put C5 on the maybe pile", "don't show me C6 again". "Not now", "skip" or silence records nothing. A candidate record is a prior assessment, not memory: if you ask Peer about the work in a later session, it re-reads it before discussing its content. rai never adds anything to Zotero. To bring a shortlisted or maybe-pile work into your library, add it to Zotero yourself and then run `rai refresh`: from then on it is an ordinary source.
 
 For works in your own library there is also `rai refs KEY`, which uses the footnotes and bibliographies rai has already read to list what a source cites and which other sources in your library cite it (with the page). It works well for books and chapters the online databases cover poorly. The matches are heuristic (by DOI, or by a close title and year), so treat them as leads.
 
@@ -348,7 +348,7 @@ Think of rai's memory as three things sitting beside your sources:
 
 | What | What it holds | How it gets there | See it |
 | --- | --- | --- | --- |
-| **Your record** | Decisions (`D1`, ...), your responses to objections (`O1`, ...), your reading log, your candidate works and shortlist/skips (`C1`, ...) | You say it in chat and the agent records it, in your words | `rai show decisions`, `objections`, `reading`, `candidates` |
+| **Your record** | Decisions (`D1`, ...), your responses to objections (`O1`, ...), your reading log, your shortlist and maybe pile, and works you dismissed (`C1`, ...) | You say it in chat and the agent records it, in your words | `rai show decisions`, `objections`, `reading`, `candidates` |
 | **Working notes** (`K1`, ...) | Ideas worth keeping: what you have worked out, tensions, how a source bears on a question, threads to return to | `/remember`, the end of `/wrap`, `rai note add`, or a tidy-up you approve | `rai show notes`, `rai show note K7`, the `reports/memory/` folder |
 | **Session summaries** | What each session covered, which ideas emerged and whose they were, and where you left off | `/wrap` | `rai show sessions` |
 
@@ -492,7 +492,7 @@ You will use a handful of these constantly and the rest rarely. Commands that ru
 | Command | What it does |
 | --- | --- |
 | `rai note add` / `edit ID` / `archive ID [--note WHY]` | Write, edit or archive a working note of your own |
-| `rai show WHAT` | Print one of the project's records: `decisions`, `objections [--status unresolved]`, `reading`, `candidates`, `notes [--status all] [--source KEY] [--limit N]`, `note ID [--history]`, `sessions [--limit N]`, `claims`, `sources`, `annotations [--source KEY] [--limit N]`, `pairings` (connections across your literatures), `pending_tend`, `brief`, `corpus_map`, `manuscript_map`, `chapter_note --file DRAFT` |
+| `rai show WHAT` | Print one of the project's records: `decisions`, `objections [--status unresolved]`, `reading`, `candidates [--status shortlisted\|maybe\|dismissed]`, `notes [--status all] [--source KEY] [--limit N]`, `note ID [--history]`, `sessions [--limit N]`, `claims`, `sources`, `annotations [--source KEY] [--limit N]`, `pairings` (connections across your literatures), `pending_tend`, `brief`, `corpus_map`, `manuscript_map`, `chapter_note --file DRAFT` |
 | `rai wrap --from-session ID` (or `latest`) / `--from-file FILE` | Recover a session that ended without `/wrap` |
 | `rai audit` | List everything recorded as yours and who really wrote it |
 | `rai check [FILES] [--all]` | Check every quotation in `reports/`, source cards and notes against the real source text |

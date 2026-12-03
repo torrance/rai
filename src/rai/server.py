@@ -73,8 +73,9 @@ ToolResult envelopes carrying origin, epistemic_status, and voice metadata:
 - Cite verbatim passages as [@cite_key, location], copied from verified output.
 - The writer never edits .rai/ directly. Record writer dispositions immediately
   (resolve_objection, record_decision, revoke_decision, set_reading_status,
-  decide_candidate) and confirm in one line. Reading status belongs to the writer
-  only; neither peer nor critic has a reading status.
+  save_candidate, save_candidates, decide_candidate) and confirm in one line.
+  Reading status belongs to the writer only; neither peer nor critic has a
+  reading status.
 - /wrap summarises the conversation with wrap_session (which stages sleep-time
   tending proposals when warranted). /tend inspects and reviews staged
   proposals via tend_memory only with explicit writer approval.
@@ -503,7 +504,8 @@ def make_server(project: Project) -> FastMCP:
         what: brief | corpus_map | manuscript_map | chapter_note (with file=, a
         draft path) | claims | objections (optionally file=, and status= open,
         will_address, answered, dismissed or unresolved) | decisions | reading |
-        sources | candidates | sessions (summaries of past conversations, newest
+        sources | candidates (optionally status= shortlisted, maybe or dismissed) |
+        sessions (summaries of past conversations, newest
         first; limit= how many, default 5) | pairings (library sources already
         cited together in notes, claims or reports) | notes (knowledge nodes;
         status= active, superseded, archived or all; source= filters by cite key;
@@ -1137,11 +1139,11 @@ def make_server(project: Project) -> FastMCP:
         writer_utterance: str = "",
         agent: str = "",
     ) -> dict[str, Any]:
-        """Record the writer's decision on a proposed work (C1, C2...).
+        """Change the status of a work already on the list (C1, C2...).
 
-        decision: shortlisted | dismissed | proposed (to undo).
-        writer_utterance: the writer's exact words. agent: your own name
-        ("peer" or "critic").
+        decision: shortlisted | maybe | dismissed. Use `dismissed` only when the
+        writer says not to show it again. writer_utterance: the writer's exact
+        words. agent: your own name ("peer" or "critic").
         """
         result = commitments().decide_candidate(
             candidate_id,
@@ -1162,6 +1164,8 @@ def make_server(project: Project) -> FastMCP:
         Longer texts return a profile (abstract, table of contents with
         section sizes, opening and closing sections). For targeted synthesis of
         a long candidate, prefer deep_read. Wrapped in a ToolResult envelope.
+        Don't offer dismissed works; mention shortlisted and maybe-pile works as
+        already on the list.
         """
         res = cand.read_candidate(project, doi_or_url, max_tokens or None)
         return _wrap_result(candidate_provenance(), res)
@@ -1189,20 +1193,27 @@ def make_server(project: Project) -> FastMCP:
         read_depth: str,
         access: str,
         verdict: str,
+        status: str,
+        note: str = "",
+        writer_utterance: str = "",
         agent: str = "",
     ) -> dict[str, Any]:
-        """Record an assessed work the writer has approved for the reading list.
+        """Record a work the writer has decided about, in their words.
 
-        Only call this after the writer explicitly asks to add the work or agrees
-        to your proposal. It gets an id (C1, C2...) on the list. Bibliographic
-        details (authors, year, venue, type, citation count, retraction) are
-        filled from the cached read_candidate metadata when available.
+        `shortlisted` when they say to add it to the shortlist; `maybe` when they
+        say to put it on the maybe pile or not to forget it; `dismissed` only when
+        they say not to show it again (put their reason in `note`). If the writer
+        hasn't answered, don't call this: an unanswered offer records nothing, and
+        the work may be offered again later. Put the writer's exact words in
+        `writer_utterance`.
 
-        read_depth: what you actually read. verdict: your recommendation to the
-        writer ("read in full", "read sections: ...", or "skip"), each with a
-        one-line reason. Candidate assessment fields are a prior assessment, not
-        memory: re-read the work before discussing its content later; the status
-        and note are the writer's decision. agent: your own name ("peer" or
+        It gets an id (C1, C2...) on the list. Bibliographic details (authors,
+        year, venue, type, citation count, retraction) are filled from the cached
+        read_candidate metadata when available. read_depth: what you actually read.
+        verdict: your recommendation to the writer ("read in full", "read
+        sections: ...", or "skip"), each with a one-line reason. Candidate
+        assessment fields are a prior assessment, not memory: re-read the work
+        before discussing its content later. agent: your own name ("peer" or
         "critic"). Returns a ToolResult envelope.
         """
         entry = {
@@ -1217,23 +1228,50 @@ def make_server(project: Project) -> FastMCP:
             "access": access,
             "verdict": verdict,
         }
-        res = cand.save_candidate(project, entry, agent=agent)
+        res = cand.save_candidate(
+            project,
+            entry,
+            status=status,
+            note=note,
+            writer_utterance=writer_utterance,
+            agent=agent,
+        )
         if _recorded(res):
             _after_record(project)
         return _wrap_result(candidate_provenance(), res)
 
     @mcp.tool()
-    def save_candidates(candidates: list[dict], agent: str = "") -> dict[str, Any]:
-        """Record several assessed works the writer has approved, in one call.
+    def save_candidates(
+        candidates: list[dict],
+        status: str = "",
+        note: str = "",
+        writer_utterance: str = "",
+        agent: str = "",
+    ) -> dict[str, Any]:
+        """Record several assessed works the writer has decided about, in one call.
 
-        Each entry needs the same ten fields as save_candidate. Only call this
-        after the writer approves adding the works; an explicit "add these" is
-        approval. Returns one result per entry in input order, plus saved,
-        duplicate and error counts. Record one work per entry; never bundle
-        several works into one id. Candidate assessment fields are prior
-        assessments, not memory: re-read before discussing their content.
+        Each entry may carry its own `status`, `note` and `writer_utterance`; the
+        call-level arguments are defaults for entries that omit them. An entry
+        with no status from either source is an error result for that entry; the
+        other entries are still saved. Use `shortlisted` for "add to my
+        shortlist", `maybe` for "the maybe pile" or "don't let me forget it", and
+        `dismissed` only for "don't show me this again" or equally explicit words.
+        If the writer hasn't answered, don't call this: an unanswered offer
+        records nothing. Each entry needs save_candidate's assessment fields
+        (title, url_or_doi, serves, claim, evidence, standing, fit, read_depth,
+        access, verdict). Returns one result per entry in input order, plus saved,
+        duplicate and error counts. Record one work per entry; never bundle several
+        works into one id. Candidate assessment fields are prior assessments, not
+        memory: re-read before discussing their content.
         """
-        res = cand.save_candidates(project, candidates, agent=agent)
+        res = cand.save_candidates(
+            project,
+            candidates,
+            status=status,
+            note=note,
+            writer_utterance=writer_utterance,
+            agent=agent,
+        )
         if _recorded(res):
             _after_record(project)
         return _wrap_result(candidate_provenance(), res)
@@ -1249,9 +1287,11 @@ def make_server(project: Project) -> FastMCP:
         "both" (default). limit: works per direction (1-25, default 10).
 
         Returns a ToolResult(external_candidate) envelope annotating which
-        works are already in the library or previously proposed/dismissed.
-        Inspect promising works with deep_read / read_candidate, then ask the
-        writer whether to add them; call save_candidate only after approval.
+        works are already in the library or on the reading list. Don't offer
+        dismissed works; mention shortlisted and maybe-pile works as already on
+        the list. Inspect promising works with deep_read / read_candidate, then
+        ask the writer whether to add them; call save_candidate only after they
+        answer.
         """
         return cand.trace_citations(
             project, target=target, direction=direction, limit=limit

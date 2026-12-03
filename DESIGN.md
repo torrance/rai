@@ -76,7 +76,7 @@ Append-only JSONL with per-record provenance. It holds writer-authoritative stat
 - **Objections (`O*`)**: `open | will_address | answered | dismissed`, with `draft_changed_since` staleness detection. Raised by Critic (`agent_memory` synthesis until disposed by writer via `resolve_objection`).
 - **Decisions (`D*`)**: writer choices in their own words (`record_decision` / `revoke_decision`).
 - **Writer reading log**: `not read | skimmed | read | studied` per `source_key`. Strictly writer-only; agents have no reading status.
-- **Candidate queue (`C*`)**: works the writer approved adding (`proposed | shortlisted | dismissed`), with bibliographic metadata and the assessment's own provenance; `proposed` means awaiting the writer's shortlist/skip decision.
+- **Candidate list (`C*`)**: works the writer has decided about (`shortlisted | maybe | dismissed`), with bibliographic metadata and separate assessment and decision provenance. A work is recorded only when the writer says "add this to my shortlist", "put this on the maybe pile", or "don't show me this again"; an unanswered offer records nothing and may be offered again later.
 - **Claim checks**: draft-anchored claims synced from `drafts/`, with checking status and evidence. The claim wording is a pipeline model's paraphrase; a status is the checking agent's reading, never the writer's word.
 
 ### Plane 2: `KnowledgeStore` (`.rai/ledger/knowledge.jsonl` + SQLite `knowledge_nodes*`)
@@ -127,7 +127,7 @@ Every pipeline and deep-reading prompt begins with three explicit structural sec
 Instead of juggling a separate OpenCode reader subagent, v2 runs only **two primary OpenCode agents** (`opencode.jsonc` denies `subagent: *`):
 
 - **`peer`** (`mode: primary`, `model: [models].research`, default):
-  - Read/write access to `reports/plans/**`, `reports/research/**`, and candidate additions the writer has approved, but instructed to write reports and add candidates only when the writer explicitly asks or agrees. Read/write access to `K*` working memory (`save_note`, `save_notes`, `revise_note`, `set_note_status`, `tend_memory`), likewise gated by the writer's request or approval; asks before editing `project.md`.
+  - Read/write access to `reports/plans/**`, `reports/research/**`, and candidate additions the writer has answered about, but instructed to write reports and add candidates only when the writer explicitly asks, agrees or answers. Read/write access to `K*` working memory (`save_note`, `save_notes`, `revise_note`, `set_note_status`, `tend_memory`), likewise gated by the writer's request or approval; asks before editing `project.md`.
   - Denied `edit drafts/**` (last `edit` rule) and `rai_raise_objections`.
   - Instructed to remain in the library + working memory unless explicitly asked to search outside (`websearch`, `papers_search_papers`, `trace_citations`).
 - **`critic`** (`mode: primary`, `model: [models].sparring`):
@@ -243,7 +243,9 @@ deterministic harness text is not attributed to the writer or a source.
   open-access web/paper reads and external `deep_read` findings until ingested.
   A candidate record is a prior assessment, not memory: it records what an earlier
   session read and concluded. Re-read the work before discussing its content or
-  using it as evidence.
+  using it as evidence. A candidate is recorded only when the writer answers:
+  `shortlisted`, `maybe` or `dismissed`. The assessment is the agent's; the status
+  and note are the writer's one-step decision.
 
 The README's five ideas map onto the design as: preparing the library before
 questions (ingest, cards and the hybrid index); the fixed-size briefing

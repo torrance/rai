@@ -155,6 +155,8 @@ def test_saved_candidate_keeps_bibliographic_metadata_in_the_reading_list(
             "authors": ["Fake Author"],
             "year": "1999",
         },
+        status="shortlisted",
+        writer_utterance="add it to my shortlist",
         agent="peer",
     )
 
@@ -184,25 +186,89 @@ def test_saved_candidate_keeps_bibliographic_metadata_in_the_reading_list(
 
     # Existing candidates saved before metadata capture still use their cached read.
     candidates.read_candidate(project, "10.1234/legacy")
-    CommitmentsStore(project).propose_candidate(
+    CommitmentsStore(project).add_candidate(
         {
             "title": "Legacy paper",
             "url_or_doi": "10.1234/legacy",
             "verdict": "read in full",
         },
+        status="shortlisted",
         agent="peer",
     )
     legacy = candidates.render_reading_list(project).read_text()
     assert "### C2 · B. Author (2020)" in legacy
 
 
+def test_save_candidate_records_the_status_and_writers_words(project):
+    short = candidates.save_candidate(
+        project,
+        {"title": "S", "url_or_doi": "10.1/s"},
+        status="shortlisted",
+        writer_utterance="add S to my shortlist",
+        agent="peer",
+    )
+    maybe = candidates.save_candidate(
+        project,
+        {"title": "M", "url_or_doi": "10.1/m"},
+        status="maybe",
+        writer_utterance="put M on the maybe pile",
+        agent="peer",
+    )
+    saved = {c["id"]: c for c in CommitmentsStore(project).candidates()}
+    assert short["status"] == "shortlisted" and maybe["status"] == "maybe"
+    assert saved["C1"]["decision_utterance"] == "add S to my shortlist"
+    assert saved["C2"]["decision_utterance"] == "put M on the maybe pile"
+    updated = candidates.save_candidate(
+        project,
+        {"title": "M", "url_or_doi": "10.1/m"},
+        status="shortlisted",
+        writer_utterance="actually, shortlist it",
+    )
+    assert updated["ok"] and updated["updated"] and updated["id"] == "C2"
+    rejected = candidates.save_candidate(
+        project,
+        {"title": "X", "url_or_doi": "10.1/x"},
+        status="proposed",
+    )
+    assert not rejected["ok"] and "status must be" in rejected["error"]
+
+
 def test_the_reading_list_header_reads_correctly(project):
     from rai import candidates as cand
 
     text = cand.render_reading_list(project).read_text()
-    assert "Works you approve adding appear here" in text
+    assert "Works you have added to your shortlist or maybe pile" in text
+    assert "A work is only listed when you say so" in text
     assert "prior assessment, not memory" in text
     assert "works it proposed" not in text
+
+
+def test_the_reading_list_shows_the_three_status_sections(project):
+    cs = CommitmentsStore(project)
+    cs.add_candidate({"title": "S", "url_or_doi": "10.1/s"}, status="shortlisted")
+    cs.add_candidate({"title": "M", "url_or_doi": "10.1/m"}, status="maybe")
+    cs.add_candidate(
+        {"title": "D", "url_or_doi": "10.1/d"},
+        status="dismissed",
+        note="not relevant",
+    )
+    candidates.render_reading_list(project)
+    text = project.reading_list.read_text()
+    assert text.index("## Shortlisted (1)") < text.index("## Maybe pile (1)")
+    assert text.index("## Maybe pile (1)") < text.index("## Not shown again (1)")
+    assert "note: not relevant" in text
+
+
+def test_previous_decisions_say_whose_decision_it_was():
+    for status, phrase in (
+        ("shortlisted", "The writer added this to their shortlist (C3)"),
+        ("maybe", "The writer put this on their maybe pile (C3)"),
+        ("dismissed", "The writer asked not to see this again (C3)"),
+    ):
+        found = {"id": "C3", "status": status, "note": "n"}
+        decision = candidates.previous_decision(found)
+        assert decision["status"] == phrase
+        assert decision["decision"] == status
 
 
 def test_reference_links_handle_doi_openalex_ids_and_plain_text():

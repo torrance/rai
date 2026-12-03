@@ -240,7 +240,10 @@ def format_audit(report: AuditReport) -> str:
 
     if report.ledger_problems:
         lines.extend(
-            ["", "PROBLEM: unreadable lines in the ledger (records may be missing):"]
+            [
+                "",
+                "PROBLEM: ledger problems (unreadable lines or invalid records):",
+            ]
         )
         lines += [f"  {problem}" for problem in report.ledger_problems]
     section(

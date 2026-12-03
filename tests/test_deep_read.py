@@ -87,7 +87,7 @@ def test_deep_read_library_verifies_quotes_and_drops_fabricated(
 
 
 def test_deep_read_long_external_candidate_by_candidate_id(project, monkeypatch):
-    CommitmentsStore(project).propose_candidate(
+    CommitmentsStore(project).add_candidate(
         {
             "title": "Algorithmic Management at Scale",
             "url_or_doi": "10.1234/long-paper",
@@ -99,7 +99,8 @@ def test_deep_read_long_external_candidate_by_candidate_id(project, monkeypatch)
             "read_depth": "profile",
             "access": "open",
             "verdict": "read sections: Methods",
-        }
+        },
+        status="shortlisted",
     )
 
     def fake_read_candidate(proj, ref, max_tokens=None):

@@ -308,8 +308,8 @@ def test_peer_is_told_to_search_outside_only_when_asked():
     assert "## Stay in the library unless asked" in text
     assert "only when the writer asks you to" in text
     assert "Never go looking on your own initiative" in text
-    assert "ask whether to add it to the reading list" in text
-    assert "Save only the works the writer approves" in text
+    assert "Offer works in chat" in text
+    assert "record nothing" in text
 
 
 def test_writes_need_a_request_or_explicit_approval():
@@ -320,7 +320,8 @@ def test_writes_need_a_request_or_explicit_approval():
     assert "a search request is not permission to add candidates" in agents
     assert "a research question is not permission to write a report" in agents
     peer = flat((AGENTS / "peer.md").read_text())
-    assert 'the writer explicitly says "add it"' in peer
+    assert "When the writer answers" in peer
+    assert "record nothing" in peer
     assert "only when the writer explicitly asks or agrees to your" in peer
     critic = flat((AGENTS / "critic.md").read_text())
     assert "ask whether to add it to the reading list" in critic
@@ -423,8 +424,9 @@ def test_the_old_craft_guidance_is_back():
         "These are seeds",
         "best first",
         "A status reports what the library says, not a verdict on the argument",
-        "is shortlisted",
-        "is dismissed with their reason",
+        "add to my shortlist",
+        "the maybe pile",
+        "don't show me this again",
     ):
         assert phrase in peer, phrase
     critic = flat((AGENTS / "critic.md").read_text())

@@ -144,11 +144,12 @@ def test_who_in_the_library_cites_a_book_comes_with_the_citing_location(
 
 
 def test_candidates_are_matched_too(project, fake_ollama):
-    CommitmentsStore(project).propose_candidate(
+    CommitmentsStore(project).add_candidate(
         {
             "url_or_doi": "https://example.org/rooms",
             "title": "Rooms Without Doors in the Archive",
-        }
+        },
+        status="shortlisted",
     )
     build(project)
     back = local_graph(project, "lundstrom2024")["local_backward"]
@@ -436,8 +437,9 @@ def test_a_short_title_needs_an_author_on_both_sides(project, fake_ollama):
 
 def test_candidates_never_match_on_a_short_title(project, fake_ollama):
     # A candidate has no author on record to check the reference against.
-    CommitmentsStore(project).propose_candidate(
-        {"url_or_doi": "https://example.org/sw", "title": "Selected Writings"}
+    CommitmentsStore(project).add_candidate(
+        {"url_or_doi": "https://example.org/sw", "title": "Selected Writings"},
+        status="shortlisted",
     )
     assert _cites(project, GRAMSCI, library=[]) == (None, None)
     # (Longer titles do match candidates: see test_candidates_are_matched_too.)
