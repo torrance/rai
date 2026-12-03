@@ -260,8 +260,8 @@ class Limits:
     unit_min_tokens: int = 5000
     unit_max_tokens: int = 40000
     single_unit_tokens: int = 60000
-    # How many card units may be read at once. Their results are still checked
-    # and stored in unit order, so the combined card is unchanged.
+    # How many card units may be read at once. Each finished read is checked and
+    # cached as it completes; the combined card is still assembled in unit order.
     unit_read_workers: int = 4
     candidate_max_tokens: int = 60000
     search_results: int = 8

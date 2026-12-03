@@ -18,7 +18,7 @@ import json
 import re
 import time
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any
 
@@ -848,39 +848,15 @@ def build_card(
                 f"{unit['title']} ({unit['loc_label']})"
             )
 
-        def read_results():
+        def _store_unit(
+            n: int,
+            unit: dict[str, Any],
+            output: dict[str, Any],
+            model_elapsed: float,
+        ) -> None:
+            nonlocal checked, dropped_total
             # Only the model call runs in a worker. The SQLite connection,
-            # check_unit, and cache writes stay on this thread, and results are
-            # yielded in unit order so the combined card is unchanged.
-            if len(jobs) == 1:
-                n, unit, user = jobs[0]
-                output, model_elapsed = _read_unit(project, system_unit, user)
-                yield n, unit, output, model_elapsed
-                return
-            with ThreadPoolExecutor(max_workers=workers) as pool:
-                try:
-                    futures = {
-                        n: pool.submit(_read_unit, project, system_unit, user)
-                        for n, _unit, user in jobs
-                    }
-                    for n, unit, _user in jobs:
-                        try:
-                            output, model_elapsed = futures[n].result()
-                        except Exception as exc:
-                            exc.add_note(
-                                f"while reading unit {n + 1}/{len(units)} "
-                                f"({unit['title']})"
-                            )
-                            raise
-                        yield n, unit, output, model_elapsed
-                except BaseException:
-                    # One failed unit should not spend tokens on every unit
-                    # still queued behind it. In-flight calls finish; queued
-                    # ones are cancelled.
-                    pool.shutdown(wait=False, cancel_futures=True)
-                    raise
-
-        for n, unit, output, model_elapsed in read_results():
+            # check_unit, and cache writes stay on this thread.
             check_started = time.monotonic()
             output, ok, dropped = check_unit(store, source["id"], unit, output)
             check_elapsed = time.monotonic() - check_started
@@ -910,6 +886,46 @@ def build_card(
                 f"{dropped} dropped ({total_elapsed:.1f}s model+check: "
                 f"model {model_elapsed:.1f}s, check {check_elapsed:.2f}s)"
             )
+
+        if len(jobs) == 1:
+            n, unit, user = jobs[0]
+            output, model_elapsed = _read_unit(project, system_unit, user)
+            _store_unit(n, unit, output, model_elapsed)
+        else:
+            failure: BaseException | None = None
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                futures = {
+                    pool.submit(_read_unit, project, system_unit, user): (n, unit)
+                    for n, unit, user in jobs
+                }
+
+                def remember_failure(exc: Exception) -> None:
+                    nonlocal failure
+                    if failure is None:
+                        failure = exc
+                        for other in futures:
+                            other.cancel()
+
+                for future in as_completed(futures):
+                    if future.cancelled():
+                        continue
+                    n, unit = futures[future]
+                    try:
+                        output, model_elapsed = future.result()
+                    except Exception as exc:
+                        if failure is None:
+                            exc.add_note(
+                                f"while reading unit {n + 1}/{len(units)} "
+                                f"({unit['title']})"
+                            )
+                        remember_failure(exc)
+                        continue
+                    try:
+                        _store_unit(n, unit, output, model_elapsed)
+                    except Exception as exc:
+                        remember_failure(exc)
+            if failure is not None:
+                raise failure
 
     outputs = [outputs_by_unit[n] for n in range(len(units))]
     store.conn.execute(

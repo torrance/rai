@@ -4,6 +4,7 @@ import json
 import re
 import shutil
 import threading
+from concurrent.futures import CancelledError
 
 import pytest
 
@@ -267,7 +268,7 @@ def _combined_card():
     }
 
 
-def test_unit_reads_run_concurrently_but_keep_their_order(
+def test_unit_reads_run_concurrently_but_the_card_keeps_unit_order(
     project, scripted, monkeypatch
 ):
     store, source = _three_unit_source(project)
@@ -275,9 +276,11 @@ def test_unit_reads_run_concurrently_but_keep_their_order(
 
     monkeypatch.setattr(cards, "make_units", _three_units)
     checked_units: list[str] = []
+    stored = {name: threading.Event() for name in ("U1", "U2", "U3")}
 
     def check(store, source_id, unit, output):
         checked_units.append(unit["title"])
+        stored[unit["title"]].set()
         return output, 1, 0
 
     monkeypatch.setattr(cards, "check_unit", check)
@@ -285,8 +288,6 @@ def test_unit_reads_run_concurrently_but_keep_their_order(
     monkeypatch.setattr(cards, "build_project_note", lambda *args, **kwargs: None)
 
     barrier = threading.Barrier(3, timeout=5)
-    unit3_done = threading.Event()
-    unit2_done = threading.Event()
     threads: list[str] = []
 
     def read_unit(project, system, user, schema, retries=1, *, stage=""):
@@ -295,16 +296,12 @@ def test_unit_reads_run_concurrently_but_keep_their_order(
         number = int(match.group(1))
         threads.append(threading.current_thread().name)
         barrier.wait()
-        # Finish 3, then 2, then 1: results are consumed in unit order even
-        # though the model calls complete out of order.
+        # Force 3, then 2, then 1 to finish. Successes are stored as they
+        # complete, while the combined card is rebuilt in unit order.
         if number == 1:
-            assert unit2_done.wait(5)
+            assert stored["U2"].wait(5)
         elif number == 2:
-            assert unit3_done.wait(5)
-        if number == 3:
-            unit3_done.set()
-        elif number == 2:
-            unit2_done.set()
+            assert stored["U3"].wait(5)
         return _unit_output(number)
 
     monkeypatch.setattr(cards, "chat_json", read_unit)
@@ -320,7 +317,7 @@ def test_unit_reads_run_concurrently_but_keep_their_order(
 
     assert summaries == ["unit 1", "unit 2", "unit 3"]
     assert len(set(threads)) == 3
-    assert checked_units == ["U1", "U2", "U3"]
+    assert checked_units == ["U3", "U2", "U1"]
     starts = [m for m in messages if "reading unit" in m]
     results = [m for m in messages if "locations verified" in m]
     assert [re.search(r"reading unit (\d+)/", m).group(1) for m in starts] == [
@@ -328,7 +325,7 @@ def test_unit_reads_run_concurrently_but_keep_their_order(
         "2",
         "3",
     ]
-    assert [re.search(r"unit (\d+)/", m).group(1) for m in results] == ["1", "2", "3"]
+    assert [re.search(r"unit (\d+)/", m).group(1) for m in results] == ["3", "2", "1"]
     first_result = messages.index(results[0])
     assert messages.index(starts[-1]) < first_result
     assert not any("reading unit" in m for m in messages[first_result:])
@@ -469,36 +466,48 @@ def test_a_failed_unit_read_cancels_the_units_queued_behind_it(
     project.limits.unit_read_workers = 2
     monkeypatch.setattr(cards, "make_units", _three_units)
 
-    class FailedFuture:
-        def result(self):
-            raise RuntimeError("model failed")
-
-    class OkFuture:
+    class FakeFuture:
         def __init__(self, number):
             self.number = number
+            self.cancel_calls = 0
+            self.result_calls = 0
+            self.cancelled_state = False
+            self.running = number == 1
 
         def result(self):
+            self.result_calls += 1
+            if self.cancelled_state:
+                raise CancelledError()
+            if self.number == 1:
+                raise RuntimeError("model failed")
             return _unit_output(self.number), 0.0
+
+        def cancel(self):
+            self.cancel_calls += 1
+            if self.running or self.cancelled_state:
+                return False
+            self.cancelled_state = True
+            return True
+
+        def cancelled(self):
+            return self.cancelled_state
 
     class FakePool:
         def __init__(self, max_workers):
-            self.max_workers = max_workers
-            self.shutdowns = []
+            self.futures: dict[int, FakeFuture] = {}
 
         def __enter__(self):
             return self
 
         def __exit__(self, *args):
-            self.shutdown(wait=True)
+            return False
 
         def submit(self, fn, project, system, user):
             match = re.search(r"Unit (\d+) of 3", user)
             assert match is not None
             number = int(match.group(1))
-            return FailedFuture() if number == 1 else OkFuture(number)
-
-        def shutdown(self, wait=True, cancel_futures=False):
-            self.shutdowns.append((wait, cancel_futures))
+            self.futures[number] = FakeFuture(number)
+            return self.futures[number]
 
     pools: list[FakePool] = []
 
@@ -507,11 +516,74 @@ def test_a_failed_unit_read_cancels_the_units_queued_behind_it(
         pools.append(pool)
         return pool
 
+    def fake_as_completed(futures):
+        # Yield the failed unit first, then the queued ones, without waiting.
+        ordered = sorted(futures, key=lambda future: future.number)
+        yield from ordered
+
     monkeypatch.setattr(cards, "ThreadPoolExecutor", make_pool)
+    monkeypatch.setattr(cards, "as_completed", fake_as_completed)
     with pytest.raises(RuntimeError, match="model failed"):
         cards.build_card(project, store, source, say=lambda _: None)
 
-    assert pools[0].shutdowns[0] == (False, True)
+    assert pools[0].futures[2].cancel_calls == 1
+    assert pools[0].futures[3].cancel_calls == 1
+    assert not pools[0].futures[1].cancelled()
+    assert pools[0].futures[2].result_calls == 0
+    assert pools[0].futures[3].result_calls == 0
+    store.close()
+
+
+def test_finished_unit_reads_are_cached_when_another_unit_fails(
+    project, scripted, monkeypatch
+):
+    store, source = _three_unit_source(project)
+    project.limits.unit_read_workers = 3
+    monkeypatch.setattr(cards, "make_units", _three_units)
+    monkeypatch.setattr(
+        cards, "check_unit", lambda store, source_id, unit, output: (output, 1, 0)
+    )
+    monkeypatch.setattr(cards, "_index_card", lambda *args, **kwargs: None)
+    monkeypatch.setattr(cards, "build_project_note", lambda *args, **kwargs: None)
+    monkeypatch.setattr(
+        cards, "_combine_units", lambda *args, **kwargs: _combined_card()
+    )
+
+    calls: list[int] = []
+    started = threading.Barrier(3, timeout=5)
+
+    def failing(project, system, user, schema, retries=1, *, stage=""):
+        match = re.search(r"Unit (\d+) of 3", user)
+        assert match is not None
+        number = int(match.group(1))
+        calls.append(number)
+        started.wait()
+        if number == 2:
+            raise RuntimeError("model failed")
+        return _unit_output(number)
+
+    monkeypatch.setattr(cards, "chat_json", failing)
+    with pytest.raises(RuntimeError, match="model failed") as err:
+        cards.build_card(project, store, source, say=lambda _: None)
+
+    assert any("while reading unit 2/3 (U2)" in n for n in err.value.__notes__)
+    rows = store.conn.execute(
+        "SELECT unit_no FROM units WHERE source_id=? ORDER BY unit_no",
+        (source["id"],),
+    ).fetchall()
+    assert [row["unit_no"] for row in rows] == [0, 2]
+
+    calls.clear()
+
+    def working(project, system, user, schema, retries=1, *, stage=""):
+        match = re.search(r"Unit (\d+) of 3", user)
+        assert match is not None
+        calls.append(int(match.group(1)))
+        return _unit_output(int(match.group(1)))
+
+    monkeypatch.setattr(cards, "chat_json", working)
+    cards.build_card(project, store, source, say=lambda _: None)
+    assert calls == [2]
     store.close()
 
 
