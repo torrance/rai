@@ -11,6 +11,7 @@ import json
 import logging
 import random
 import re
+import threading
 import time
 from typing import Any
 
@@ -36,6 +37,8 @@ RETRY_STATUSES = {408, 409, 425, 429, 500, 502, 503, 504}
 MAX_ATTEMPTS = 4  # 1 try + 3 retries
 BACKOFF_BASE = 2.0  # seconds: 2, 4, 8 (plus jitter)
 CHAT_TIMEOUT = httpx.Timeout(300, connect=10)
+_NO_SCHEMA: set[str] = set()
+_NO_SCHEMA_LOCK = threading.Lock()
 
 
 class LLMError(RuntimeError):
@@ -289,19 +292,32 @@ def chat(
     stage: str,
 ) -> str:
     ref = stage_ref(project, stage)
+    key = ref.base
+    with _NO_SCHEMA_LOCK:
+        use_schema = schema is not None and key not in _NO_SCHEMA
     payload = _payload(
         ref,
         [
             {"role": "system", "content": system},
             {"role": "user", "content": user},
         ],
-        schema,
+        schema if use_schema else None,
         temperature,
     )
+    if schema is not None and not use_schema:
+        payload = _without_schema(payload)
     response = _post(project, payload, stage)
     # OpenCode Go's models don't all accept response_format. If one rejects it,
     # ask for JSON in the prompt instead; chat_json still validates the reply.
-    if response.status_code in {400, 404, 422} and "response_format" in payload:
+    if use_schema and response.status_code in {400, 404, 422}:
+        with _NO_SCHEMA_LOCK:
+            _NO_SCHEMA.add(key)
+        log.info(
+            "chat %s %s: model rejects response_format; asking for JSON in the "
+            "prompt from now on",
+            stage,
+            ref,
+        )
         response = _post(project, _without_schema(payload), stage)
     return _content(response, ref, stage)
 

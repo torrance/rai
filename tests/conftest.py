@@ -55,6 +55,10 @@ def fake_vectors(texts: list[str]) -> np.ndarray:
 @pytest.fixture(autouse=True)
 def _hermetic_config(request, monkeypatch, tmp_path):
     """Fast tests use test models instead of rai's real built-in defaults."""
+    from rai import llm as llm_module
+
+    with llm_module._NO_SCHEMA_LOCK:
+        llm_module._NO_SCHEMA.clear()
     if "live" in request.keywords:
         return
 

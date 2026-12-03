@@ -248,6 +248,38 @@ def test_schema_rejection_falls_back_to_prompted_json(project, monkeypatch):
     assert "JSON only" in calls[1]["messages"][-1]["content"]
 
 
+@pytest.mark.parametrize("status", [400, 404, 422])
+def test_a_model_that_rejects_response_format_is_remembered(
+    project, monkeypatch, status
+):
+    project.models.reading = "opencode-go/model"
+    monkeypatch.setenv("OPENCODE_API_KEY", "test-key")
+    calls: list[dict] = []
+
+    def fake_post(p, payload, stage):
+        calls.append(payload)
+        if "response_format" in payload:
+            return Response(status, {"error": "unsupported response_format"})
+        return opencode_reply('{"ok": true}')
+
+    monkeypatch.setattr(llm, "_post", fake_post)
+    assert llm.chat(project, "s", "u", {"type": "object"}, stage="reading") == (
+        '{"ok": true}'
+    )
+    assert len(calls) == 2
+    assert "response_format" in calls[0]
+    assert "response_format" not in calls[1]
+    assert "JSON only" in calls[1]["messages"][-1]["content"]
+
+    calls.clear()
+    assert llm.chat(project, "s", "u", {"type": "object"}, stage="reading") == (
+        '{"ok": true}'
+    )
+    assert len(calls) == 1
+    assert "response_format" not in calls[0]
+    assert "JSON only" in calls[0]["messages"][-1]["content"]
+
+
 def test_chat_json_logs_retries_and_token_usage(project, monkeypatch, caplog):
     project.models.reading = "opencode-go/model"
     replies = [
