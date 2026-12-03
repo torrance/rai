@@ -8,10 +8,10 @@ rai is a local research harness for long-form non-fiction. It:
 
 1. Extracts sources from read-only Zotero local API storage or `sources-local/` into location-addressable text blocks.
 2. Embeds overlapping chunks into SQLite (FTS5 keyword search + sqlite-vec / NumPy vector search merged by Reciprocal Rank Fusion).
-3. Runs structured **Context-First** LLM pipelines (`PROMPT_VERSION = "5"`) storing **canonical JSON** state for source cards, project relevance notes, corpus maps, chapter notes, claims, and manuscript maps (rendering Markdown only as one-way human views).
-4. Organises durable memory across **two explicit planes** (`CommitmentsStore` for authoritative writer state + `KnowledgeStore` for unified episodic/semantic graph nodes) with automated sleep-time analysis staged by `TendEngine` for explicit writer approval.
+3. Runs structured **Context-First** LLM pipelines (`PROMPT_VERSION = "5"`) storing **canonical JSON** state for source cards, project relevance notes, corpus maps, chapter notes and manuscript maps; claim checks are append-only ledger events rendered to `.rai/claims.md` (Markdown is only a one-way human view).
+4. Organises durable memory across **two explicit planes** (`CommitmentsStore` for writer records, Critic objections, candidates and claim checks + `KnowledgeStore` for the episodic/semantic working-note graph) with automated sleep-time analysis staged by `TendEngine` for explicit writer approval.
 5. Enforces a typed **provenance boundary** (`Provenance` + `ToolResult[T]` envelopes on structured MCP responses; compiled XML attributes in `.rai/brief.md`).
-6. Serves two primary OpenCode agents (**Peer** and **Critic**), keeping raw reading bounded inside an internal `deep_read` MCP tool (`[models].reading`) with automatic quotation verification and zero prose generation.
+6. Serves two primary OpenCode agents (**Peer** and **Critic**), keeping raw reading bounded inside an internal `deep_read` MCP tool (`[models].reading`) with automatic quotation verification and no manuscript-prose generation.
 
 ---
 
@@ -39,7 +39,7 @@ rai is a local research harness for long-form non-fiction. It:
 └──────────────────────────────────────────────────────────────────────┘
 ```
 
-Because projects live outside the harness folder (`Path.cwd() / name` or `--path`), the harness repository tracks no writer projects or ad-hoc review artifacts. Each project has one `rai.toml`; settings it omits use rai's built-in defaults. Writers can place `.env` in their local writing directory (parent workspace) or inside an individual project folder, taking precedence over `rai/.env` so the shared harness clone stays completely clean.
+Because projects live outside the harness folder (`Path.cwd() / name` or `--path`), the harness repository tracks no writer projects or ad-hoc review artifacts. Each project has one `rai.toml`; settings it omits use rai's built-in defaults. After the shell environment, `.env` files are read from the project folder and then its parent workspace, taking precedence over `rai/.env` so the shared harness clone stays completely clean.
 
 ---
 
@@ -48,11 +48,11 @@ Because projects live outside the harness folder (`Path.cwd() / name` or `--path
 | Layer / Component | Responsibility | Guarantee |
 | --- | --- | --- |
 | **PyMuPDF & CPU Docling** | PDF/EPUB/HTML block extraction | Printed page labels preserved; `needs_ocr` / `low_text` quality gates (no silent OCR guessing) |
-| **Pandoc + Typst fallback** | Draft AST & claim extraction | Exact paragraph indexing + cited key tracking into the claims ledger & `.rai/citations.json` |
-| **Hybrid retrieval** | `search_passages` & `search_knowledge` | SQLite FTS5 + sqlite-vec/NumPy fused via `1 / (60 + rank)` |
+| **Pandoc-based Markdown/Typst parser** | Draft AST & claim extraction | Exact paragraph indexing + cited key tracking into the claims ledger & `.rai/citations.json`; regex fallback when Pandoc is unavailable |
+| **Hybrid retrieval** | `search_passages` & `search_knowledge` | SQLite FTS5 + sqlite-vec/NumPy fused with Reciprocal Rank Fusion (`1 / (60 + rank + 1)` for 1-based ranks) |
 | **`verify_quote`** | Exact, elided, & RapidFuzz quote check | Normalizes NFKC/hyphens/dashes; returns `exact | near | elsewhere | not_found` |
-| **Typed `Provenance`** | `provenance.py` (`Origin`, `EpistemicStatus`, `VoiceOwner`) | Separates writer commitments, primary excerpts, pipeline orientation, agent synthesis, and external candidates |
-| **Hardened `llm.py`** | Structured JSON extraction/synthesis | Defensive JSON cleanup + Pydantic validation with automatic schema-repair retry |
+| **Typed `Provenance`** | `provenance.py` (`Origin`, `EpistemicStatus`, `VoiceOwner`) | Separates writer prose and records, project specs, primary excerpts, pipeline orientation, agent synthesis, external candidates and harness text |
+| **Hardened `llm.py`** | Structured JSON extraction/synthesis | Defensive JSON cleanup + one invalid-JSON retry; Pydantic validation, where present, is done by the caller |
 
 All chat stages (`reading`, `summarising`, `research`, `sparring`) run on OpenCode Go. Only `embedding` runs on Ollama.
 
@@ -73,14 +73,15 @@ v2 eliminates Markdown-as-database round-tripping:
 Working memory separates binding writer authority from evolving research synthesis:
 
 ### Plane 1: `CommitmentsStore` (`.rai/ledger/commitments.jsonl`)
-Append-only JSONL recording **writer-authoritative** state (`origin="writer_record"`, `epistemic_status="authoritative"`, `voice="writer"` unless an un-resolved Critic objection):
+Append-only JSONL with per-record provenance. It holds writer-authoritative state and the agent/external records that are explicitly labelled as such:
 - **Objections (`O*`)**: `open | will_address | answered | dismissed`, with `draft_changed_since` staleness detection. Raised by Critic (`agent_memory` synthesis until disposed by writer via `resolve_objection`).
 - **Decisions (`D*`)**: writer choices in their own words (`record_decision` / `revoke_decision`).
 - **Writer reading log**: `not read | skimmed | read | studied` per `source_key`. Strictly writer-only; agents have no reading status.
-- **Candidate queue (`C*`)**: proposed works (`proposed | shortlisted | dismissed`).
+- **Candidate queue (`C*`)**: proposed works (`proposed | shortlisted | dismissed`), with the assessment's own provenance.
+- **Claim checks**: draft-anchored claims synced from `drafts/`, with checking status and evidence. The claim wording is a pipeline model's paraphrase; a status is the checking agent's reading, never the writer's word.
 
 ### Plane 2: `KnowledgeStore` (`.rai/ledger/knowledge.jsonl` + SQLite `knowledge_nodes*`)
-Unified **episodic + semantic graph** (`K*` IDs) capturing durable `agent_memory`:
+Unified **episodic + semantic graph** (`K*` IDs) with per-node provenance: mostly `agent_memory`, plus writer-authored notes and pipeline-recorded recovery episodes.
 - **Kinds**: `episode` (session `/wrap` record with `discussed`, `understandings`, `left_off`, `reports`, linked `notes`), `concept_note`, `tension`, `source_bridge`, `thread`.
 - **Lifecycle**: `active | superseded | archived`. Old notes consolidated into newer syntheses transition to `superseded` with bidirectional `supersedes` / `superseded_by` links and remain inspectable via `include_deleted=True`.
 - **Immutable source identities**: stored citations resolve via `source_key` (`zotero:<key>` or `local:<path>`), automatically reflecting Zotero Better BibTeX `cite_key` renames without corrupting node revision history.
@@ -88,8 +89,8 @@ Unified **episodic + semantic graph** (`K*` IDs) capturing durable `agent_memory
 ### Sleep-time `TendEngine` (`tending.py`)
 Memory consolidation runs out-of-band instead of interrupting sessions:
 1. Triggered automatically by `wrap_session` (`/wrap`), `rai refresh` (over recently updated source cards), or manually via `tend_memory(action="analyze")`.
-2. Sends overlapping active `K*` nodes, latest episode/card summaries, and active decisions to `[models].summarising` (`prompts/tend_plan.md`).
-3. Writes a structured `TendPlan` (`create_node`, `revise_node`, `consolidate_nodes`, `ask_writer` operations `T1`, `T2`…; the planner never sees the writer's words, so it can ask but never record a decision) to `.rai/pending_tend.json`.
+2. Sends the thesis and open questions, overlapping active `K*` nodes, active decisions (including the writer's exact words) and, for wrap or manual runs with an episode, that episode to `[models].summarising` (`prompts/tend_plan.md`); refresh runs send refreshed card summaries and related nodes instead.
+3. Writes a structured `TendPlan` (`create_node`, `revise_node`, `consolidate_nodes`, `ask_writer` operations `T1`, `T2`…) to `.rai/pending_tend.json`. The planner can propose note operations, but a possible writer decision can only be raised as `ask_writer`; it cannot write a decision.
 4. Surfaces pending count in the next `<pending_tend_plan>` briefing block and applies or skips operations **only on explicit writer approval** (`tend_memory` / `/tend` / `rai tend`).
 
 ---
@@ -97,12 +98,12 @@ Memory consolidation runs out-of-band instead of interrupting sessions:
 ## 5. Provenance boundary and Context-First prompts
 
 ### Typed `ToolResult` & XML `ContextCompiler`
-- Every structured MCP tool returns `ToolResult[T]` JSON:
+- MCP tools that return structured JSON use `ToolResult[T]`; text-view tools return plain strings. The structured envelope is:
   ```json
   {
     "provenance": {
-      "origin": "writer_record | primary_source_excerpt | pipeline_summary | agent_memory | external_candidate",
-      "epistemic_status": "authoritative | verified_quote | unverified | orientation_only | synthesis",
+      "origin": "writer_prose | writer_record | project_spec | primary_source_excerpt | pipeline_summary | agent_memory | external_candidate | harness",
+      "epistemic_status": "authoritative | verified_quote | unverified | orientation_only | synthesis | superseded",
       "voice": "writer | source_author | pipeline_model | research_agent | external",
       "source_key": "...",
       "model_stage": "...",
@@ -112,7 +113,7 @@ Memory consolidation runs out-of-band instead of interrupting sessions:
     "warnings": []
   }
   ```
-- `ContextCompiler` (`brief.py`) compiles `.rai/brief.md` (strictly well-formed XML bounded to `~3,000` tokens) wrapping `<writer_thesis>`, `<draft_map>`, `<library_inventory>`, `<writer_reading_log>`, `<state>`, `<working_memory>`, `<pending_tend_plan>`, and `<where_to_look>` in matching epistemic attributes.
+- `ContextCompiler` (`brief.py`) compiles `.rai/brief.md` (strictly well-formed XML bounded to `~3,000` tokens). Its main blocks are `<how_to_read>`, `<writer_thesis>`, `<open_questions>`, `<draft_map>`, `<library_inventory>`, `<writer_reading_log>`, `<state>`, `<writer_notes>`, `<working_memory>`, `<unresolved_objections>`, `<questions_for_writer>`, `<pending_tend_plan>`, `<writer_decisions>`, `<last_episode>` and `<where_to_look>`. Blocks carrying writer or source material carry provenance attributes; harness text such as `how_to_read` and `state` uses `origin="harness"`.
 
 ### Context-First Prompt Contract (`src/rai/prompts/*.md`, `PROMPT_VERSION = "5"`)
 Every pipeline and deep-reading prompt begins with three explicit structural sections:
@@ -129,10 +130,10 @@ Instead of juggling a separate OpenCode reader subagent, v2 runs only **two prim
 - **`peer`** (`mode: primary`, `model: [models].research`, default):
   - Full read/write access to `reports/plans/**`, `reports/research/**`, and candidate proposals; read/write access to `K*` working memory (`save_note`, `save_notes`, `revise_note`, `set_note_status`, `tend_memory`); asks before editing `project.md`.
   - Denied `edit drafts/**` (last `edit` rule) and `rai_raise_objections`.
-  - Instructed to remain in the library + working memory unless explicitly asked to search outside (`websearch`, `papers_search_papers`).
+  - Instructed to remain in the library + working memory unless explicitly asked to search outside (`websearch`, `papers_search_papers`, `trace_citations`).
 - **`critic`** (`mode: primary`, `model: [models].sparring`):
   - Full adversarial draft critique: raises objections (`rai_raise_objections`), logs writer resolutions, runs web/paper/candidate checks for counter-evidence, and saves feedback only in `reports/feedback/**`.
-  - Read-only over `K*` working memory (`rai_read_note`, `rai_search_notes`, `rai_read_notes`); denied `save_note`/`revise_note`/`tend_memory`/`update_claim` and denied `edit drafts/**`.
+  - Read-only over durable `K*` notes (`rai_read_note`, `rai_search_notes`, `rai_read_notes`); may record only its own session episode via `wrap_session`; denied `save_note`/`revise_note`/`tend_memory`/`update_claim` and denied `edit drafts/**`.
 - **Internal `deep_read` (`src/rai/deep_read.py`, MCP `rai_deep_read`)**:
   - Accessible to both `peer` and `critic`.
   - Invokes `[models].reading` (`chat_json(..., stage="reading", load_prompt("deep_read"))`) inside the MCP process.
@@ -141,10 +142,11 @@ Instead of juggling a separate OpenCode reader subagent, v2 runs only **two prim
     2. **External candidates** (`C*` ID, DOI, or URL): delegates to the library path if `in_library` is already set; otherwise calls `read_candidate`, automatically selects top-matching sections via `read_candidate_section` when `read_depth` returns a long profile, verifies verbatim quotes against the inspected excerpts, and returns `ToolResult` (`external_candidate`, `epistemic_status="unverified"`).
 
 ### Slash commands
-Three focused OpenCode commands ship in `.opencode/commands/`:
+Four focused OpenCode commands ship in `.opencode/commands/`:
 - `/wrap`: records unlogged commitments, calls `wrap_session` (which logs an episode `K*` node and stages `TendEngine` proposals), and asks briefly if anything else should be captured.
+- `/remember`: asks Peer to mine the conversation for durable working knowledge, search first for duplicates, and propose one to five notes marked as the writer's idea or Peer's synthesis; only the notes the writer keeps are saved.
 - `/tend`: inspects `.rai/pending_tend.json` via `tend_memory`, presents proposed consolidations/revisions clearly, and applies only what the writer approves.
-- `/check-claims`: walks `unchecked` claims in a draft file using library search + `read_location` / `deep_read` + `verify_quote` and updates claims via `update_claim`.
+- `/check-claims`: walks `unchecked` claims, and claims marked for re-check, in a draft file using library search + `read_location` / `deep_read` + `verify_quote`, and updates them via `update_claim`.
 
 ---
 
@@ -154,13 +156,15 @@ Three focused OpenCode commands ship in `.opencode/commands/`:
 
 | Table | Purpose |
 | --- | --- |
-| `sources` | Item identity (`key` as `source_key`), bibliography metadata, cite key, DOI/URL, extraction status |
-| `blocks` | Reading-order extracted blocks (`heading`, `para`, `quote`, `table`, `footnote`) and locations |
-| `chunks`, `chunks_fts`, `chunks_vec` | Retrieval chunks (~300–800 tokens), FTS5 index, and embedding vectors |
-| `units` | Cached per-unit reading JSON keyed by `(source_id, unit_index, prompt_version, model)` |
-| `notes` | Metadata, hashes, and staleness tracking for cards, project notes, corpus/manuscript maps |
+| `sources` | Item identity (`key` as `source_key`), bibliography metadata, cite key, DOI/URL, extraction status, source role |
+| `blocks` | Reading-order extracted blocks (`heading`, `paragraph`, `quote`, `table`, `footnote`) and locations |
+| `chunks`, `chunks_fts`, `chunks_vec` | Text retrieval chunks (~300–800 tokens), FTS5 index, and embedding vectors |
+| `writer_annotations`, `writer_annotations_fts` | The writer's Zotero highlights, margin comments and child notes, with resolved block locations |
+| `references_out` | Footnote and bibliography entries parsed from each source, with their best library/candidate match |
+| `units` | Cached per-unit reading JSON keyed by `(source_id, unit_no)`; prompt version and model decide reuse |
+| `notes` | Metadata, hashes, and staleness tracking for cards, project notes, corpus/manuscript maps and chapter notes |
 | `knowledge_nodes`, `knowledge_nodes_fts`, `knowledge_nodes_vec` | Derived searchable index rebuilt deterministically from `.rai/ledger/knowledge.jsonl` |
-| `meta` | Schema version (`SCHEMA_VERSION`) and active embedding configuration |
+| `meta` | Active embedding configuration for text and knowledge vectors (`embed_*`, `kn_embed_*`) |
 
 ---
 
@@ -170,30 +174,36 @@ Three focused OpenCode commands ship in `.opencode/commands/`:
 | --- | --- |
 | `config.py` | Built-in defaults, one `rai.toml` loader, `.env` handling, `ModelRef` parsing, `PROMPT_VERSION = "5"` |
 | `provenance.py` | `Origin`, `EpistemicStatus`, `VoiceOwner`, `Provenance`, `ToolResult[T]`, XML helpers |
-| `llm.py` | OpenCode Go HTTP client, defensive JSON extraction, schema-repair retry |
-| `cli.py` | Typer CLI (`new`, `doctor`, `config`, `sync`, `ingest`, `cards`, `map`, `manuscript`, `brief`, `refresh`, `tend`, `status`, `check`, `show`, `inspect`, `open`, `selftest`, `serve`) |
-| `server.py` | FastMCP stdio server exposing all tools wrapped in typed `ToolResult` envelopes |
+| `llm.py` | OpenCode Go HTTP client, defensive JSON extraction, invalid-JSON retry |
+| `cli.py` | Typer CLI (`new`, `doctor`, `config`, `sync`, `ingest`, `cards`, `map`, `manuscript`, `brief`, `refresh`, `tend`, `status`, `check`, `show`, `inspect`, `note`, `wrap`, `refs`, `audit`, `open`, `selftest`, `serve`) |
+| `server.py` | FastMCP stdio server exposing reading, search, memory and candidate tools; structured results use `ToolResult` envelopes |
 | `deep_read.py` | Internal `[models].reading` synthesis engine for library sources and long external candidates |
 | `memory.py` | Two-plane append-only stores (`CommitmentsStore`, `KnowledgeStore`) + hybrid SQLite search index |
 | `tending.py` | `TendEngine`, `TendPlan` staging in `.rai/pending_tend.json`, explicit approval execution |
 | `brief.py` | Deterministic XML `ContextCompiler` writing `.rai/brief.md` |
 | `zotero.py` | Read-only Zotero local desktop API & Better BibTeX key resolution |
+| `ingest.py` | Zotero and `sources-local/` ingestion, source-role detection, Zotero annotation capture, re-embedding |
 | `extract.py` | CPU Docling / PyMuPDF / ebooklib / trafilatura extractors |
 | `chunk.py` | Chunking for vector retrieval & larger units for reading pipelines |
 | `embed.py` | Ollama embedding client |
-| `store.py` | SQLite schema, block/source/chunk queries |
+| `store.py` | SQLite schema and queries for sources, blocks, chunks, annotations, references and notes |
 | `search.py` | Hybrid RRF search, location parser (`p.`, `ch. para`, headings, `toc`), `read_location` |
 | `verify.py` | Verbatim, elided, & RapidFuzz quote verifier |
 | `cards.py` | Canonical JSON card & project note builders + Markdown renderers |
 | `corpus_map.py` | Single-pass or scikit-learn clustered corpus map builder (JSON + rendered view) |
-| `manuscript.py` | Pandoc / Typst draft parser, canonical JSON chapter/manuscript maps, claims sync |
+| `manuscript.py` | Pandoc-based Markdown/Typst draft parser with regex fallback, canonical JSON chapter/manuscript maps, claims sync |
 | `candidates.py` | OpenAlex/Unpaywall/arXiv candidate fetching, citation-graph snowballing (`trace_citations`), section extraction, `reading-list.md` rendering |
+| `references.py` | Local citation graph parsed from the library's own footnotes and bibliographies |
 | `notes.py` | Read-only formatted views for `read_notes` MCP tool and `rai show` CLI |
+| `memory_render.py` | One-way Markdown view of notes and decisions in `reports/memory/` |
 | `pairings.py` | Deterministic co-citation graph across notes, claims, and reports |
 | `check.py` | CLI quote-verification auditor over cards, reports, and active `K*` nodes |
+| `audit.py` | Provenance and note-integrity audit behind `rai audit` |
 | `render.py` | Project template renderer (`opencode.jsonc`, agent frontmatter, hook) and three-way `rai sync` |
 | `status.py` | Project health diagnostics (staleness, OCR flags, unverified evidence, tend backlog) |
-| `opencode_sessions.py` | OpenCode's session list and export through its CLI (never its database): the calling session, recovery turns, sessions that ended without `/wrap` |
+| `refresh_plan.py` | The rebuild-and-cost plan behind `rai refresh --dry-run` |
+| `opencode_sessions.py` | OpenCode's session list and export through its CLI (never its database): an inferred current session, recovery turns, sessions that ended without `/wrap` |
+| `wrap_recover.py` | Recover a `/wrap`-less session from a transcript; queue apparent commitments as questions |
 | `usage.py` | The tool-usage log and its per-session summary for `rai status` |
 | `jsonc.py` | JSON-with-comments parser for `opencode.jsonc` |
 
@@ -206,7 +216,9 @@ prompts, templates and tests; projects live outside it and are created by `rai n
 
 ```text
 my-essay/                         # a project (its own git repository)
-  project.md  drafts/  sources-local/  references.bib  rai.toml
+  project.md  drafts/  sources-local/  rai.toml
+  references.bib                  # user-maintained Better BibTeX export (not ingested;
+                                  #   `rai selftest` checks its key coverage)
   .env                            # optional project secrets (gitignored)
   reports/                        # agent-written, human-readable outputs
     plans/  research/  feedback/  reading-list.md
@@ -216,13 +228,14 @@ my-essay/                         # a project (its own git repository)
     library.db                    # SQLite: blocks, chunks, vectors, annotations,
                                   #   references, knowledge-node index
     brief.md                      # compiled XML <session_briefing> (~3,000 tokens)
+    citations.json                # draft citation uses, refreshed by `rai manuscript`
     claims.md                     # rendered view of the claims in the ledger
     pending_tend.json             # staged tending proposals until approved/dismissed
     cards/  sources/              # canonical JSON + rendered .md: source cards and
                                   #   project relevance notes
     corpus/  manuscript/          # canonical JSON maps + chapter notes, rendered views
     candidates/                   # cached external metadata and open-access full texts
-    logs/  locks/                 # tool-usage log, hook log; ledger lock files
+    logs/  locks/                 # tool, hook and rai logs; ledger lock files
     sync.json  opencode_sessions.json   # what `rai sync` last wrote; session verdict cache
     ledger/                       # git-tracked, append-only JSONL
       commitments.jsonl           #   Plane 1: objections (O*), decisions (D*),
@@ -230,17 +243,25 @@ my-essay/                         # a project (its own git repository)
       knowledge.jsonl             #   Plane 2: session episodes and working notes (K*)
 ```
 
-The generated project `.gitignore` ignores `.rai/*` except `.rai/ledger/`. Everything
-else in `.rai/` can be rebuilt with `rai refresh`; the ledger is the durable history.
+The generated project `.gitignore` ignores `.rai/*` except `.rai/ledger/`. The rest of
+`.rai/` is derived state, a cache or append-only logs; rai rebuilds the derived state,
+while the ledger is the durable canonical history.
 
-## Provenance classes (what the README tells users in plain words)
+## Provenance classes (what the README tells users as who said what)
 
-Every briefing block and every structured tool result declares an `origin`,
-`epistemic_status` and `voice`:
+Every structured tool result declares an `origin`, `epistemic_status` and `voice`.
+Briefing blocks that carry writer or source material declare the same provenance;
+deterministic harness text is not attributed to the writer or a source.
 
 - `writer_prose` / `writer_record` (`authoritative`, `voice=writer`): `project.md`,
   `drafts/`, decisions `D*`, the reading log, candidate decisions, dispositions of
-  objections, notes the writer authored, and their Zotero annotations.
+  objections, and notes the writer authored. Zotero annotations are the writer's
+  record, but a highlight's text is the source's wording they marked; only their
+  comments and notes are their own words.
+- `project_spec` (`authoritative`, `voice=writer`): `project.md` content supplied to
+  relevance, corpus-map and manuscript-map prompts.
+- `harness`: deterministic instructions and state compiled by rai itself, not a
+  claim by the writer, a source or a model.
 - `primary_source_excerpt` (`verified_quote` / `unverified`, `voice=source_author`):
   primary text from `read_location` and `verify_quote`. A `deep_read` result as a whole
   is a `pipeline_summary`; each of its passages is tagged individually and only those
@@ -253,20 +274,24 @@ Every briefing block and every structured tool result declares an `origin`,
 - `external_candidate` (`unverified`, `voice=external`): candidate records (`C*`),
   open-access web/paper reads and external `deep_read` findings until ingested.
 
-The README's five principles map onto the design as: harness and projects strictly
-separate (section 1); "you talk, it records" (the ledger is mutated only by MCP tools in
-response to the writer, Plane 1); explicit provenance on every boundary (above);
-two-plane working memory with sleep-time tending (`TendEngine` stages proposals in
-`.rai/pending_tend.json` after `wrap_session` and `rai refresh`; applied only on
-approval); and canonical JSON inside `.rai/` with Markdown only as one-way views.
+The README's five ideas map onto the design as: preparing the library before
+questions (ingest, cards and the hybrid index); the fixed-size briefing
+(`ContextCompiler`); "nothing is remembered unless it is recorded" (append-only
+ledgers written only through rai's own tools and commands: explicit commitments,
+automatic draft claim anchors, `rai note`/`rai tend`, and `/wrap`); keeping the
+writer's words, the sources' words and a model's reading apart
+(the provenance boundary above); and a fixed set of agent actions (Peer and Critic
+with their explicit permissions). Canonical JSON inside `.rai/` keeps Markdown to
+one-way views.
 
 ---
 
 ## Briefing and prompt caching
 
 The briefing is loaded through OpenCode's `instructions` setting, and rai rebuilds
-`.rai/brief.md` after `save_note`, `save_notes`, `revise_note`, `set_note_status`,
-`record_decision`, `revoke_decision`, `wrap_session` and `apply_tend_plan`.
+`.rai/brief.md` after every recording tool (decisions, objections, reading status,
+candidate decisions, claims and notes), as well as after `wrap_session` and
+`apply_tend_plan`.
 
 OpenCode re-reads instruction files every turn, not only at the start of a session
 (checked on OpenCode 2.3.2: a note saved in one turn was quoted from the briefing by
@@ -277,9 +302,9 @@ The cost is that a changed briefing invalidates prompt caching for the next turn
 That is accepted: memory writes are a handful per session, so each costs one
 uncached turn. A rebuild that changes nothing leaves the prompt identical and costs
 nothing, because the briefing is deterministic. This only holds while it stays so:
-**the briefing must contain nothing time-dependent or per-call** (timestamps, usage
-counts, "N minutes ago", anything that asks OpenCode or the clock), or every turn
-would lose the cache. For the same reason nothing that asks OpenCode for its sessions
+**the briefing must contain nothing per-call** (timestamps, usage counts, "N minutes
+ago", anything that asks OpenCode); its only clock use is date-granular note recency,
+which is stable within a day. For the same reason nothing that asks OpenCode for its sessions
 (the usage summary, the unwrapped-session report) may run inside `status.compute` or
 `brief.py`, which run in the MCP server; they belong to `rai status` and `rai open`.
 
@@ -287,7 +312,8 @@ would lose the cache. For the same reason nothing that asks OpenCode for its ses
 
 ## Recovering sessions that ended without `/wrap`
 
-Nothing from a session survives if the writer closes the terminal without `/wrap`.
+No session-summary episode is created if the writer closes the terminal without
+`/wrap`; records made during the session still stand.
 `rai wrap --from-session <id|latest>` recovers one straight from OpenCode, and
 `rai wrap --from-file transcript.json [--session ID]` from a file: JSON (a list, or
 `{"messages": [...]}`), JSON lines of `{"role": "user" | "assistant", "text" |
@@ -296,8 +322,9 @@ model drafts the title, what was discussed, the understandings (each attributed 
 the writer or the agent) and where it stopped (`prompts/wrap_recover.md`); the
 episode is recorded with `author=pipeline`, `recorded_by=wrap_recover` and the session
 id, so it is never labelled as the writer's or the agent's own account. A
-session already recorded on an episode (active or superseded), or one that ran
-`/wrap`, is refused (`--force` overrides the second).
+session already recorded on an episode (active or superseded) is refused. A session
+explicitly named with `--from-session ID` that ran `/wrap` is also refused, unless
+`--force` is given; `latest` and `--from-file` do not use that bypass.
 
 Apparent commitments are never recorded. Each one the model points at must be
 quoted verbatim from a *writer* turn (a quote that is not found there, or that
@@ -377,8 +404,8 @@ runs only in `rai status`.
 ## MCP timeouts
 
 A broad `deep_read` makes one reading-model call per chosen chapter (up to
-`[limits] deep_read_max_units`, default 3, each up to `unit_max_tokens`, with thinking
-on), run concurrently. Observed on a six-unit book: **63 s** called directly and
+`[limits] deep_read_max_units`, default 3, each up to `unit_max_tokens`), run
+concurrently. Observed on a six-unit book: **63 s** called directly and
 **95 s** through OpenCode, and it succeeded, so OpenCode's effective execution limit
 with no setting is at least 95 s; its true default is not stated anywhere we found.
 

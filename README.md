@@ -34,9 +34,9 @@ A little of what is going on inside rai makes it much easier to use well. There 
 
 ### 1. rai prepares your library before you ask anything
 
-When you run `rai ingest` (or `rai refresh`, which does it first), rai reads every source in your Zotero project scope and every file in `sources-local/`. It splits each one into short passages, keeps their page or section locations, and indexes them so they can be found two ways: by exact words and by meaning (so a search for "workers being switched off by an algorithm" can find a passage about "deactivation"). That index is what lets the agents search your whole library in a second.
+When you run `rai refresh`, rai reads every source in your Zotero project scope and every file in `sources-local/` (or run `rai ingest` for Zotero alone, or `rai ingest --local` for local files). It splits each one into short passages, keeps their page or section locations, and indexes them so they can be found two ways: by exact words and by meaning (so a search for "workers being switched off by an algorithm" can find a passage about "deactivation"). That index is what lets the agents search your whole library in a second.
 
-On top of that index, a cheaper "reading" model builds some orientation material:
+On top of that index, a separate "reading" model builds some orientation material:
 
 | What | What it is |
 | --- | --- |
@@ -48,9 +48,9 @@ On top of that index, a cheaper "reading" model builds some orientation material
 
 All of this is written by AI models, so treat it as a **signpost, never as proof**. The rule rai follows throughout is: *maps point, sources prove.* Anything an agent tells you about what a source says should come from the source's own words, and quotations are checked against the real text before they are shown to you.
 
-### 2. Everything an agent knows at the start of a session fits on one page
+### 2. Everything an agent knows at the start of a session comes from one briefing
 
-Agents have no memory of earlier conversations. What they have instead is the **briefing**: a short document (a couple of pages, kept to a fixed size) that rai compiles from your project and hands to the agent at the start of the session. It holds your thesis and open questions, a map of your drafts, what is in the library, what you have read, your most relevant working notes, unresolved objections, your decisions, where you left off last time, and any warnings (stale summaries, proposals waiting for you).
+Agents have no memory of earlier conversations. What they have instead is the **briefing**: a short document (a few pages, kept to a fixed size) that rai compiles from your project and hands to the agent at the start of the session. It holds your thesis and open questions, a map of your drafts, what is in the library, what you have read, your most relevant working notes, unresolved objections, your decisions, where you left off last time, and any warnings (stale summaries, proposals waiting for you).
 
 The briefing is rebuilt whenever something is recorded, and the agent sees the new version on its next turn. So when you tell Peer a decision and it says "recorded", the briefing the agents see has already changed.
 
@@ -68,15 +68,15 @@ The conversation itself is not stored as memory. Only what is recorded carries o
 
 rai labels everything by who said it, and the agents are told to respect the labels:
 
-- **Your words**: `project.md`, your drafts, your recorded decisions and reading log, your Zotero highlights and comments. The agents treat these as authoritative.
+- **Your words**: `project.md`, your drafts, your recorded decisions and reading log, and your Zotero comments and notes. The agents treat these as authoritative. A Zotero highlight is the source's wording you marked, not your own prose.
 - **A source's words**: passages read straight from a source, and quotations that rai has checked against the source's text.
 - **A model's reading**: source cards, maps, chapter notes, claim checks, summaries from deep reads, the agents' own notes and objections. Useful for finding things, never evidence.
 
-An agent cannot mark something as yours unless you said it. `rai audit` lists every record labelled as yours and shows who really wrote it.
+An agent is instructed not to mark something as yours unless you said it. `rai audit` lists every record labelled as yours and shows who really wrote it, and reports any that lack your words.
 
 ### 5. The agents work through a fixed set of actions
 
-Inside OpenCode the agents can only do what rai allows. Both can search and read your library, read your notes, and record what you tell them. Neither can edit your drafts or anything inside `.rai/`. Peer can write plans and research reports into `reports/` and keep working notes; Critic can save feedback to `reports/feedback/` if you ask. Both can search the web and scholarly databases; they are instructed to do so only when you ask.
+Inside OpenCode the agents can only do what rai allows. Both can search and read your library, read your notes, and record what you tell them. Neither can edit your drafts or anything inside `.rai/`. Peer can write plans and research reports into `reports/` and keep working notes; Critic can save feedback to `reports/feedback/` if you ask. Peer searches the web and scholarly databases only when you ask; Critic may also look outside to sharpen an objection.
 
 ### Quick guide: when do I run what?
 
@@ -91,7 +91,7 @@ Inside OpenCode the agents can only do what rai allows. Both can search and read
 | You edited a draft | Commit it (rai updates in the background), or `rai manuscript` |
 | Peer or `rai status` says proposals are waiting | `/tend` (or `rai tend`) |
 | You want to know what is out of date | `rai status` |
-| You want to check what a refresh will cost before running it | `rai refresh --dry-run` |
+| You want to check what a refresh will cost before running it | `rai refresh --dry-run` (from the current index) |
 | A session ended without `/wrap` | `rai status`, then `rai wrap --from-session ID` |
 
 ---
@@ -149,7 +149,7 @@ Fill in `.env` with the keys you use. It can sit in your writing folder, in an i
 ### 4. Zotero and Better BibTeX
 
 1. In Zotero 8 or later, turn on **Settings > Advanced > Allow other applications on this computer to communicate with Zotero**.
-2. Install **Better BibTeX**, a Zotero plugin that gives every item a stable *citation key* (such as `ruiz2021platform`). Those keys are how you cite in your drafts and how rai refers to sources. Set it to export `references.bib` and keep it updated.
+2. Install **Better BibTeX**, a Zotero plugin that gives every item a stable *citation key* (such as `ruiz2021platform`). Those keys are how you cite in your drafts and how rai refers to sources. Exporting `references.bib` is optional for rai itself, but your own Pandoc/Typst builds may use it, and `rai selftest` checks that it covers the project's Zotero scope.
 3. rai only ever *reads* Zotero. It never adds or changes items: when it suggests a new work, you add it to Zotero yourself.
 
 ### 5. OpenCode 2
@@ -159,7 +159,7 @@ Install OpenCode **version 2** (`npm install -g @opencode/cli`, or the installer
 ## Checking your setup
 
 ```bash
-rai doctor                         # checks OpenCode Go models and key, Ollama embeddings, Zotero, Pandoc, OpenCode, and whether project files are up to date
+rai doctor                         # checks OpenCode Go models and key, Ollama embeddings, Pandoc, OpenCode and, in a project, Zotero and project-file drift
 rai config                         # shows every setting in force and whether rai.toml overrides it
 rai selftest                       # tries your real services end to end
 rai --project ../my-essay selftest --slow --agents    # also runs a real pipeline and real agent sessions
@@ -181,16 +181,14 @@ rai uses a separate model for each job, so you can spend where it matters. All c
 
 | Setting | Default | What it does |
 | --- | --- | --- |
-| `[models] reading` | `opencode-go/deepseek-v4.1-flash` | Reads your sources when building source cards, and does the bounded "deep reads" Peer asks for |
+| `[models] reading` | `opencode-go/deepseek-v4.1-flash` | Reads your sources when building source cards, and does the bounded "deep reads" Peer or Critic asks for |
 | `[models] summarising` | `opencode-go/deepseek-v4.1-flash` | Writes the combined card, relevance notes, the corpus and manuscript maps, and the tidy-up proposals for your notes |
 | `[models] research` | `opencode-go/deepseek-v4.1-flash` | The model behind **Peer** |
 | `[models] sparring` | `opencode-go/gemini-4-argon` | The model behind **Critic** |
 | `[models] embedding` | `ollama/qwen3-embedding:8b-q4_K_M` | Turns passages into searchable meaning fingerprints (`embedding_dims = 4096`) |
 | `[ollama] host` | `http://127.0.0.1:11434` | Where rai finds Ollama for embeddings |
 
-If you change `research`, `sparring`, the `[opencode]` or `[scout]` sections, run `rai sync` so each project's OpenCode files follow (see [below](#what-rai-sync-does)). If you change the embedding model, run `rai ingest --reembed` to recompute the search index.
-
-Ollama is used only for embeddings. If your project previously used Ollama chat models, set the four chat stages to `opencode-go/<model>` in that project's `rai.toml`, run `rai sync` so the generated OpenCode files follow, then run `rai refresh`. If your index was built with OpenCode-hosted embeddings, set `[models] embedding` to `ollama/<model>`, run `rai ingest --reembed`, then `rai refresh`.
+If you change `research`, `sparring`, the `[opencode]` or `[scout]` sections, run `rai sync` so the project's OpenCode files follow (see [below](#what-rai-sync-does)). If you change the embedding model or `embedding_dims`, run `rai ingest --reembed` to recompute the search index.
 
 Other settings you may meet: `[scout] paper_sources` (which scholarly databases the paper search may use; the default leaves out science and computing sources that crowd out social science and humanities results), and `[limits]` (for example `deep_read_max_units`, how many chapters of a book one deep read may open, default 3; and `unit_read_workers`, how many card units may be read at once, default 4).
 
@@ -201,7 +199,7 @@ Every project has one `rai.toml`, written by `rai new`. It contains the project'
 - `[project]`: `name` (short label shown in messages) and `title`.
 - `[zotero]`: which Zotero items belong to this project.
   - `collection`: the exact (case-sensitive) name of a Zotero collection.
-  - `tags` and `tag_match`: Zotero tags, matched as `"any"` or `"all"`. If you set both a collection and tags, an item must match both. If you set neither, Zotero is skipped (handy if you only use `sources-local/`).
+  - `tags` and `tag_match`: Zotero tags, matched as `"any"` or `"all"`. If you set both a collection and tags, an item must match both. If you set neither, `rai refresh` skips Zotero (handy if you only use `sources-local/`); plain `rai ingest` needs a scope, `--all`, or `--local`.
   - `data_dir` and `api`: where Zotero keeps its files (default `~/Zotero`) and its local address. You rarely change these.
   - `annotations`: whether rai also reads your highlights and notes from Zotero (default `true`).
 - `[drafts]`: `dir`, where your drafts are (default `drafts`). Leave it as it is unless you also change the agents' permissions.
@@ -209,7 +207,7 @@ Every project has one `rai.toml`, written by `rai new`. It contains the project'
 
 ### What `rai sync` does
 
-Several files in each project are generated by rai from your settings: `opencode.jsonc` (OpenCode's configuration), `AGENTS.md` (the agents' house rules), `.opencode/` (the agents and slash commands) and `.githooks/post-commit`. `rai sync` brings them up to date. If you have edited one by hand, rai leaves your version alone and writes its new one beside it as `<file>.rai-new` for you to merge (or use `rai sync --force` to overwrite). `rai sync --check` only reports what is out of date; `rai sync --all` does every project in your writing folder (and any inside the `rai/` folder).
+Several files in each project are generated by rai from your settings: `opencode.jsonc` (OpenCode's configuration), `AGENTS.md` (the agents' house rules), `.opencode/` (the agents and slash commands) and `.githooks/post-commit`. `rai sync` brings them up to date. If you have edited one by hand, rai keeps your edits; when it has a newer version, it writes that beside the file as `<file>.rai-new` for you to merge (or use `rai sync --force` to overwrite). An agent file's `model:` line is the one exception: rai updates it in place. `rai sync --check` only reports what is out of date; `rai sync --all` does every project in your writing folder (and any inside the `rai/` folder).
 
 ---
 
@@ -231,17 +229,17 @@ platform-labour-review/
   rai.toml            this project's settings
   drafts/             your writing; the agents can read it but never edit it
   sources-local/      source files that are not in Zotero (see "Your sources")
-  references.bib      your Better BibTeX export
+  references.bib      optional Better BibTeX export for your own builds
   reports/            what the agents write for you to read (plans, research,
                       feedback, the reading list, a readable copy of your notes)
   AGENTS.md  opencode.jsonc  .opencode/  .githooks/    generated by rai (see rai sync)
-  .rai/               rai's working files; rebuildable, except .rai/ledger/
+  .rai/               rai's working files; derived/cache state, except .rai/ledger/
 ```
 
 Then:
 
 1. **Check `rai.toml`.** Make sure the Zotero scope picks up the right items.
-2. **Export `references.bib`** from Zotero.
+2. **Optionally export `references.bib`** from Zotero if your own build uses it or you want `rai selftest`'s Zotero key check; rai reads citation keys from Zotero.
 3. **Fill in `project.md`.** This is the most important file you write for rai:
    - **Thesis**: one rough paragraph of what you intend to argue or find out.
    - **Reader**: who it is for and what they already know.
@@ -253,7 +251,7 @@ Then:
 4. **Index and summarise your library:**
    ```bash
    rai ingest --dry-run      # lists what would be ingested
-   rai refresh --dry-run     # shows what a refresh would rebuild, and roughly how many model calls
+   rai refresh --dry-run     # shows what would be rebuilt from the current index, and roughly how many model calls
    rai refresh
    ```
    `rai refresh` does everything in order: reads new or changed sources into the index, maps your drafts, builds source cards and relevance notes for anything out of date, updates the corpus map, proposes note tidy-ups if needed, and rebuilds the briefing. The first run on a large library takes a while and makes many model calls. It is safe to interrupt and run again: finished work is kept.
@@ -300,7 +298,7 @@ Peer is your research partner. It starts every session already knowing your thes
 - **Read closely:** "What does Ruiz say about ratings on pp. 80-95?" Peer finds the passages, reads them, and shows exact quotations with page references (each checked against the source's real text).
 - **Compare and plan:** "Does my outline cover everything in the corpus map?", "Where is the argument thin?", "What would a reader expect me to cite here?"
 - **Talk it through:** Peer will brainstorm freely, but for a hard critique of a draft it points you to Critic.
-- **Look outside, when you want to:** "Find scholarship that disagrees with this", "Who cites this book?" Peer stays inside your library, drafts and notes unless you ask it to go further.
+- **Look outside, when you want to:** "Find scholarship that disagrees with this", "Who cites this book?" Peer does not go looking outside your library, drafts and notes unless you ask it to; reading a work you point it to, or one a held text cites, is not a search.
 
 ### How Peer reads
 
@@ -313,7 +311,7 @@ Understanding this helps you ask better questions.
 
 ### Going outside the library
 
-Only when you ask, Peer can search the web and scholarly databases and follow citation chains (who a work cites, who cites it). Each work it considers gets a **candidate** id (`C1`, `C2`, ...) and an assessment: what it is, its standing (venue, peer review, citations, any retraction), how much of it Peer actually read, and a verdict. Candidates are collected in `reports/reading-list.md`.
+Only when you ask, Peer can search the web and scholarly databases and follow citation chains (who a work cites, who cites it). Each work it puts on your reading list gets a **candidate** id (`C1`, `C2`, ...) and an assessment: what it is, its standing (venue, peer review, citations, any retraction), how much of it Peer actually read, and a verdict. Candidates are collected in `reports/reading-list.md`.
 
 You decide what to do with them, in chat: "shortlist C3", "skip C5, it's about Germany", "undo C5". rai never adds anything to Zotero. To bring a shortlisted work into your library, add it to Zotero yourself and then run `rai refresh`: from then on it is an ordinary source.
 
@@ -346,7 +344,7 @@ Critic's job is to disagree with you usefully.
    | "Reopen O12" | **open** again |
 
    The objection stays Critic's; what you made of it is recorded as yours.
-5. Critic never edits your drafts, never suggests wording, and cannot create notes. At the end, `/wrap` records the session; to keep an idea as a working note, switch to Peer and use `/remember`.
+5. Critic never edits your drafts, never suggests wording, and cannot create working notes apart from the session summary it records at `/wrap`. At the end, `/wrap` records the session; to keep an idea as a working note, switch to Peer and use `/remember`.
 
 If you want the feedback kept, ask: Critic saves it to `reports/feedback/<draft>.md`. `rai show objections --status unresolved` lists every objection that is still open or that you promised to address.
 
@@ -366,13 +364,13 @@ Think of rai's memory as three things sitting beside your sources:
 
 An id's letter tells you what it is: **D** decision, **O** objection, **C** candidate work, **K** working note, **T** a proposed tidy-up. Agents refer to things by these ids and so can you ("revisit K7", "withdraw D2").
 
-Everything is kept in a plain-text log inside the project, in `.rai/ledger/`. It is an append-only history: nothing is ever overwritten, so you can always see how a note changed (`rai show note K7 --history`). Your project's git repository tracks this folder (and nothing else in `.rai/`), so committing your project backs up your memory. Everything else in `.rai/` can be rebuilt by `rai refresh`, so if it is ever damaged you can delete it; the ledger is the one part to protect.
+Everything is kept in a plain-text log inside the project, in `.rai/ledger/`. It is an append-only history: nothing is ever overwritten, so you can always see how a note changed (`rai show note K7 --history`). Your project's git repository tracks this folder (and nothing else in `.rai/`), so committing your project backs up your memory. Everything else in `.rai/` is derived or a cache that rai can rebuild or regenerate, so if it is ever damaged you can delete it; the ledger is the one part to protect.
 
 ### Your record: say it and it is recorded
 
-The agents record only what you actually said, and they put your own words alongside the record. They never log their own suggestions as your decisions. Useful things to know:
+The agents are told to record only what you actually said, and to put your own words alongside the record. They are told never to log their own suggestions as your decisions. Useful things to know:
 
-- **Decisions.** Say a decision plainly ("we're centring chapter 2 on deactivation"). To withdraw one: "withdraw D2". Decisions you have made are in every briefing, so the agents do not reopen them.
+- **Decisions.** Say a decision plainly ("we're centring chapter 2 on deactivation"). To withdraw one: "withdraw D2". Recent decisions are in every briefing (up to 25, fewer when space is tight); `rai show decisions` lists them all, and the agents are told to check the full list before reopening a settled point.
 - **Reading.** Your reading log says which sources you have read, and how much ("chapter 2 only"). Only you set it: agents have no reading status of their own and will not assume you have read something you have not told them. Your highlights and comments in Zotero show you have *looked* at a source, but they do not count as having read it.
 - **Objections and candidates.** See Critic and Peer above.
 
@@ -390,15 +388,15 @@ Notes are *prior thinking, not evidence*. The agents use them to avoid starting 
 **Whose idea is it?** Every note carries an author, and rai is strict about it:
 
 - A note is **yours** only if you voiced the idea (and an agent saved it with your words), or you wrote it yourself.
-- Agents may **add to** your notes but not rewrite or retitle them. Their additions are marked ("Added by peer, 2 Dec").
+- Agents may **add to** your notes but not rewrite or retitle them. Their additions are marked ("Added by peer (2026-12-02)").
 - If an agent's note is one you agree with, you can say so: it then records that you reviewed it, but it **stays the agent's** unless you say it is yours.
-- An agent cannot archive your note, or merge it into another, unless you say so.
+- An agent cannot archive your note unless you say so, and tidy-ups never merge your notes into another.
 
 **Keeping notes.** Ask Peer to remember something ("remember that"), or type `/remember` and it proposes one to five notes, each marked **(yours)** or **(mine)**: *yours* are your ideas, *mine* are Peer's own synthesis. Correct or drop any of them. Peer never creates notes on its own initiative. You can also write directly:
 
 ```bash
 rai note add            # opens your editor ($EDITOR); the note is yours
-rai note edit K7        # edit a note; you are asked whether it becomes yours
+rai note edit K7        # edit a note; if it is an agent's, you are asked whether it becomes yours
 rai note archive K7 --note "superseded by K12"
 ```
 
@@ -410,16 +408,16 @@ Archiving takes a note out of search and the briefing but keeps it in history.
 
 `/wrap` is how a session becomes memory. The agent first records any decision, disposition or reading status you voiced but it had not yet recorded; then it writes a summary (a short title, what was discussed, any new understandings with whose idea each was, and where you left off) and offers up to three ideas to keep as notes. The next session opens with a sentence about where you left off.
 
-You can use `rai show sessions` to read past summaries; each shows the OpenCode session it came from. (The wrap itself cannot know that, so rai links the two the next time you run `rai status` or `rai open`.) Summaries older than about six weeks can be folded into one per month with `rai tend --rollup-episodes` (nothing is lost; the originals stay in history).
+You can use `rai show sessions` to read past summaries; each shows the OpenCode session it came from. (The wrap itself cannot know that, so rai links the two the next time you run `rai status` or `rai open`.) Summaries older than 45 days can be folded, a month at a time, with `rai tend --rollup-episodes` (a month needs at least two; nothing is lost, and the originals stay in history).
 
-**If a session ended without `/wrap`**, nothing from it was recorded. `rai status` lists such sessions (and `rai open` then reminds you). To recover one:
+**If a session ended without `/wrap`**, no session summary was recorded; decisions and reading statuses recorded during the session still stand. `rai status` lists such sessions (and `rai open` then reminds you). To recover one:
 
 ```bash
-rai wrap --from-session latest     # the most recent session that did not run /wrap
+rai wrap --from-session latest     # the newest substantial, finished, unrecorded session that did not run /wrap
 rai wrap --from-session ID         # a specific one (rai status shows the ids)
 ```
 
-rai reads the conversation back from OpenCode and has a model write the summary. That summary is labelled as written by a model, not by you. If you appeared to decide something, rai does not record it: it queues a question for you ("you said X; should I record that as a decision?") with your own words quoted, for you to answer in a later session.
+With `--from-session`, rai reads the conversation back from OpenCode and has a model write the summary; `--from-file` reads a transcript you supply. That summary is labelled as written by a model, not by you. If you appeared to decide something, rai does not record it: it queues a question for you ("you said X; should I record that as a decision?") with your own words quoted, for you to answer in a later session.
 
 ### Tidying your notes
 
@@ -435,13 +433,13 @@ Over time notes overlap: two notes make the same point, or a new source changes 
 ```bash
 rai tend                         # list the waiting proposals (T1, T2, ...) in full
 rai tend --approve T1 --skip T2  # decide individually
-rai tend --approve-all           # show them, ask to confirm, then apply all
+rai tend --approve-all           # show them, ask to confirm, then apply all note changes; questions stay
 rai tend --dismiss               # throw the whole batch away
 ```
 
 ### Checking who said what
 
-`rai audit` lists every record labelled as yours, who actually authored it, who recorded it, and what you said at the time. It exits with an error (and says why) if something carries your name without your words behind it, or if one of your notes has been altered by someone else. It is a good thing to run before you rely on the record, for example before sharing your project.
+`rai audit` lists every record labelled as yours, who actually authored it, who recorded it, and what you said at the time. It exits with an error (and says why) if a decision or note carries your name without your words behind it, if one of your notes has been altered, or if the ledger is unreadable; candidate decisions and objection dispositions without a quote are listed for review. It is a good thing to run before you rely on the record, for example before sharing your project.
 
 ---
 
@@ -449,7 +447,7 @@ rai tend --dismiss               # throw the whole batch away
 
 **Zotero.** Whatever matches your project's collection and tags is ingested: PDFs, EPUBs, HTML and so on. PDFs without enough readable text are flagged ("needs OCR"; run `ocrmypdf in.pdf out.pdf`, re-attach it in Zotero, and run `rai ingest`). `rai inspect KEY` shows the text rai extracted from a source with its page locations, which is the place to look if a page number seems wrong.
 
-**Local files.** Put anything not in Zotero (your own notes, interview transcripts, fieldwork) in `sources-local/` (`.pdf`, `.epub`, `.html`, `.md`, `.txt`) and run `rai ingest --local` or `rai refresh`. An optional sidecar beside the file, named after it with `.yaml` added (`interview-03.pdf.yaml` for `interview-03.pdf`), gives the title, authors, year, a `cite_key` and a `role`:
+**Local files.** Put anything not in Zotero (your own notes, interview transcripts, fieldwork) in `sources-local/` (`.pdf`, `.epub`, `.html`/`.htm`/`.xhtml`, `.md`/`.markdown`, `.txt`) and run `rai ingest --local` or `rai refresh`. An optional sidecar beside the file, named after it with `.yaml` added (`interview-03.pdf.yaml` for `interview-03.pdf`), gives the title, authors, year, a `cite_key` and a `role`:
 
 ```yaml
 title: Interview with a courier, March 2025
@@ -463,14 +461,14 @@ role: primary
 
 | Role | For | Summarised as |
 | --- | --- | --- |
-| `secondary` (the default) | scholarship | an argument: thesis, structure, claims and evidence |
+| `secondary` (usual for scholarship) | scholarship | an argument: thesis, structure, claims and evidence |
 | `primary` | letters, archives, interviews, speeches, novels, newspaper articles of the period | what the text contains and how it presents things, not as an argument about something else |
 | `theory` | works read for their concepts | with extra weight on concepts and precise definitions |
 | `writer_notes` | your own writing | not summarised at all: your notes stay searchable, in your voice, and are never presented as literature |
 
-rai guesses from the Zotero item type (letters, manuscripts, interviews, documents, artworks, films, broadcasts, statutes, cases and newspaper articles count as primary), but you decide: tag the item `role:primary`, `role:secondary`, `role:theory` or `role:writer_notes` in Zotero, or set `role:` in a local sidecar. A newspaper article may be either, so tag it. Changing a source's role rebuilds its card. Marking something `writer_notes` removes the card it already had at the next `rai refresh`.
+rai guesses from the Zotero item type (letters, manuscripts, interviews, documents, artworks, films, broadcasts, podcasts, statutes, bills, hearings, cases and newspaper articles count as primary), but you decide: tag the item `role:primary`, `role:secondary`, `role:theory` or `role:writer_notes` in Zotero, or set `role:` in a local sidecar. A newspaper article may be either, so tag it. Changing a source's role rebuilds its card. Marking something `writer_notes` removes the card it already had at the next `rai refresh`.
 
-**Your reading trail.** By default (`[zotero] annotations = true`) rai also reads your Zotero highlights, margin comments and notes, and keeps them as yours. Agents cite them as "your note on p. 47 says...". Remember: they show you have looked at a source, but your reading status stays yours to declare.
+**Your reading trail.** By default (`[zotero] annotations = true`) rai also reads your Zotero highlights, margin comments and notes. A highlight is the source's wording you marked; your comments and notes are your own words. Agents cite them as "your note on p. 47 says...". Remember: they show you have looked at a source, but your reading status stays yours to declare.
 
 **Adding works.** Add them to Zotero (the browser Connector, or "Add item by identifier"), then run `rai refresh`.
 
@@ -478,7 +476,7 @@ rai guesses from the Zotero item type (letters, manuscripts, interviews, documen
 
 ## Your drafts
 
-Write in your own editor in `drafts/` (`.md` or `.typ`), citing with your Better BibTeX keys: `[@ruiz2021platform, p. 4]` or `@ruiz2021platform[p. 4]`.
+Write in your own editor in `drafts/` (`.md`, `.markdown` or `.typ`), citing with your Better BibTeX keys: `[@ruiz2021platform, p. 4]` or `@ruiz2021platform[p. 4]`.
 
 rai keeps up with your drafts in the background. Each time you **commit** a change under `drafts/`, a git hook runs `rai manuscript` and `rai brief`: it re-reads the changed draft, updates its chapter note and its list of claims (carrying over the status of claims whose wording has barely changed), and rebuilds the briefing. If you do not commit, run `rai manuscript` yourself. Neither Peer nor Critic can edit a draft, and neither will offer replacement wording.
 
@@ -488,23 +486,23 @@ Because rai tracks which draft text each objection and claim check was made agai
 
 ## Command reference
 
-You will use a handful of these constantly and the rest rarely. Everything accepts `--project PATH` (before the command) to act on a project other than the one you are in.
+You will use a handful of these constantly and the rest rarely. Commands that run inside a project accept `--project PATH` (or `-p`) before the command to act on a project other than the one you are in; `rai new` uses `--path` instead.
 
 **Every day**
 
 | Command | What it does |
 | --- | --- |
 | `rai open` | Rebuild the briefing and start OpenCode in the project |
-| `rai refresh [--no-ingest] [--dry-run]` | Bring everything up to date: ingest sources, map drafts, rebuild stale cards and maps, stage note tidy-ups, rebuild the briefing. `--dry-run` shows what it would do and how many model calls it would make |
+| `rai refresh [--no-ingest] [--dry-run]` | Bring everything up to date: ingest sources, map drafts, rebuild stale cards and maps, stage note tidy-ups, rebuild the briefing. `--dry-run` shows what would be rebuilt from the current index and how many model calls it would make; new or changed sources are counted only after ingest runs |
 | `rai status` | What is flagged or out of date, claims and objections at a glance, tidy-ups waiting, sessions that ended without `/wrap`, and how the tools are being used |
-| `rai tend [--approve ID ...] [--skip ID ...] [--approve-all [--yes \| -y]] [--dismiss] [--rollup-episodes [--older-than N]]` | Review and apply proposed note tidy-ups; `--rollup-episodes` folds old session summaries into one per month |
+| `rai tend [--approve ID ...] [--skip ID ...] [--approve-all [--yes \| -y]] [--dismiss] [--rollup-episodes [--older-than N]]` | Review and apply proposed note tidy-ups; `--approve-all` leaves `ask_writer` questions for you; `--rollup-episodes` folds old session summaries into one per month |
 
 **Your notes and records**
 
 | Command | What it does |
 | --- | --- |
 | `rai note add` / `edit ID` / `archive ID [--note WHY]` | Write, edit or archive a working note of your own |
-| `rai show WHAT` | Print one of the project's records: `decisions`, `objections [--status unresolved]`, `reading`, `candidates`, `notes [--status all] [--source KEY] [--limit N]`, `note ID [--history]`, `sessions [--limit N]`, `claims`, `sources`, `pairings` (connections across your literatures), `pending_tend`, `brief`, `corpus_map`, `manuscript_map`, `chapter_note --file DRAFT` |
+| `rai show WHAT` | Print one of the project's records: `decisions`, `objections [--status unresolved]`, `reading`, `candidates`, `notes [--status all] [--source KEY] [--limit N]`, `note ID [--history]`, `sessions [--limit N]`, `claims`, `sources`, `annotations [--source KEY] [--limit N]`, `pairings` (connections across your literatures), `pending_tend`, `brief`, `corpus_map`, `manuscript_map`, `chapter_note --file DRAFT` |
 | `rai wrap --from-session ID` (or `latest`) / `--from-file FILE` | Recover a session that ended without `/wrap` |
 | `rai audit` | List everything recorded as yours and who really wrote it |
 | `rai check [FILES] [--all]` | Check every quotation in `reports/`, source cards and notes against the real source text |
@@ -513,7 +511,7 @@ You will use a handful of these constantly and the rest rarely. Everything accep
 
 | Command | What it does |
 | --- | --- |
-| `rai ingest [--local] [--reembed] [--dry-run] [--tag T ...] [--match any\|all] [--collection C] [--all]` | Read sources from Zotero (or `sources-local/`) into the search index. `--reembed` recomputes the index after changing the embedding model |
+| `rai ingest [--local] [--reembed] [--dry-run] [--tag T ...] [--match any\|all] [--collection C] [--all] [--pdf-engine docling\|pymupdf]` | Read sources from Zotero (or `sources-local/`) into the search index. `--reembed` recomputes the index after changing the embedding model or `embedding_dims` |
 | `rai cards [KEY ...] [--all] [--notes-only] [--diff KEY]` | Build or rebuild source cards and relevance notes; `--diff` shows what changed in a card; `--notes-only` redoes only the relevance notes (for example after editing open questions) |
 | `rai map [--rebuild]` | Update the corpus map |
 | `rai refs KEY` | What a source cites, and which sources in your library cite it |
@@ -531,7 +529,7 @@ You will use a handful of these constantly and the rest rarely. Everything accep
 | Command | What it does |
 | --- | --- |
 | `rai new NAME [--title T] [--collection C] [--tag T] [--path P] [--no-git]` | Create a project |
-| `rai doctor` | Check every dependency and say what to fix |
+| `rai doctor` | Check the main dependencies and say what to fix |
 | `rai config` | Show every setting and whether `rai.toml` overrides it |
 | `rai sync [--check] [--force] [--all]` | Regenerate the project's OpenCode files from your settings |
 | `rai selftest [--slow] [--agents] [--only EXPR]` | Test your real setup end to end |
@@ -541,15 +539,15 @@ You will use a handful of these constantly and the rest rarely. Everything accep
 
 ## Troubleshooting
 
-- **Run `rai doctor` first.** It checks the OpenCode Go key and models, Ollama embeddings, Zotero, Pandoc, OpenCode and whether the project files are up to date, and says what to fix.
+- **Run `rai doctor` first.** It checks the OpenCode Go key and models, Ollama embeddings, Pandoc, OpenCode and, when run in a project, Zotero and whether the project files are up to date, and says what to fix.
 - **A source is flagged "needs OCR" / "low text".** The PDF has no readable text. Run `ocrmypdf in.pdf out.pdf`, re-attach the result in Zotero, and run `rai ingest`.
 - **`rai status` says notes are stale.** Run `rai refresh`. Use `rai refresh --dry-run` first if you want to see the cost.
 - **Search results look wrong after changing the embedding model.** Run `rai ingest --reembed`.
 - **OpenCode rejects the project's configuration ("V2 permissions...").** You have OpenCode 1 on your path. Uninstall it and install version 2.
 - **The first command in OpenCode says "No MCP servers configured".** ("MCP servers" is OpenCode's name for the connections to rai and the search tools.) OpenCode starts a background service on first use, and the connections come up about twenty seconds later. Wait and try again.
-- **A long action times out (a deep read, or rebuilding a card for a very long book).** OpenCode cuts tool calls off after 15 minutes by default in rai's setup. For a card, run `rai cards KEY` in a terminal instead: the work already done is kept, so a rerun resumes. For a deep read, lower `[limits] deep_read_max_units` in `rai.toml`. If you have edited `opencode.jsonc` by hand, `rai sync` writes the current version beside it as `opencode.jsonc.rai-new`; merge its `timeout` line.
+- **A long action times out (a deep read, or rebuilding a card for a very long book).** OpenCode cuts tool calls off after 15 minutes by default in rai's setup. For a card, run `rai cards KEY` in a terminal instead: the work already done is kept, so a rerun resumes. For a deep read, lower `[limits] deep_read_max_units` in `rai.toml`. If you have edited `opencode.jsonc` by hand and rai has a newer version, `rai sync` writes it beside the file as `opencode.jsonc.rai-new`; merge its `timeout` line.
 - **An agent did not record something you decided.** Tell it again, or run `/wrap`, then check with `rai show decisions` or `rai show objections`.
 - **Proposals are piling up.** Run `/tend` with Peer or `rai tend` in a terminal and approve, skip or dismiss them.
 - **A session closed without `/wrap`.** `rai status` shows it; recover it with `rai wrap --from-session ID`.
 - **You moved the `rai/` folder.** Projects remember where it was: run `rai sync --all`.
-- **Something in `.rai/` looks damaged.** Everything there except `.rai/ledger/` can be deleted and rebuilt with `rai refresh`. Keep the ledger.
+- **Something in `.rai/` looks damaged.** Everything there except `.rai/ledger/` is derived or a cache and can be deleted; rai rebuilds or regenerates it as needed (`rai refresh` for most of it). Keep the ledger.
