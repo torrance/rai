@@ -1,3 +1,6 @@
+import json
+from pathlib import Path
+
 import httpx
 from typer.testing import CliRunner
 
@@ -312,6 +315,78 @@ def test_a_work_read_by_openalex_and_saved_by_doi_is_one_candidate(
         aliases=candidates.candidate_aliases(project, "https://openalex.org/w777"),
     )
     assert found["id"] == "C1"
+
+
+def test_reading_list_reads_each_metadata_sidecar_once(project, monkeypatch):
+    cs = CommitmentsStore(project)
+    for i in range(20):
+        ref = f"10.1/{i}"
+        read_ref = f"W{100 + i}"
+        cs.add_candidate({"title": f"Work {i}", "url_or_doi": ref}, status="maybe")
+        folder = project.candidates_dir / candidates.candidate_id(read_ref)
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "metadata.json").write_text(
+            json.dumps(
+                {
+                    "ref": read_ref,
+                    "doi": ref,
+                    "openalex_id": read_ref,
+                    "metadata": {
+                        "title": f"Work {i}",
+                        "authors": ["A. Author"],
+                        "year": 2020,
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+
+    calls: list[Path] = []
+    original = candidates._read_json
+
+    def counting(path):
+        calls.append(path)
+        return original(path)
+
+    monkeypatch.setattr(candidates, "_read_json", counting)
+    candidates.render_reading_list(project)
+    assert len(calls) == 20
+    assert len(set(calls)) == 20
+    assert project.reading_list.read_text().count("A. Author (2020)") == 20
+
+    from rai.notes import read_notes
+
+    calls.clear()
+    read_notes(project, "candidates")
+    assert len(calls) == 20
+    assert len(set(calls)) == 20
+
+
+def test_metadata_index_falls_back_to_candidate_json(project):
+    ref = "10.1/only-candidate-json"
+    CommitmentsStore(project).add_candidate(
+        {"title": "Only", "url_or_doi": ref}, status="maybe"
+    )
+    folder = project.candidates_dir / candidates.candidate_id(ref)
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "candidate.json").write_text(
+        json.dumps(
+            {
+                "ref": ref,
+                "metadata": {
+                    "title": "Only",
+                    "authors": ["B. Author"],
+                    "year": 2021,
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    index = candidates.candidate_metadata_index(project)
+    candidate = CommitmentsStore(project).candidates()[0]
+    meta = candidates.candidate_metadata(project, candidate, index=index)
+    assert meta["authors"] == ["B. Author"]
+    assert meta["year"] == "2021"
 
 
 def test_previous_decisions_say_whose_decision_it_was():

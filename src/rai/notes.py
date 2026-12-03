@@ -507,10 +507,16 @@ def read_notes(
             if status:
                 return f"No candidates with status {status!r}."
             return "No candidates added yet."
-        from .candidates import authors_label, candidate_metadata, year_label
+        from .candidates import (
+            authors_label,
+            candidate_metadata,
+            candidate_metadata_index,
+            year_label,
+        )
 
         order = {value: index for index, value in enumerate(CANDIDATE_DECISIONS)}
         items.sort(key=lambda c: order[c["status"]])
+        metadata_index = candidate_metadata_index(project)
         lines = [
             "Candidate assessment fields are prior assessments, not memory; the "
             "status and note are the writer's recorded decision. Re-read the work "
@@ -519,7 +525,7 @@ def read_notes(
             "",
         ]
         for c in items:
-            meta = candidate_metadata(project, c)
+            meta = candidate_metadata(project, c, index=metadata_index)
             authors = authors_label(meta["authors"])
             year = year_label(meta["year"])
             line = (

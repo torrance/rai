@@ -110,15 +110,22 @@ def _ref_aliases(payload: dict[str, Any]) -> list[str]:
     return [str(value).strip() for value in values if str(value or "").strip()]
 
 
+def _folder_payload(folder: Path) -> dict[str, Any] | None:
+    for name in ("metadata.json", "candidate.json"):
+        data = _read_json(folder / name)
+        if data is not None:
+            return data
+    return None
+
+
 def _cached_payload(project: Project, ref: str) -> dict[str, Any] | None:
     ref = str(ref or "").strip()
     if not ref:
         return None
     exact = project.candidates_dir / candidate_id(ref)
-    for name in ("metadata.json", "candidate.json"):
-        data = _read_json(exact / name)
-        if data is not None:
-            return data
+    data = _folder_payload(exact)
+    if data is not None:
+        return data
     # A candidate can be read by one alias (DOI, OpenAlex URL/ID) and saved by
     # another. Match the small metadata sidecars, not the full candidate caches.
     for path in project.candidates_dir.glob("*/metadata.json"):
@@ -145,13 +152,41 @@ def candidate_aliases(project: Project, ref: str) -> set[str]:
     return {key for key in keys if key}
 
 
-def candidate_metadata(project: Project, candidate: dict[str, Any]) -> dict[str, Any]:
+def candidate_metadata_index(project: Project) -> dict[str, dict[str, Any]]:
+    """Cached bibliographic metadata, keyed by every known reference alias."""
+    index: dict[str, dict[str, Any]] = {}
+    if not project.candidates_dir.is_dir():
+        return index
+    for folder in sorted(project.candidates_dir.iterdir()):
+        if not folder.is_dir():
+            continue
+        data = _folder_payload(folder)
+        if data is None:
+            continue
+        meta = _metadata_from_payload(data)
+        for alias in _ref_aliases(data):
+            key = ref_key(alias)
+            if key:
+                index.setdefault(key, meta)
+    return index
+
+
+def candidate_metadata(
+    project: Project,
+    candidate: dict[str, Any],
+    index: dict[str, dict[str, Any]] | None = None,
+) -> dict[str, Any]:
     """Display metadata for a candidate, falling back to its cached read."""
     meta = {
         "title": str(candidate.get("title") or "").strip(),
         **normalise_bib(candidate),
     }
-    cached = _cached_metadata(project, str(candidate.get("ref") or ""))
+    ref = str(candidate.get("ref") or "")
+    cached = (
+        index.get(ref_key(ref), {})
+        if index is not None
+        else _cached_metadata(project, ref)
+    )
     for key in CANDIDATE_BIB_FIELDS:
         if key in {"is_retracted", "is_oa"}:
             if not meta.get(key) and cached.get(key):
@@ -555,6 +590,7 @@ READING_LIST_FIELDS = (
 def render_reading_list(project: Project) -> Path:
     """Write reports/reading-list.md from works the writer has decided about."""
     items = CommitmentsStore(project).candidates()
+    index: dict[str, dict[str, Any]] | None = None
     lines = [
         "# Reading list",
         "",
@@ -583,7 +619,9 @@ def render_reading_list(project: Project) -> Path:
             continue
         lines += [f"## {heading} ({len(group)})", ""]
         for c in group:
-            meta = candidate_metadata(project, c)
+            if index is None:
+                index = candidate_metadata_index(project)
+            meta = candidate_metadata(project, c, index=index)
             authors = authors_label(meta["authors"])
             year = year_label(meta["year"])
             title = meta["title"] or c["title"] or "Untitled"
