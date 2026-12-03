@@ -256,6 +256,6 @@ def test_paper_sources_each_answer(project):
     if silent:
         advise(
             f"no results from {silent}; they may need a key or be rate-limited. "
-            f"Working: {working}. Edit [scout] paper_sources in config.local.toml."
+            f"Working: {working}. Edit [scout] paper_sources in rai.toml."
         )
     assert working, "none of the configured paper sources returned anything"

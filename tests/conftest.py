@@ -11,7 +11,7 @@ import pytest
 from typer.testing import CliRunner
 
 from rai.cli import app
-from rai.config import load_project
+from rai.config import Project, load_project
 
 DIMS = 1024
 TEST_CHAT_MODEL = "opencode-go/test-chat"
@@ -54,21 +54,21 @@ def fake_vectors(texts: list[str]) -> np.ndarray:
 
 @pytest.fixture(autouse=True)
 def _hermetic_config(request, monkeypatch, tmp_path):
-    """Fast tests use a local test profile, not the shipped Go defaults."""
+    """Fast tests use test models instead of rai's real built-in defaults."""
     if "live" in request.keywords:
         return
-    test_config = tmp_path / "test-config.toml"
-    test_config.write_text(
-        "[models]\n"
-        f'reading = "{TEST_CHAT_MODEL}"\n'
-        f'summarising = "{TEST_CHAT_MODEL}"\n'
-        f'research = "{TEST_CHAT_MODEL}"\n'
-        f'sparring = "{TEST_CHAT_MODEL}"\n'
-        f'embedding = "{TEST_EMBED_MODEL}"\n'
-        f"embedding_dims = {DIMS}\n"
-    )
-    monkeypatch.setattr("rai.config.CONFIG_FILE", test_config)
-    monkeypatch.setattr("rai.config.LOCAL_CONFIG_FILE", tmp_path / "absent-local.toml")
+
+    def test_defaults(root: Path) -> Project:
+        project = Project(root=root)
+        project.models.reading = TEST_CHAT_MODEL
+        project.models.summarising = TEST_CHAT_MODEL
+        project.models.research = TEST_CHAT_MODEL
+        project.models.sparring = TEST_CHAT_MODEL
+        project.models.embedding = TEST_EMBED_MODEL
+        project.models.embedding_dims = DIMS
+        return project
+
+    monkeypatch.setattr("rai.config.default_project", test_defaults)
     monkeypatch.setattr("rai.config.ENV_FILE", tmp_path / "absent.env")
     monkeypatch.setattr("rai.config._SEARCH_CEILING", tmp_path)
     monkeypatch.delenv("RAI_OLLAMA_HOST", raising=False)

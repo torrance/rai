@@ -1,8 +1,8 @@
-"""Harness and project configuration.
+"""Project configuration.
 
-The harness folder holds code only. Every project folder holds its own
-``rai.toml``, writing, notes and machine state (``.rai/``). Nothing is written
-outside those two places.
+Built-in defaults live in this module. Every project folder holds its own
+``rai.toml``; keys absent there use the built-in default. Secrets stay in
+``.env`` files, not in ``rai.toml``.
 """
 
 from __future__ import annotations
@@ -49,7 +49,7 @@ DEFAULT_EMBED_DIMS = 4096
 
 
 class ConfigError(ValueError):
-    """A problem in config.toml, config.local.toml or a project's rai.toml."""
+    """A problem in a project's rai.toml or an environment override."""
 
 
 MODEL_CACHE = HARNESS_ROOT / ".cache" / "huggingface"
@@ -75,7 +75,7 @@ def _search_dirs(
     here = (start or Path.cwd()).resolve()
     harness = HARNESS_ROOT.resolve()
     chain = [here, *here.parents]
-    # Local settings come from the project and its parent (the writing
+    # Local .env files come from the project and its parent (the writing
     # directory), not from every folder above: a stray ~/.env must not leak in.
     # Outside a project, stop before the home folder.
     root = next((i for i, d in enumerate(chain) if (d / "rai.toml").is_file()), None)
@@ -289,7 +289,7 @@ class Project:
     ollama: OllamaSettings = field(default_factory=OllamaSettings)
     opencode: OpenCodeSettings = field(default_factory=OpenCodeSettings)
     scout: ScoutSettings = field(default_factory=ScoutSettings)
-    layers: list[tuple[str, dict]] = field(default_factory=list, repr=False)
+    toml_data: dict = field(default_factory=dict, repr=False)
 
     # Paths -----------------------------------------------------------------
     @property
@@ -401,9 +401,16 @@ class Project:
             return str(path)
 
 
-CONFIG_FILE = HARNESS_ROOT / "config.toml"
-LOCAL_CONFIG_FILE = HARNESS_ROOT / "config.local.toml"
 BUILTIN = "built-in default"
+
+
+def default_project(root: Path) -> Project:
+    """A project using rai's built-in defaults.
+
+    Tests replace this function to inject their own model names without
+    creating a configuration file.
+    """
+    return Project(root=root)
 
 
 def _sections(project: Project) -> dict[str, object]:
@@ -434,50 +441,10 @@ def _same_type(current: object, value: object) -> bool:
     return isinstance(value, type(current))
 
 
-REPLACED_MODEL_KEYS = {
-    "chat": "reading, summarising, research and sparring",
-    "embed": "embedding",
-    "embed_dims": "embedding_dims",
-}
-
-REMOVED_SETTINGS = {
-    ("models", "num_ctx"): (
-        "chat models run through OpenCode now; Ollama is used only for embeddings"
-    ),
-    ("ollama", "opencode_base_url"): (
-        "OpenCode no longer calls Ollama; it uses its built-in provider"
-    ),
-    ("opencode", "provider"): (
-        "OpenCode uses its built-in provider; no local provider is configured"
-    ),
-    ("opencode", "provider_package"): (
-        "OpenCode uses its built-in provider; no local provider is configured"
-    ),
-    ("opencode", "quick_variant"): (
-        "OpenCode's built-in provider defines its own variants; rai no longer "
-        "generates a local one"
-    ),
-    ("opencode", "quick_reasoning_effort"): (
-        "OpenCode's built-in provider defines its own request settings; rai no "
-        "longer generates a local variant"
-    ),
-}
-
-
 def _apply(obj: object, values: dict, section: str, label: str) -> None:
     valid = {f.name for f in fields(obj)}
     for key, value in values.items():
         if key not in valid:
-            if (section, key) in REMOVED_SETTINGS:
-                raise ConfigError(
-                    f"{label}: [{section}] {key} was removed: "
-                    f"{REMOVED_SETTINGS[(section, key)]}."
-                )
-            if section == "models" and key in REPLACED_MODEL_KEYS:
-                raise ConfigError(
-                    f"{label}: [models] {key} was replaced by "
-                    f"[models] {REPLACED_MODEL_KEYS[key]}; set each stage explicitly."
-                )
             raise ConfigError(
                 f"{label}: unknown setting [{section}] {key}. "
                 f"Valid settings: {', '.join(sorted(valid))}."
@@ -491,53 +458,34 @@ def _apply(obj: object, values: dict, section: str, label: str) -> None:
         setattr(obj, key, value)
 
 
-def _add_layer(
-    layers: list[tuple[str, dict]],
-    seen: set[Path],
-    label: str,
-    path: Path,
-) -> None:
-    resolved = path.resolve()
-    if resolved in seen or not path.is_file():
-        return
-    seen.add(resolved)
-    layers.append((label, _read_toml(path)))
-
-
-def harness_layers(start: Path | None = None) -> list[tuple[str, dict]]:
-    layers: list[tuple[str, dict]] = []
-    seen: set[Path] = set()
-    _add_layer(layers, seen, "config.toml", CONFIG_FILE)
-    _add_layer(layers, seen, "config.local.toml", LOCAL_CONFIG_FILE)
-    for d in reversed(_search_dirs(start, include_start=True)):
-        local_path = d / "config.local.toml"
-        _add_layer(layers, seen, str(local_path), local_path)
-    return layers
-
-
-def _build(root: Path, layers: list[tuple[str, dict]]) -> Project:
-    project = Project(root=root, layers=layers)
+def _apply_toml(project: Project, data: dict, label: str) -> None:
     sections = _sections(project)
-    for label, data in layers:
-        for section, values in data.items():
-            if section == "project":
-                for key in values:
-                    if key not in {"name", "title"}:
-                        raise ConfigError(f"{label}: unknown setting [project] {key}.")
-                project.name = values.get("name", project.name)
-                project.title = values.get("title", project.title)
-            elif section == "drafts":
-                for key in values:
-                    if key != "dir":
-                        raise ConfigError(f"{label}: unknown setting [drafts] {key}.")
-                project.drafts_dir_name = values.get("dir", project.drafts_dir_name)
-            elif section in sections:
-                _apply(sections[section], values, section, label)
-            else:
-                raise ConfigError(
-                    f"{label}: unknown section [{section}]. Valid sections: "
-                    f"project, drafts, {', '.join(sections)}."
-                )
+    for section, values in data.items():
+        if section == "project":
+            for key in values:
+                if key not in {"name", "title"}:
+                    raise ConfigError(f"{label}: unknown setting [project] {key}.")
+            project.name = values.get("name", project.name)
+            project.title = values.get("title", project.title)
+        elif section == "drafts":
+            for key in values:
+                if key != "dir":
+                    raise ConfigError(f"{label}: unknown setting [drafts] {key}.")
+            project.drafts_dir_name = values.get("dir", project.drafts_dir_name)
+        elif section in sections:
+            _apply(sections[section], values, section, label)
+        else:
+            raise ConfigError(
+                f"{label}: unknown section [{section}]. Valid sections: "
+                f"project, drafts, {', '.join(sections)}."
+            )
+
+
+def _build(root: Path, data: dict | None = None) -> Project:
+    project = default_project(root)
+    if data:
+        project.toml_data = data
+        _apply_toml(project, data, "rai.toml")
     return project
 
 
@@ -595,15 +543,14 @@ def _validate(project: Project) -> None:
         problems.append("[zotero] tag_match must be 'any' or 'all'")
     if problems:
         raise ConfigError(
-            "; ".join(problems) + ". `rai config` shows which file sets each value."
+            "; ".join(problems) + ". `rai config` shows what is in force."
         )
 
 
-def load_harness_settings(start: Path | None = None) -> Project:
-    """Global settings: config.toml, harness config.local.toml, and local dir."""
-    start_dir = (start or Path.cwd()).resolve()
-    load_env(start=start_dir)
-    project = _build(HARNESS_ROOT, harness_layers(start=start_dir))
+def load_defaults(start: Path | None = None) -> Project:
+    """Built-in defaults with .env loaded; used outside a project."""
+    load_env(start=(start or Path.cwd()))
+    project = _build(HARNESS_ROOT)
     _validate(project)
     return project
 
@@ -623,21 +570,7 @@ def find_project_root(start: Path | None = None) -> Path:
 def load_project(path: Path | None = None) -> Project:
     root = find_project_root(path)
     load_env(start=root)
-    layers: list[tuple[str, dict]] = []
-    seen: set[Path] = set()
-    _add_layer(layers, seen, "config.toml", CONFIG_FILE)
-    _add_layer(layers, seen, "config.local.toml", LOCAL_CONFIG_FILE)
-    for d in reversed(_search_dirs(root, include_start=False)):
-        local_path = d / "config.local.toml"
-        _add_layer(layers, seen, str(local_path), local_path)
-    _add_layer(layers, seen, "rai.toml", root / "rai.toml")
-    _add_layer(
-        layers,
-        seen,
-        str(root / "config.local.toml"),
-        root / "config.local.toml",
-    )
-    project = _build(root, layers)
+    project = _build(root, _read_toml(root / "rai.toml"))
     project.name = project.name or root.name
     _validate(project)
     return project
@@ -664,23 +597,24 @@ def ollama_host(project: Project) -> str:
 
 
 def describe(project: Project) -> list[tuple[str, str, object, str]]:
-    """Every setting in force, with the layer that set it."""
+    """Every setting in force, and whether rai.toml set it."""
+    data = project.toml_data
     rows: list[tuple[str, str, object, str]] = []
+    project_data = data.get("project", {})
+    for key in ("name", "title"):
+        source = "rai.toml" if key in project_data else BUILTIN
+        if key == "name" and source == BUILTIN and project.name == project.root.name:
+            source = "folder name"
+        rows.append(("project", key, getattr(project, key), source))
     for section, obj in _sections(project).items():
         for f in fields(obj):
-            source = BUILTIN
-            for label, data in project.layers:
-                if f.name in data.get(section, {}):
-                    source = label
+            source = "rai.toml" if f.name in data.get(section, {}) else BUILTIN
             value = getattr(obj, f.name)
             if section == "ollama" and f.name == "host":
                 if os.environ.get("RAI_OLLAMA_HOST"):
                     source = "env RAI_OLLAMA_HOST"
                 value = ollama_host(project)
             rows.append((section, f.name, value, source))
-    source = BUILTIN
-    for label, data in project.layers:
-        if "dir" in data.get("drafts", {}):
-            source = label
+    source = "rai.toml" if "dir" in data.get("drafts", {}) else BUILTIN
     rows.append(("drafts", "dir", project.drafts_dir_name, source))
     return rows

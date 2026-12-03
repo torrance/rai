@@ -1,12 +1,24 @@
 """The project template's agents, commands and config agree with the code."""
 
 import re
+import tomllib
+from dataclasses import asdict, fields
+from pathlib import Path
 
 import anyio
 import yaml
 
 from rai import jsonc
-from rai.config import TEMPLATE_DIR
+from rai.config import (
+    TEMPLATE_DIR,
+    Limits,
+    ModelSettings,
+    OllamaSettings,
+    OpenCodeSettings,
+    Project,
+    ScoutSettings,
+    ZoteroSettings,
+)
 from rai.server import make_server
 
 AGENTS = TEMPLATE_DIR / ".opencode" / "agents"
@@ -29,11 +41,44 @@ def test_jsonc_handles_urls_comments_and_trailing_commas():
     assert data == {"a": "https://x.org//y", "b": [1, 2]}
 
 
-def test_project_template_uses_stage_model_keys_only():
+def test_project_template_shows_commented_stage_model_defaults():
     text = (TEMPLATE_DIR / "rai.toml").read_text()
     assert "[models] chat" not in text
     assert "Scout" not in text
-    assert 'summarising = "opencode-go/<model-id>"' in text
+    assert "# [models]" in text
+    for stage in ("reading", "summarising", "research", "sparring", "embedding"):
+        assert f"# {stage} =" in text
+
+
+def test_project_template_lists_every_optional_setting():
+    text = (TEMPLATE_DIR / "rai.toml").read_text()
+    for settings in (
+        ZoteroSettings,
+        ModelSettings,
+        OllamaSettings,
+        OpenCodeSettings,
+        ScoutSettings,
+        Limits,
+    ):
+        for setting in fields(settings):
+            assert setting.name in text, setting.name
+
+
+def test_project_template_commented_defaults_match_the_code():
+    text = (TEMPLATE_DIR / "rai.toml").read_text()
+    text = (
+        text.replace("{{PROJECT_NAME}}", "p")
+        .replace("{{PROJECT_TITLE}}", "")
+        .replace("{{COLLECTION}}", "")
+        .replace("{{TAGS}}", "[]")
+    )
+    text = re.sub(r"^# (\[[^\]]+\]|[a-z_]+ = .*)$", r"\1", text, flags=re.MULTILINE)
+    data = tomllib.loads(text)
+    defaults = Project(root=Path("."))
+    for section in ("zotero", "models", "ollama", "opencode", "scout", "limits"):
+        assert data[section] == asdict(getattr(defaults, section)), section
+    assert data["drafts"] == {"dir": defaults.drafts_dir_name}
+    assert data["project"] == {"name": "p", "title": ""}
 
 
 def test_rendered_config_parses_and_names_servers(project):

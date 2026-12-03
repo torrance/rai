@@ -41,10 +41,9 @@ def scratch_project(tmp_path_factory, live_project) -> Project:
     result = CliRunner().invoke(app, args)
     assert result.exit_code == 0, result.output
     if live_project is not None:
-        for name in ("rai.toml", "config.local.toml"):
-            source = live_project.root / name
-            if source.exists():
-                (root / name).write_text(source.read_text(encoding="utf-8"))
+        source = live_project.root / "rai.toml"
+        if source.exists():
+            (root / "rai.toml").write_text(source.read_text(encoding="utf-8"))
     project = load_project(root)
     sync_project(project)
     return project

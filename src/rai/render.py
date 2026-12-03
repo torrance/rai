@@ -1,7 +1,7 @@
 """Turn settings into the files OpenCode and git read, and keep them in step.
 
-Settings live in config.toml (and config.local.toml, and a project's rai.toml).
-OpenCode can't read those, so a few project files are generated from them:
+Settings live in a project's rai.toml; keys it omits use rai's built-in
+defaults. OpenCode can't read rai.toml, so a few project files are generated:
 ``opencode.jsonc`` and the git hook are rendered whole, and each agent file's
 ``model:`` line is patched. ``rai sync`` re-renders them after a settings change.
 """

@@ -39,7 +39,7 @@ rai is a local research harness for long-form non-fiction. It:
 └──────────────────────────────────────────────────────────────────────┘
 ```
 
-Because projects live outside the harness folder (`Path.cwd() / name` or `--path`), the harness repository tracks no writer projects or ad-hoc review artifacts. Writers can also place `config.local.toml` and `.env` in their local writing directory (parent workspace) or inside an individual project folder, taking precedence over files inside `rai/` so the shared harness clone stays completely clean.
+Because projects live outside the harness folder (`Path.cwd() / name` or `--path`), the harness repository tracks no writer projects or ad-hoc review artifacts. Each project has one `rai.toml`; settings it omits use rai's built-in defaults. Writers can place `.env` in their local writing directory (parent workspace) or inside an individual project folder, taking precedence over `rai/.env` so the shared harness clone stays completely clean.
 
 ---
 
@@ -168,7 +168,7 @@ Three focused OpenCode commands ship in `.opencode/commands/`:
 
 | Module | Responsibility |
 | --- | --- |
-| `config.py` | Layered TOML/env config loading, `ModelRef` parsing, `PROMPT_VERSION = "5"` |
+| `config.py` | Built-in defaults, one `rai.toml` loader, `.env` handling, `ModelRef` parsing, `PROMPT_VERSION = "5"` |
 | `provenance.py` | `Origin`, `EpistemicStatus`, `VoiceOwner`, `Provenance`, `ToolResult[T]`, XML helpers |
 | `llm.py` | OpenCode Go HTTP client, defensive JSON extraction, schema-repair retry |
 | `cli.py` | Typer CLI (`new`, `doctor`, `config`, `sync`, `ingest`, `cards`, `map`, `manuscript`, `brief`, `refresh`, `tend`, `status`, `check`, `show`, `inspect`, `open`, `selftest`, `serve`) |
@@ -207,7 +207,7 @@ prompts, templates and tests; projects live outside it and are created by `rai n
 ```text
 my-essay/                         # a project (its own git repository)
   project.md  drafts/  sources-local/  references.bib  rai.toml
-  .env  config.local.toml         # optional per-project overrides (gitignored)
+  .env                            # optional project secrets (gitignored)
   reports/                        # agent-written, human-readable outputs
     plans/  research/  feedback/  reading-list.md
     memory/                       # one-way rendered view of notes and decisions

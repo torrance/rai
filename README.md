@@ -104,10 +104,10 @@ Your files are arranged like this:
 
 ```text
 ~/writing/                  # your writing folder
-  config.local.toml         # your personal settings, shared by all projects
   .env                      # your API keys
   rai/                      # the rai program (a git clone: don't edit it)
   my-essay/                 # one project (see "Starting a project")
+    rai.toml                # this project's settings
   another-project/
 ```
 
@@ -160,7 +160,7 @@ Install OpenCode **version 2** (`npm install -g @opencode/cli`, or the installer
 
 ```bash
 rai doctor                         # checks OpenCode Go models and key, Ollama embeddings, Zotero, Pandoc, OpenCode, and whether project files are up to date
-rai config                         # shows every setting in force and which file set it
+rai config                         # shows every setting in force and whether rai.toml overrides it
 rai selftest                       # tries your real services end to end
 rai --project ../my-essay selftest --slow --agents    # also runs a real pipeline and real agent sessions
 ```
@@ -171,18 +171,9 @@ rai --project ../my-essay selftest --slow --agents    # also runs a real pipelin
 
 ## Configuration
 
-rai has sensible defaults and you only change what you need. Settings are read in layers, each overriding the one before:
+rai has built-in defaults. Each project has one `rai.toml`; a setting left out of it uses the built-in default, so you only write what differs. Run `rai config` to see every setting in force, including the built-in defaults and the values `rai.toml` overrides.
 
-1. rai's built-in defaults (`rai/config.toml`: don't edit this file)
-2. `rai/config.local.toml` (optional)
-3. `config.local.toml` in your writing folder (**the recommended place for your personal defaults**, such as which models you use)
-4. the project's `rai.toml`
-5. `config.local.toml` inside the project (optional; keep it out of git)
-6. the `RAI_OLLAMA_HOST` environment variable (the Ollama embedding host only)
-
-Secrets in `.env` files are found the same way, with this priority: your shell's environment, then the project's `.env`, then your writing folder's, then `rai/.env`. rai only looks in the project folder and the folder directly above it (normally your writing folder), plus `rai/.env`. So as long as your projects live in a writing folder rather than directly in your home folder, a stray `~/.env` is not picked up.
-
-`rai config` prints what is in force and where each value came from.
+Secrets live in `.env` files, not in `rai.toml`. They are found with this priority: your shell's environment, then the project's `.env`, then your writing folder's, then `rai/.env`. rai only looks in the project folder and the folder directly above it (normally your writing folder), plus `rai/.env`. So as long as your projects live in a writing folder rather than directly in your home folder, a stray `~/.env` is not picked up. `RAI_OLLAMA_HOST` is the one non-secret environment override: it changes the Ollama embedding host for one shell or session.
 
 ### The models
 
@@ -199,13 +190,13 @@ rai uses a separate model for each job, so you can spend where it matters. All c
 
 If you change `research`, `sparring`, the `[opencode]` or `[scout]` sections, run `rai sync` so each project's OpenCode files follow (see [below](#what-rai-sync-does)). If you change the embedding model, run `rai ingest --reembed` to recompute the search index.
 
-Ollama is used only for embeddings. If your project previously used Ollama chat models, set the four chat stages to `opencode-go/<model>`, run `rai sync` so the generated OpenCode files follow, then run `rai refresh`. If your index was built with OpenCode-hosted embeddings, set `[models] embedding` to `ollama/<model>`, run `rai ingest --reembed`, then `rai refresh`.
+Ollama is used only for embeddings. If your project previously used Ollama chat models, set the four chat stages to `opencode-go/<model>` in that project's `rai.toml`, run `rai sync` so the generated OpenCode files follow, then run `rai refresh`. If your index was built with OpenCode-hosted embeddings, set `[models] embedding` to `ollama/<model>`, run `rai ingest --reembed`, then `rai refresh`.
 
 Other settings you may meet: `[scout] paper_sources` (which scholarly databases the paper search may use; the default leaves out science and computing sources that crowd out social science and humanities results), and `[limits]` (for example `deep_read_max_units`, how many chapters of a book one deep read may open, default 3; and `unit_read_workers`, how many card units may be read at once, default 4).
 
 ### Per-project settings (`rai.toml`)
 
-Every project has a `rai.toml`, written by `rai new` with comments:
+Every project has one `rai.toml`, written by `rai new`. It contains the project's own settings and, as comments, the built-in default for every optional setting:
 
 - `[project]`: `name` (short label shown in messages) and `title`.
 - `[zotero]`: which Zotero items belong to this project.
@@ -213,8 +204,8 @@ Every project has a `rai.toml`, written by `rai new` with comments:
   - `tags` and `tag_match`: Zotero tags, matched as `"any"` or `"all"`. If you set both a collection and tags, an item must match both. If you set neither, Zotero is skipped (handy if you only use `sources-local/`).
   - `data_dir` and `api`: where Zotero keeps its files (default `~/Zotero`) and its local address. You rarely change these.
   - `annotations`: whether rai also reads your highlights and notes from Zotero (default `true`).
-- `[limits]`: `candidate_max_tokens`, how long an outside text may be before it is summarised by structure instead of returned whole; `unit_read_workers`, how many card units may be read at once (default 4; lower it if your model host struggles with concurrent calls).
 - `[drafts]`: `dir`, where your drafts are (default `drafts`). Leave it as it is unless you also change the agents' permissions.
+- Optional overrides, commented out in the file: `[models]`, `[ollama]`, `[opencode]`, `[scout]` and `[limits]`. Uncomment only what this project needs; anything left commented follows rai's built-in default. If you have two projects and want the same override in both, add it to both `rai.toml` files.
 
 ### What `rai sync` does
 
@@ -541,7 +532,7 @@ You will use a handful of these constantly and the rest rarely. Everything accep
 | --- | --- |
 | `rai new NAME [--title T] [--collection C] [--tag T] [--path P] [--no-git]` | Create a project |
 | `rai doctor` | Check every dependency and say what to fix |
-| `rai config` | Show every setting and which file set it |
+| `rai config` | Show every setting and whether `rai.toml` overrides it |
 | `rai sync [--check] [--force] [--all]` | Regenerate the project's OpenCode files from your settings |
 | `rai selftest [--slow] [--agents] [--only EXPR]` | Test your real setup end to end |
 | `rai serve` | Runs rai's side of the connection to OpenCode. OpenCode starts it; you never need to |

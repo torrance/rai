@@ -1,7 +1,4 @@
-"""Settings: layering, validation, the embedding address, and what they render."""
-
-import dataclasses
-import tomllib
+"""Settings: validation, the embedding address, and what they render."""
 
 import numpy as np
 import pytest
@@ -12,9 +9,7 @@ from rai import jsonc
 from rai.cli import app
 from rai.config import (
     ConfigError,
-    Project,
     describe,
-    load_harness_settings,
     load_project,
     model_identity,
     normalise_host,
@@ -37,103 +32,22 @@ def add_to_rai_toml(project, text):
     path.write_text(path.read_text() + "\n" + text + "\n")
 
 
-# The shipped file -----------------------------------------------------------
-def test_shipped_config_is_complete_and_equals_the_builtin_defaults():
-    """config.toml is fully populated with the defaults.
-
-    If this fails after you edited config.toml, move the change to
-    config.local.toml (gitignored) and restore config.toml.
-    """
-    data = tomllib.loads((cfg.HARNESS_ROOT / "config.toml").read_text())
-    builtin = Project(root=cfg.HARNESS_ROOT)
-    for section in ("ollama", "models", "opencode", "scout"):
-        assert data[section] == dataclasses.asdict(getattr(builtin, section)), section
-
-
-def test_shipped_config_loads_without_complaint(monkeypatch):
-    monkeypatch.setattr("rai.config.CONFIG_FILE", cfg.HARNESS_ROOT / "config.toml")
-    settings = load_harness_settings()
-    assert settings.models.reading == cfg.DEFAULT_READING_MODEL
-    assert settings.models.summarising == cfg.DEFAULT_SUMMARISING_MODEL
-    assert settings.models.research == cfg.DEFAULT_RESEARCH_MODEL
-    assert settings.models.sparring == cfg.DEFAULT_SPARRING_MODEL
-    assert settings.models.embedding == cfg.DEFAULT_EMBED_MODEL
-    assert settings.models.embedding_dims == cfg.DEFAULT_EMBED_DIMS
-    assert settings.ollama.host == "http://127.0.0.1:11434"
-
-
-# Layers ---------------------------------------------------------------------
-def test_layers_override_in_order_and_report_their_source(tmp_path, monkeypatch):
-    harness = tmp_path / "config.toml"
-    local = tmp_path / "config.local.toml"
-    harness.write_text(
-        '[models]\nreading = "opencode-go/from-harness"\n'
-        'embedding = "ollama/e1"\n'
-    )
-    local.write_text('[models]\nreading = "opencode-go/from-local"\n')
-    monkeypatch.setattr("rai.config.CONFIG_FILE", harness)
-    monkeypatch.setattr("rai.config.LOCAL_CONFIG_FILE", local)
+# One project file -----------------------------------------------------------
+def test_rai_toml_overrides_builtin_defaults_and_reports_its_source(tmp_path):
     root = tmp_path / "p"
     root.mkdir()
     (root / "rai.toml").write_text(
-        '[project]\nname = "p"\n[models]\nembedding = "ollama/e2"\n'
+        '[project]\nname = "p"\n'
+        '[models]\nreading = "opencode-go/mine"\n'
+        '[ollama]\nhost = "http://127.0.0.1:11435"\n'
     )
     project = load_project(root)
-    assert project.models.reading == "opencode-go/from-local"
-    assert project.models.embedding == "ollama/e2"
+    assert project.models.reading == "opencode-go/mine"
+    assert project.ollama.host == "http://127.0.0.1:11435"
     sources = {(s, k): src for s, k, _, src in describe(project)}
-    assert sources[("models", "reading")] == "config.local.toml"
-    assert sources[("models", "embedding")] == "rai.toml"
-
-
-def test_writing_directory_local_config_takes_precedence_over_harness(
-    tmp_path, monkeypatch
-):
-    harness_cfg = tmp_path / "harness" / "config.toml"
-    harness_local = tmp_path / "harness" / "config.local.toml"
-    harness_cfg.parent.mkdir(parents=True)
-    harness_cfg.write_text(
-        '[models]\nreading = "opencode-go/base"\n'
-        'summarising = "opencode-go/base"\nresearch = "opencode-go/base"\n'
-        'sparring = "opencode-go/base"\nembedding = "ollama/base-embed"\n'
-    )
-    harness_local.write_text(
-        '[models]\nreading = "opencode-go/harness-local"\n'
-        'summarising = "opencode-go/harness-local"\n'
-        '[ollama]\nhost = "http://harness-local:11434"\n'
-    )
-    monkeypatch.setattr("rai.config.CONFIG_FILE", harness_cfg)
-    monkeypatch.setattr("rai.config.LOCAL_CONFIG_FILE", harness_local)
-
-    writing = tmp_path / "writing"
-    writing.mkdir()
-    (writing / "config.local.toml").write_text(
-        '[models]\nreading = "opencode-go/writing-local"\n'
-        'research = "opencode-go/writing-local"\n'
-        '[ollama]\nhost = "http://writing-local:11434"\n'
-    )
-    proj = writing / "essay"
-    proj.mkdir()
-    (proj / "rai.toml").write_text(
-        '[project]\nname = "essay"\n'
-        '[models]\nresearch = "opencode-go/project-rai"\n'
-    )
-    (proj / "config.local.toml").write_text(
-        '[models]\nsparring = "opencode-go/project-local"\n'
-    )
-
-    loaded = load_project(proj)
-    assert loaded.models.reading == "opencode-go/writing-local"
-    assert loaded.models.summarising == "opencode-go/harness-local"
-    assert loaded.models.research == "opencode-go/project-rai"
-    assert loaded.models.sparring == "opencode-go/project-local"
-    assert loaded.ollama.host == "http://writing-local:11434"
-
-    # Outside a project in the writing directory, `rai new` / harness settings
-    # pick up writing/config.local.toml automatically.
-    harness_settings = load_harness_settings(start=writing)
-    assert harness_settings.models.reading == "opencode-go/writing-local"
-    assert harness_settings.ollama.host == "http://writing-local:11434"
+    assert sources[("models", "reading")] == "rai.toml"
+    assert sources[("models", "summarising")] == "built-in default"
+    assert sources[("ollama", "host")] == "rai.toml"
 
 
 def test_local_env_precedence_project_over_writing_over_harness(
@@ -175,31 +89,21 @@ def test_local_env_precedence_project_over_writing_over_harness(
     assert os.environ["TINYFISH_API_KEY"] == "from_harness"
 
 
-def test_project_template_gitignores_local_env_and_local_config(project):
+def test_project_template_gitignores_local_env(project):
     gitignore = (project.root / ".gitignore").read_text()
     assert ".env" in gitignore
-    assert "config.local.toml" in gitignore
 
 
 @pytest.mark.parametrize(
     "toml, fragment",
     [
         ('[models]\nchatt = "x"\n', "unknown setting [models] chatt"),
-        ('[models]\nchat = "x"\n', "was replaced by [models] reading"),
-        ('[models]\nembed = "x"\n', "was replaced by [models] embedding"),
-        ('[models]\nembed_dims = 8\n', "was replaced by [models] embedding_dims"),
         ('[models]\nreading = "anthropic/x"\n', "unknown provider 'anthropic'"),
         ('[models]\nreading = "ollama/local"\n', "must use opencode-go"),
         ('[models]\nembedding = "opencode-go/e"\n', "must use ollama"),
         ('[models]\nreading = "opencode-go/m#high"\n', "can't have a #variant"),
         ('[models]\nembedding = "ollama/e#low"\n', "can't have a #variant"),
         ("[modles]\nreading = 'x'\n", "unknown section [modles]"),
-        ("[models]\nnum_ctx = 131072\n", "was removed"),
-        ('[ollama]\nopencode_base_url = "http://x"\n', "was removed"),
-        ('[opencode]\nprovider = "ollama"\n', "was removed"),
-        ('[opencode]\nprovider_package = "x"\n', "was removed"),
-        ('[opencode]\nquick_variant = "quick"\n', "was removed"),
-        ('[opencode]\nquick_reasoning_effort = "low"\n', "was removed"),
         ("[limits]\nunit_read_workers = 0\n", "unit_read_workers must be at least 1"),
         ('[models]\nquery_template = "no placeholder"\n', "must contain {query}"),
         ('[models]\ndocument_template = "none"\n', "must contain {text}"),
@@ -448,14 +352,10 @@ def test_sync_all_covers_every_project_in_projects(tmp_path, monkeypatch):
     monkeypatch.chdir(projects_dir)
     for name in ("alpha", "beta"):
         assert runner.invoke(app, ["new", name, "--no-git"]).exit_code == 0
-    shared = tmp_path / "config.toml"
-    shared.write_text(
-        '[models]\nreading = "opencode-go/local"\n'
-        'summarising = "opencode-go/local"\n'
-        'research = "opencode-go/local"\nsparring = "opencode-go/local"\n'
-        'embedding = "ollama/local-embed"\n'
-    )
-    monkeypatch.setattr("rai.config.CONFIG_FILE", shared)
+        rai_toml = projects_dir / name / "rai.toml"
+        rai_toml.write_text(
+            rai_toml.read_text() + '\n[models]\nresearch = "opencode-go/local"\n'
+        )
     result = runner.invoke(app, ["sync", "--all"])
     assert result.exit_code == 0, result.output
     for name in ("alpha", "beta"):
@@ -467,6 +367,7 @@ def test_config_command_shows_values_and_sources(project):
     add_to_rai_toml(project, '[models]\nsummarising = "opencode-go/mine"\n')
     out = cli(project, "config").output
     assert "[models] summarising = 'opencode-go/mine'   <- rai.toml" in out
+    assert f"[models] reading = {project.models.reading!r}   <- built-in default" in out
     assert "[opencode] rai_command = []   <- built-in default" in out
     assert "Embeddings use Ollama at http://127.0.0.1:11434" in out
     assert "OpenCode reaches it" not in out
@@ -539,13 +440,13 @@ def test_doctor_flags_a_missing_go_chat_model(project, monkeypatch, fake_http):
     assert "check the model ID" in out
 
 
-def test_doctor_outside_a_project_uses_the_harness_settings(
+def test_doctor_outside_a_project_uses_the_builtin_defaults(
     tmp_path, monkeypatch, fake_http
 ):
     fake_http["/api/tags"] = {"models": [{"name": "qwen3-embedding:0.6b"}]}
     monkeypatch.chdir(tmp_path)
     out = runner.invoke(app, ["doctor"]).output
-    assert "Using the harness settings" in out
+    assert "Using rai's built-in defaults" in out
 
 
 def test_serve_reports_a_bad_setting_plainly_instead_of_crashing(project):

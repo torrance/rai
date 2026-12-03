@@ -26,7 +26,7 @@ def test_embeddings_have_the_right_shape_and_sense(project, ollama):
         ],
     )
     assert docs.shape == (2, project.models.embedding_dims), (
-        "fix embedding_dims in config.toml"
+        "fix embedding_dims in rai.toml"
     )
     assert np.allclose(np.linalg.norm(docs, axis=1), 1, atol=1e-3)
     query = embed_query(project, "What do we call a baby dog?")

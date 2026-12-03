@@ -26,8 +26,8 @@ from .config import (
     ConfigError,
     Project,
     describe,
+    load_defaults,
     load_env,
-    load_harness_settings,
     load_project,
     ollama_host,
     opencode_go_key,
@@ -129,7 +129,7 @@ def new(
         typer.secho(f"{target} already exists and isn't empty.", fg="red")
         raise typer.Exit(1)
     try:
-        settings = load_harness_settings(start=target.parent)
+        settings = load_defaults(start=target.parent)
     except ConfigError as exc:
         typer.secho(str(exc), fg="red")
         raise typer.Exit(1) from exc
@@ -177,9 +177,8 @@ def doctor() -> None:
         settings = project
     except FileNotFoundError:
         project = None
-        load_env(start=Path.cwd())
         try:
-            settings = load_harness_settings()
+            settings = load_defaults()
         except ConfigError as exc:
             typer.secho(f"Settings problem: {exc}", fg="red")
             raise typer.Exit(1) from exc
@@ -194,17 +193,13 @@ def doctor() -> None:
     embedding_ref = parse_ref(
         settings.models.embedding, field=f"[models] {EMBED_STAGE}"
     )
-    source = (
-        "this project's settings"
-        if project
-        else "the harness settings (config.toml, config.local.toml)"
-    )
+    source = "this project's rai.toml" if project else "rai's built-in defaults"
     typer.echo(f"Using {source}.")
     typer.echo(f"Ollama at {host} (embeddings)")
     if os.environ.get("OLLAMA_HOST"):
         typer.secho(
             "Note: OLLAMA_HOST is set in your shell. rai ignores it (it is for the "
-            "`ollama` command); use [ollama] host in config.toml or RAI_OLLAMA_HOST "
+            "`ollama` command); use [ollama] host in rai.toml or RAI_OLLAMA_HOST "
             "for embeddings.",
             fg="yellow",
         )
@@ -219,7 +214,7 @@ def doctor() -> None:
             close = difflib.get_close_matches(embedding_ref.model, sorted(names), n=1)
             if close:
                 fix += f"\n     closest: {close[0]}"
-            fix += "\n     or fix [models] embedding in config.toml"
+            fix += "\n     or fix [models] embedding in rai.toml"
         all_ok &= _ok(
             f"embedding model {embedding_ref}", embedding_ref.model in names, fix
         )
@@ -227,7 +222,7 @@ def doctor() -> None:
         all_ok &= _ok(
             f"Ollama at {host} (embeddings)",
             False,
-            "Start it, or check your port forward and [ollama] host in config.toml",
+            "Start it, or check your port forward and [ollama] host in rai.toml",
         )
     key = opencode_go_key()
     env_dir = project.root.parent if project else Path.cwd()
@@ -440,13 +435,13 @@ def sync(
 
 @app.command(name="config")
 def show_config() -> None:
-    """Show every setting in force and which file set it."""
+    """Show every setting in force and whether rai.toml overrides it."""
     try:
         project = load_project(_state["project"])
         scope = f"project {project.name}"
     except FileNotFoundError:
-        project = load_harness_settings()
-        scope = "the harness (no project here)"
+        project = load_defaults()
+        scope = "rai's built-in defaults (no project here)"
     except ConfigError as exc:
         typer.secho(str(exc), fg="red")
         raise typer.Exit(1) from exc

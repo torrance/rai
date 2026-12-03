@@ -1,17 +1,13 @@
-# Project settings for rai. Everything this project produces stays in this folder.
+# Settings for this project. Everything this project produces stays in this folder.
 #
-# Configuration layers (later overrides earlier):
-#   built-in defaults
-#   < rai/config.toml
-#   < rai/config.local.toml
-#   < ../config.local.toml            (your local writing directory, shared across projects)
-#   < rai.toml                        (this file: project-specific settings)
-#   < ./config.local.toml             (optional gitignored per-project machine overrides)
-#   < RAI_OLLAMA_HOST                 (environment variable, Ollama embedding host only)
+# rai has sensible built-in defaults. This file only needs the settings that
+# belong to this project, plus any default you want to override here. A setting
+# left out uses rai's built-in default; run `rai config` to see every value in
+# force. Secrets belong in `.env`, not in this file.
 #
-# Run `rai config` to see every resolved value and which file set it.
-# After changing [models] research or sparring, [opencode], or [scout], run
-# `rai sync`.
+# The commented lines below show the current built-in defaults. Uncomment a
+# section and change what you need, then run `rai sync` so the generated
+# OpenCode files follow.
 
 [project]
 # Short machine identifier / slug (defaults to this folder's name if omitted).
@@ -30,31 +26,66 @@ title = "{{PROJECT_TITLE}}"
 collection = "{{COLLECTION}}"       # exact Zotero collection name (case-sensitive)
 tags = {{TAGS}}                      # list of Zotero tag names, e.g. ["key-texts"]
 tag_match = "any"                    # "any" (has >=1 tag) | "all" (has every listed tag)
-data_dir = "~/Zotero"                # Zotero's data folder (holds storage/ PDFs/EPUBs)
-api = "http://127.0.0.1:23119/api"   # Zotero desktop read-only local API URL
+# data_dir = "~/Zotero"              # Zotero's data folder (holds storage/ PDFs/EPUBs)
+# api = "http://127.0.0.1:23119/api" # Zotero desktop read-only local API URL
 # annotations = true                 # also read your highlights, margin comments and
 #                                    # notes from Zotero (in your voice); false to skip
-
-# Shared defaults for [ollama], [models], [opencode], and [scout] come from
-# rai/config.toml or a `config.local.toml` in your writing directory.
-# Chat stages use opencode-go/<model>; embeddings use ollama/<model>.
-# To override one stage or setting for this project only, uncomment or repeat
-# its section here, e.g.:
-#   [models]
-#   summarising = "opencode-go/<model-id>"
-#   embedding = "ollama/<model-id>"
-# then run `rai sync`.
-
-[limits]
-# External candidates (read via `read_candidate` / `deep_read`) up to this many
-# tokens are returned in full; longer texts return a structural profile (TOC,
-# abstract, opening/closing) unless queried section-by-section or via `deep_read`.
-# Other [limits] defaults (chunk sizes, search results, corpus thresholds) can
-# also be overridden here.
-candidate_max_tokens = 60000
 
 [drafts]
 # Folder containing your draft prose (.md / .typ), relative to this project root.
 # Note: agent permissions in .opencode/agents/*.md explicitly deny `edit drafts/**`,
 # so keep "drafts" unless you update those permission rules and run `rai sync`.
 dir = "drafts"
+
+# ---------------------------------------------------------------------------
+# Optional overrides. Everything below is commented out and shows rai's
+# built-in default, so this project follows rai's defaults until you uncomment
+# something here.
+# ---------------------------------------------------------------------------
+
+# Chat stages use OpenCode Go; embeddings use Ollama. A "#variant" applies only
+# to the research and sparring stages (OpenCode agent turns).
+# [models]
+# reading = "opencode-go/deepseek-v4.1-flash"
+# summarising = "opencode-go/deepseek-v4.1-flash"
+# research = "opencode-go/deepseek-v4.1-flash"
+# sparring = "opencode-go/gemini-4-argon"
+# embedding = "ollama/qwen3-embedding:8b-q4_K_M"
+# embedding_dims = 4096
+# query_instruction = "Given a question about a body of texts, retrieve passages that answer it"
+# query_template = "Instruct: {instruction}\nQuery: {query}"
+# document_template = "{text}"
+
+# Where rai reaches Ollama for embeddings. RAI_OLLAMA_HOST overrides this.
+# [ollama]
+# host = "http://127.0.0.1:11434"
+
+# The command that starts rai for OpenCode's MCP server and the git hook.
+# Empty means `uv run --project <rai-folder> rai`, which breaks if the folder
+# moves (run `rai sync --all` after moving it). Set a command that finds rai
+# another way, for example ["rai"] with a wrapper script on your PATH.
+# [opencode]
+# rai_command = []
+
+# The scholarly databases the paper search may use (Peer and Critic both have
+# it), enforced: the search tool starts knowing only these. Other candidates:
+# arxiv, pubmed, biorxiv, medrxiv, google_scholar, iacr, semantic, pmc, core,
+# europepmc, dblp, openaire, citeseerx, base, zenodo, hal, unpaywall, ieee, acm.
+# [scout]
+# paper_sources = ["openalex", "crossref", "doaj", "core", "ssrn"]
+
+# Limits for chunking, reading and search. Lower unit_read_workers if your model
+# host struggles with concurrent calls; lower deep_read_max_units if a deep read
+# times out.
+# [limits]
+# chunk_min_tokens = 300
+# chunk_max_tokens = 800
+# unit_min_tokens = 5000
+# unit_max_tokens = 40000
+# single_unit_tokens = 60000
+# unit_read_workers = 4
+# candidate_max_tokens = 60000
+# search_results = 8
+# corpus_single_pass_cards = 40
+# deep_read_max_units = 3
+# deep_read_max_tokens = 100000

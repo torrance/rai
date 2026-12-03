@@ -30,7 +30,8 @@ def test_ingest_without_zotero_explains(project):
     project_toml = project.root / "rai.toml"
     project_toml.write_text(
         project_toml.read_text().replace(
-            'api = "http://127.0.0.1:23119/api"', 'api = "http://127.0.0.1:9/api"'
+            '# api = "http://127.0.0.1:23119/api"',
+            'api = "http://127.0.0.1:9/api"',
         )
     )
     result = runner.invoke(app, ["--project", str(project.root), "ingest", "--dry-run"])

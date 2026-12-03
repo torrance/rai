@@ -3,6 +3,5 @@
 .rai/*
 !.rai/ledger/
 
-# Keep local secrets and machine-specific overrides out of git.
+# Keep local secrets out of git.
 .env
-config.local.toml
