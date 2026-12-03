@@ -19,6 +19,7 @@ from rai.memory import (
     NodeKind,
     NodeLifecycle,
     ledger_problems,
+    normalise_bib,
 )
 from rai.notes import read_notes
 from rai.provenance import EpistemicStatus, Origin
@@ -153,6 +154,26 @@ def test_candidates_are_added_with_a_status_and_the_writers_words(project):
     assert saved["C1"]["decision_provenance"]["origin"] == "writer_record"
     assert saved["C2"]["status"] == "maybe"
     assert saved["C2"]["decision_utterance"] == "put M on the maybe pile"
+
+
+def test_normalise_bib_handles_string_authors_bools_and_missing_types():
+    bib = normalise_bib({"authors": "One Author", "cited_by_count": True})
+    assert bib["authors"] == ["One Author"]
+    assert bib["cited_by_count"] is None
+    assert bib["work_type"] == ""
+    bib = normalise_bib(
+        {
+            "authors": ["A", None, " "],
+            "cited_by_count": 3,
+            "work_type": "article",
+            "year": None,
+            "venue": " J. Work ",
+        }
+    )
+    assert bib["authors"] == ["A"]
+    assert bib["cited_by_count"] == 3
+    assert bib["work_type"] == "article"
+    assert bib["year"] == "" and bib["venue"] == "J. Work"
 
 
 def test_candidate_statuses_are_validated_and_duplicates_update(project):

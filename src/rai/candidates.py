@@ -19,7 +19,12 @@ import httpx
 
 from .config import Project, estimate_tokens
 from .extract import extract, extract_html_string
-from .memory import CANDIDATE_BIB_FIELDS, CANDIDATE_FIELDS, CommitmentsStore
+from .memory import (
+    CANDIDATE_BIB_FIELDS,
+    CANDIDATE_FIELDS,
+    CommitmentsStore,
+    normalise_bib,
+)
 from .provenance import ToolResult, candidate_provenance
 from .refs import (
     is_doi,
@@ -39,23 +44,9 @@ def candidate_id(ref: str) -> str:
 
 
 def _metadata_fields(meta: dict[str, Any]) -> dict[str, Any]:
-    authors = meta.get("authors") or []
-    if isinstance(authors, str):
-        authors = [authors]
-    cited_by_count = meta.get("cited_by_count")
     return {
         "title": str(meta.get("title") or "").strip(),
-        "authors": [str(a).strip() for a in authors if str(a).strip()],
-        "year": str(meta.get("year") or "").strip(),
-        "venue": str(meta.get("venue") or "").strip(),
-        "work_type": str(meta.get("type") or "").strip(),
-        "cited_by_count": (
-            cited_by_count
-            if isinstance(cited_by_count, int) and not isinstance(cited_by_count, bool)
-            else None
-        ),
-        "is_retracted": bool(meta.get("is_retracted")),
-        "is_oa": bool(meta.get("is_oa")),
+        **normalise_bib(meta, type_key="type"),
     }
 
 
@@ -158,17 +149,8 @@ def candidate_metadata(project: Project, candidate: dict[str, Any]) -> dict[str,
     """Display metadata for a candidate, falling back to its cached read."""
     meta = {
         "title": str(candidate.get("title") or "").strip(),
-        "authors": candidate.get("authors") or [],
-        "year": str(candidate.get("year") or "").strip(),
-        "venue": str(candidate.get("venue") or "").strip(),
-        "work_type": str(candidate.get("work_type") or "").strip(),
-        "cited_by_count": candidate.get("cited_by_count"),
-        "is_retracted": bool(candidate.get("is_retracted", False)),
-        "is_oa": bool(candidate.get("is_oa", False)),
+        **normalise_bib(candidate),
     }
-    if isinstance(meta["authors"], str):
-        meta["authors"] = [meta["authors"]]
-    meta["authors"] = [str(a).strip() for a in meta["authors"] or [] if str(a).strip()]
     cached = _cached_metadata(project, str(candidate.get("ref") or ""))
     for key in CANDIDATE_BIB_FIELDS:
         if key in {"is_retracted", "is_oa"}:

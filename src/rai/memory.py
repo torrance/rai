@@ -85,6 +85,29 @@ CANDIDATE_BIB_FIELDS = (
     "is_oa",
 )
 
+
+def normalise_bib(
+    meta: dict[str, Any], *, type_key: str = "work_type"
+) -> dict[str, Any]:
+    authors = meta.get("authors") or []
+    if isinstance(authors, str):
+        authors = [authors]
+    count = meta.get("cited_by_count")
+    return {
+        "authors": [
+            str(a).strip() for a in authors if a is not None and str(a).strip()
+        ],
+        "year": str(meta.get("year") or "").strip(),
+        "venue": str(meta.get("venue") or "").strip(),
+        "work_type": str(meta.get(type_key) or "").strip(),
+        "cited_by_count": (
+            count if isinstance(count, int) and not isinstance(count, bool) else None
+        ),
+        "is_retracted": bool(meta.get("is_retracted")),
+        "is_oa": bool(meta.get("is_oa")),
+    }
+
+
 MATCH_THRESHOLD = 80
 # Below this similarity a re-extracted claim counts as a different claim and its
 # check is discarded; between this and 95 its check is kept but flagged.
@@ -1316,15 +1339,7 @@ class CommitmentsStore:
                 auth = _authorship(e)
                 state[cid] = {
                     **{k: e.get(k, "") for k in CANDIDATE_FIELDS},
-                    **{
-                        "authors": list(e.get("authors") or []),
-                        "year": str(e.get("year") or ""),
-                        "venue": str(e.get("venue") or ""),
-                        "work_type": str(e.get("work_type") or ""),
-                        "cited_by_count": e.get("cited_by_count"),
-                        "is_retracted": bool(e.get("is_retracted", False)),
-                        "is_oa": bool(e.get("is_oa", False)),
-                    },
+                    **normalise_bib(e),
                     "id": cid,
                     "ref": e.get("ref", ""),
                     "status": None,
@@ -1446,10 +1461,6 @@ class CommitmentsStore:
                     e.get("entity") == "candidate" and e.get("event") == "propose"
                 ),
             )
-            authors = entry.get("authors")
-            if isinstance(authors, str):
-                authors = [authors]
-            cited_by_count = entry.get("cited_by_count")
             self._append(
                 {
                     "entity": "candidate",
@@ -1457,20 +1468,7 @@ class CommitmentsStore:
                     "id": cid,
                     "ref": ref,
                     **{k: str(entry.get(k, "")).strip() for k in CANDIDATE_FIELDS},
-                    "authors": [
-                        str(a).strip() for a in (authors or []) if str(a).strip()
-                    ],
-                    "year": str(entry.get("year") or "").strip(),
-                    "venue": str(entry.get("venue") or "").strip(),
-                    "work_type": str(entry.get("work_type") or "").strip(),
-                    "cited_by_count": (
-                        cited_by_count
-                        if isinstance(cited_by_count, int)
-                        and not isinstance(cited_by_count, bool)
-                        else None
-                    ),
-                    "is_retracted": bool(entry.get("is_retracted")),
-                    "is_oa": bool(entry.get("is_oa")),
+                    **normalise_bib(entry),
                     **_stamp(
                         agent_author(agent),
                         recorded_by=agent,
