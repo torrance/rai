@@ -735,7 +735,6 @@ def _combine_units(
                 load_prompt("card_combine"),
                 comb_user,
                 COMBINE_SCHEMA,
-                think=True,
                 stage="summarising",
             )
             continue
@@ -760,7 +759,6 @@ def _combine_units(
             load_prompt("card_merge"),
             merge_user,
             COMBINE_SCHEMA,
-            think=True,
             stage="summarising",
         )
     return card or {}
@@ -776,7 +774,7 @@ def _read_unit(
     """
     started = time.monotonic()
     output = chat_json(
-        project, system, user, UNIT_SCHEMA, think=True, stage="reading"
+        project, system, user, UNIT_SCHEMA, stage="reading"
     )
     return output, time.monotonic() - started
 
@@ -1065,7 +1063,6 @@ def build_project_note(
             load_prompt("card_relevance"),
             rel_user,
             RELEVANCE_SCHEMA,
-            think=True,
             stage="summarising",
         )
         overall = str(rel.get("overall", "")).strip()

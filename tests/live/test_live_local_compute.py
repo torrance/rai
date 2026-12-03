@@ -1,4 +1,4 @@
-"""This machine runs no GPU code: models run on the Ollama server.
+"""This machine runs no GPU code: embeddings run on the Ollama server.
 
 Only Docling's layout models run locally, on the CPU, from a CPU-only build of
 PyTorch. Its model weights are kept inside the harness folder.
@@ -57,7 +57,7 @@ def test_docling_cache_is_configured_inside_the_harness(tmp_path):
     # this synthetic PDF may be handled without one.
 
 
-def test_ollama_is_reached_over_the_network(ollama, project):
-    """Informational: confirms which Ollama the harness talks to."""
+def test_the_embedding_service_is_reached_over_the_network(ollama, project):
+    """Informational: confirms which Ollama the harness uses for embeddings."""
     version = ollama.get("/api/version").json().get("version", "?")
     print(f"Ollama {version} at {ollama_host(project)}")

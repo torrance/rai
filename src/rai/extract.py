@@ -95,8 +95,8 @@ def _pdf_docling(path: Path) -> Extracted:
 
     options = PdfPipelineOptions()
     options.do_ocr = False  # scanned PDFs are flagged; OCR them with OCRmyPDF
-    # Layout models run on this machine's CPU, never a local GPU. The chat and
-    # embedding models run on the Ollama server.
+    # Layout models run on this machine's CPU, never a local GPU. Chat runs
+    # through OpenCode Go; embeddings run on the Ollama server.
     options.accelerator_options = AcceleratorOptions(device=AcceleratorDevice.CPU)
     converter = DocumentConverter(
         format_options={InputFormat.PDF: PdfFormatOption(pipeline_options=options)}

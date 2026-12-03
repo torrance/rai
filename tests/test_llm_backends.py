@@ -1,4 +1,4 @@
-"""Stage routing and the two chat/embedding backends, without real models."""
+"""Stage routing and the OpenCode Go chat / Ollama embedding backends."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ import pytest
 from rai import embed, llm
 from rai.config import (
     OPENCODE_GO_CHAT_URL,
-    OPENCODE_GO_EMBEDDINGS_URL,
+    ConfigError,
     opencode_go_key,
     parse_ref,
 )
@@ -27,56 +27,28 @@ class Response:
         return self._body
 
 
-def ollama_reply(text: str) -> Response:
-    return Response(200, {"message": {"content": text}})
-
-
-def go_reply(text: str) -> Response:
+def opencode_reply(text: str) -> Response:
     return Response(200, {"choices": [{"message": {"content": text}}]})
 
 
-def test_payloads_match_the_provider(project):
+def test_payload_uses_response_format_and_temperature():
     messages = [{"role": "user", "content": "hi"}]
     schema = {"type": "object"}
-    local = llm._payload(
-        project, parse_ref("ollama/local"), messages, schema, True, 0.2
+    payload = llm._payload(
+        parse_ref("opencode-go/remote"), messages, schema, 0.2
     )
-    assert local["format"] == schema and "response_format" not in local
-    assert local["think"] is True and local["options"]["num_ctx"] == 262144
-
-    remote = llm._payload(
-        project, parse_ref("opencode-go/remote"), messages, schema, True, 0.2
-    )
-    assert remote["response_format"]["json_schema"]["schema"] == schema
-    assert "format" not in remote and "think" not in remote
-    assert remote["temperature"] == 0.2
+    assert payload["response_format"]["json_schema"]["schema"] == schema
+    assert payload["temperature"] == 0.2
+    assert "format" not in payload and "think" not in payload
+    assert payload["stream"] is False
 
 
-def test_usage_reads_both_backend_shapes():
-    local = llm._usage(
-        {
-            "prompt_eval_count": 12,
-            "eval_count": 34,
-            "total_duration": 2_500_000_000,
-            "load_duration": 500_000_000,
-        },
-        parse_ref("ollama/model"),
-    )
-    assert local == {
-        "prompt_eval_count": 12,
-        "eval_count": 34,
-        "total_duration_s": 2.5,
-        "load_duration_s": 0.5,
-    }
-    remote = llm._usage(
-        {"usage": {"prompt_tokens": 5, "completion_tokens": 7}},
-        parse_ref("opencode-go/model"),
-    )
-    assert remote == {"prompt_tokens": 5, "completion_tokens": 7}
-    assert llm._usage({"usage": None}, parse_ref("opencode-go/model")) == {}
+def test_usage_reads_the_opencode_shape():
     assert llm._usage(
-        {"total_duration": "unknown"}, parse_ref("ollama/model")
-    ) == {"total_duration": "unknown"}
+        {"usage": {"prompt_tokens": 5, "completion_tokens": 7}}
+    ) == {"prompt_tokens": 5, "completion_tokens": 7}
+    assert llm._usage({"usage": None}) == {}
+    assert llm._usage({}) == {}
 
 
 def test_post_logs_status_and_transport_failure(project, monkeypatch, caplog):
@@ -137,7 +109,7 @@ def test_post_logs_status_and_transport_failure(project, monkeypatch, caplog):
     assert "request failed after" in caplog.text
 
 
-def test_go_key_accepts_either_environment_name(monkeypatch):
+def test_opencode_key_accepts_either_environment_name(monkeypatch):
     monkeypatch.delenv("OPENCODE_API_KEY", raising=False)
     monkeypatch.setenv("OPENCODE_GO_API_KEY", "fallback-key")
     assert opencode_go_key() == "fallback-key"
@@ -145,7 +117,7 @@ def test_go_key_accepts_either_environment_name(monkeypatch):
     assert opencode_go_key() == "primary-key"
 
 
-def test_go_stage_without_a_key_fails_clearly(project, monkeypatch):
+def test_stage_without_a_key_fails_clearly(project, monkeypatch):
     monkeypatch.delenv("OPENCODE_API_KEY", raising=False)
     monkeypatch.delenv("OPENCODE_GO_API_KEY", raising=False)
     project.models.reading = "opencode-go/model"
@@ -153,7 +125,7 @@ def test_go_stage_without_a_key_fails_clearly(project, monkeypatch):
         llm.chat(project, "s", "u", stage="reading")
 
 
-def test_go_chat_posts_to_the_openai_endpoint_with_its_headers(project, monkeypatch):
+def test_chat_posts_to_the_opencode_endpoint_with_its_headers(project, monkeypatch):
     project.models.research = "opencode-go/model"
     monkeypatch.setenv("OPENCODE_API_KEY", "test-key")
     captured: dict = {}
@@ -170,7 +142,7 @@ def test_go_chat_posts_to_the_openai_endpoint_with_its_headers(project, monkeypa
 
         def post(self, url, json, headers):
             captured.update(url=url, json=json, headers=headers)
-            return go_reply("ok")
+            return opencode_reply("ok")
 
     monkeypatch.setattr("rai.llm.httpx.Client", Client)
     assert llm.chat(project, "s", "u", stage="research") == "ok"
@@ -180,7 +152,7 @@ def test_go_chat_posts_to_the_openai_endpoint_with_its_headers(project, monkeypa
     assert captured["headers"]["x-opencode-session"].startswith("ses_rai_")
 
 
-def test_go_schema_rejection_falls_back_to_prompted_json(project, monkeypatch):
+def test_schema_rejection_falls_back_to_prompted_json(project, monkeypatch):
     project.models.reading = "opencode-go/model"
     calls: list[dict] = []
 
@@ -188,7 +160,7 @@ def test_go_schema_rejection_falls_back_to_prompted_json(project, monkeypatch):
         calls.append(payload)
         if "response_format" in payload:
             return Response(400, {"error": "unsupported response_format"})
-        return go_reply('{"ok": true}')
+        return opencode_reply('{"ok": true}')
 
     monkeypatch.setattr(llm, "_post", fake_post)
     result = llm.chat_json(project, "s", "u", {"type": "object"}, stage="reading")
@@ -201,7 +173,7 @@ def test_go_schema_rejection_falls_back_to_prompted_json(project, monkeypatch):
 def test_chat_json_logs_retries_and_token_usage(project, monkeypatch, caplog):
     project.models.reading = "opencode-go/model"
     replies = [
-        go_reply("not JSON"),
+        opencode_reply("not JSON"),
         Response(
             200,
             {
@@ -226,9 +198,9 @@ def test_chat_json_logs_retries_and_token_usage(project, monkeypatch, caplog):
 
 
 def test_chat_json_logs_terminal_failure(project, monkeypatch, caplog):
-    project.models.reading = "ollama/model"
+    project.models.reading = "opencode-go/model"
     monkeypatch.setattr(
-        llm, "_post", lambda p, payload, stage: ollama_reply("not JSON")
+        llm, "_post", lambda p, payload, stage: opencode_reply("not JSON")
     )
     with caplog.at_level(logging.INFO, logger="rai.llm"):
         with pytest.raises(llm.LLMError, match="did not return valid JSON"):
@@ -239,9 +211,11 @@ def test_chat_json_logs_terminal_failure(project, monkeypatch, caplog):
 
 
 def test_chat_json_accepts_a_fenced_reply(project, monkeypatch):
-    project.models.reading = "ollama/model"
+    project.models.reading = "opencode-go/model"
     monkeypatch.setattr(
-        llm, "_post", lambda p, payload, stage: ollama_reply('```json\n{"a": 1}\n```')
+        llm,
+        "_post",
+        lambda p, payload, stage: opencode_reply('```json\n{"a": 1}\n```'),
     )
     assert llm.chat_json(project, "s", "u", {"type": "object"}, stage="reading") == {
         "a": 1
@@ -249,7 +223,7 @@ def test_chat_json_accepts_a_fenced_reply(project, monkeypatch):
 
 
 def test_chat_json_strips_think_tags_and_prose_around_json(project, monkeypatch):
-    project.models.reading = "ollama/model"
+    project.models.reading = "opencode-go/model"
     messy = (
         "<think>Let me analyze this carefully.\n"
         '{"not": "this"}\n'
@@ -258,7 +232,9 @@ def test_chat_json_strips_think_tags_and_prose_around_json(project, monkeypatch)
         '```json\n{"a": 2, "items": ["x"]}\n```\n'
         "Hope that helps."
     )
-    monkeypatch.setattr(llm, "_post", lambda p, payload, stage: ollama_reply(messy))
+    monkeypatch.setattr(
+        llm, "_post", lambda p, payload, stage: opencode_reply(messy)
+    )
     assert llm.chat_json(project, "s", "u", {"type": "object"}, stage="reading") == {
         "a": 2,
         "items": ["x"],
@@ -266,7 +242,7 @@ def test_chat_json_strips_think_tags_and_prose_around_json(project, monkeypatch)
 
     prose_only = 'Analysis done. Result: {"ok": true, "n": 3} — finished.'
     monkeypatch.setattr(
-        llm, "_post", lambda p, payload, stage: ollama_reply(prose_only)
+        llm, "_post", lambda p, payload, stage: opencode_reply(prose_only)
     )
     assert llm.chat_json(project, "s", "u", {"type": "object"}, stage="reading") == {
         "ok": True,
@@ -274,93 +250,11 @@ def test_chat_json_strips_think_tags_and_prose_around_json(project, monkeypatch)
     }
 
 
-def test_embedding_dispatch_follows_the_stage_ref(project, monkeypatch):
-    seen: list[str] = []
-
-    def ollama(p, batch, interactive=False):
-        seen.append("ollama")
-        return [[1.0]]
-
-    def go(p, batch, interactive=False):
-        seen.append("go")
-        return [[1.0]]
-
-    monkeypatch.setattr(embed, "_ollama_request", ollama)
-    monkeypatch.setattr(embed, "_go_request", go)
-    project.models.embedding = "ollama/e"
-    embed._request(project, ["x"])
+def test_embedding_rejects_a_non_ollama_provider(project):
     project.models.embedding = "opencode-go/e"
-    embed._request(project, ["x"])
-    assert seen == ["ollama", "go"]
-
-
-def test_go_embeddings_send_dimensions_and_sort_by_index(project, monkeypatch):
-    project.models.embedding = "opencode-go/e"
-    project.models.embedding_dims = 3
-    monkeypatch.setenv("OPENCODE_API_KEY", "test-key")
-    requests: list[dict] = []
-
-    class Client:
-        def __init__(self, **kwargs):
-            pass
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *args):
-            return False
-
-        def post(self, url, json, headers):
-            requests.append({"url": url, "json": json, "headers": headers})
-            return Response(
-                200,
-                {
-                    "data": [
-                        {"index": 1, "embedding": [0.0, 2.0, 0.0]},
-                        {"index": 0, "embedding": [1.0, 0.0, 0.0]},
-                    ]
-                },
-            )
-
-    monkeypatch.setattr("rai.embed.httpx.Client", Client)
-    vectors = embed.embed_texts(project, ["a", "b"])
-    assert vectors.shape == (2, 3)
-    assert requests[0]["url"] == OPENCODE_GO_EMBEDDINGS_URL
-    assert requests[0]["json"]["dimensions"] == 3
-    assert requests[0]["json"]["encoding_format"] == "float"
-    assert requests[0]["headers"]["Authorization"] == "Bearer test-key"
-    assert vectors[1][1] == pytest.approx(1.0)  # index 1 sorted into row 1
-
-
-def test_go_embeddings_retry_without_dimensions(project, monkeypatch):
-    project.models.embedding = "opencode-go/e"
-    project.models.embedding_dims = 3
-    monkeypatch.setenv("OPENCODE_API_KEY", "test-key")
-    calls: list[dict] = []
-
-    class Client:
-        def __init__(self, **kwargs):
-            pass
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *args):
-            return False
-
-        def post(self, url, json, headers):
-            calls.append(json)
-            if "dimensions" in json:
-                return Response(400, {"error": "dimensions are not supported"})
-            return Response(
-                200,
-                {"data": [{"index": 0, "embedding": [1.0, 0.0, 0.0]}]},
-            )
-
-    monkeypatch.setattr("rai.embed.httpx.Client", Client)
-    vectors = embed.embed_texts(project, ["a"])
-    assert vectors.shape == (1, 3)
-    assert len(calls) == 2 and "dimensions" not in calls[1]
+    with pytest.raises(ConfigError, match="ollama"):
+        embed.embed_texts(project, ["x"])
+    assert embed._FAILED_AT == {}
 
 
 # Embedding calls have timeouts, and interactive ones are short ----------------------
@@ -379,9 +273,12 @@ def _recording_client(monkeypatch, vectors):
 
         def post(self, url, json=None, headers=None):
             request = httpx.Request("POST", url)
-            body = {"embeddings": vectors, "data": [
-                {"index": i, "embedding": v} for i, v in enumerate(vectors)
-            ]}
+            body = {
+                "embeddings": vectors,
+                "data": [
+                    {"index": i, "embedding": v} for i, v in enumerate(vectors)
+                ],
+            }
             return httpx.Response(200, json=body, request=request)
 
     monkeypatch.setattr("rai.embed.httpx.Client", Client)
@@ -429,17 +326,3 @@ def test_a_stalled_embedding_service_fails_with_a_reason_not_silence(
     monkeypatch.setattr("rai.embed.httpx.Client", Stalled)
     with pytest.raises(RuntimeError, match="ReadTimeout"):
         embed.embed_query(project, "a question")
-
-
-def test_the_opencode_go_path_keeps_its_read_limit_and_gains_a_connect_limit(
-    project, monkeypatch
-):
-    monkeypatch.setenv("OPENCODE_API_KEY", "k")
-    project.models.embedding = "opencode-go/e"
-    project.models.embedding_dims = 2
-    timeouts = _recording_client(monkeypatch, [[1.0, 0.0]])
-    embed.embed_query(project, "q")
-    embed.embed_texts(project, ["t"])
-    interactive, bulk = timeouts
-    assert (interactive.read, interactive.connect) == (120, 5)
-    assert (bulk.read, bulk.connect) == (120, 10)

@@ -60,7 +60,7 @@ select = ["E", "F", "I", "UP", "B"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 markers = [
-    "live: runs against the real setup (Ollama, Zotero, OpenCode, APIs); needs --live",
+    "live: runs against the real setup (OpenCode, Ollama embeddings, Zotero, APIs); needs --live",
     "slow: a slow live test; needs --slow as well",
     "agents: runs OpenCode agents; needs --agents as well",
 ]

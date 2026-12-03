@@ -54,6 +54,8 @@ Because projects live outside the harness folder (`Path.cwd() / name` or `--path
 | **Typed `Provenance`** | `provenance.py` (`Origin`, `EpistemicStatus`, `VoiceOwner`) | Separates writer commitments, primary excerpts, pipeline orientation, agent synthesis, and external candidates |
 | **Hardened `llm.py`** | Structured JSON extraction/synthesis | Defensive JSON cleanup + Pydantic validation with automatic schema-repair retry |
 
+All chat stages (`reading`, `summarising`, `research`, `sparring`) run on OpenCode Go. Only `embedding` runs on Ollama.
+
 ---
 
 ## 3. Canonical JSON vs. one-way Markdown renders
@@ -168,7 +170,7 @@ Three focused OpenCode commands ship in `.opencode/commands/`:
 | --- | --- |
 | `config.py` | Layered TOML/env config loading, `ModelRef` parsing, `PROMPT_VERSION = "5"` |
 | `provenance.py` | `Origin`, `EpistemicStatus`, `VoiceOwner`, `Provenance`, `ToolResult[T]`, XML helpers |
-| `llm.py` | Ollama / OpenCode Go HTTP client, defensive JSON extraction, schema-repair retry |
+| `llm.py` | OpenCode Go HTTP client, defensive JSON extraction, schema-repair retry |
 | `cli.py` | Typer CLI (`new`, `doctor`, `config`, `sync`, `ingest`, `cards`, `map`, `manuscript`, `brief`, `refresh`, `tend`, `status`, `check`, `show`, `inspect`, `open`, `selftest`, `serve`) |
 | `server.py` | FastMCP stdio server exposing all tools wrapped in typed `ToolResult` envelopes |
 | `deep_read.py` | Internal `[models].reading` synthesis engine for library sources and long external candidates |
@@ -178,7 +180,7 @@ Three focused OpenCode commands ship in `.opencode/commands/`:
 | `zotero.py` | Read-only Zotero local desktop API & Better BibTeX key resolution |
 | `extract.py` | CPU Docling / PyMuPDF / ebooklib / trafilatura extractors |
 | `chunk.py` | Chunking for vector retrieval & larger units for reading pipelines |
-| `embed.py` | Ollama / OpenCode Go embedding client |
+| `embed.py` | Ollama embedding client |
 | `store.py` | SQLite schema, block/source/chunk queries |
 | `search.py` | Hybrid RRF search, location parser (`p.`, `ch. para`, headings, `toc`), `read_location` |
 | `verify.py` | Verbatim, elided, & RapidFuzz quote verifier |

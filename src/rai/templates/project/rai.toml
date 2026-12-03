@@ -7,10 +7,11 @@
 #   < ../config.local.toml            (your local writing directory, shared across projects)
 #   < rai.toml                        (this file: project-specific settings)
 #   < ./config.local.toml             (optional gitignored per-project machine overrides)
-#   < RAI_OLLAMA_HOST                 (environment variable, Ollama host only)
+#   < RAI_OLLAMA_HOST                 (environment variable, Ollama embedding host only)
 #
 # Run `rai config` to see every resolved value and which file set it.
-# After changing [ollama], [models], [opencode], or [scout], run `rai sync`.
+# After changing [models] research or sparring, [opencode], or [scout], run
+# `rai sync`.
 
 [project]
 # Short machine identifier / slug (defaults to this folder's name if omitted).
@@ -36,10 +37,12 @@ api = "http://127.0.0.1:23119/api"   # Zotero desktop read-only local API URL
 
 # Shared defaults for [ollama], [models], [opencode], and [scout] come from
 # rai/config.toml or a `config.local.toml` in your writing directory.
+# Chat stages use opencode-go/<model>; embeddings use ollama/<model>.
 # To override one stage or setting for this project only, uncomment or repeat
 # its section here, e.g.:
 #   [models]
 #   summarising = "opencode-go/<model-id>"
+#   embedding = "ollama/<model-id>"
 # then run `rai sync`.
 
 [limits]

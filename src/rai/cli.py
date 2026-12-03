@@ -15,10 +15,12 @@ import httpx
 import typer
 
 from .config import (
+    CHAT_PROVIDERS,
+    CHAT_STAGES,
+    EMBED_STAGE,
     HARNESS_ROOT,
-    MODEL_STAGES,
     OPENCODE_GO_API_KEY_ENVS,
-    OPENCODE_GO_MODELS_URL,
+    OPENCODE_MODELS_URLS,
     PROJECTS_DIR,
     TEMPLATE_DIR,
     ConfigError,
@@ -28,7 +30,6 @@ from .config import (
     load_harness_settings,
     load_project,
     ollama_host,
-    opencode_base_url,
     opencode_go_key,
     parse_ref,
 )
@@ -186,65 +187,77 @@ def doctor() -> None:
         typer.secho(f"Settings problem: {exc}", fg="red")
         raise typer.Exit(1) from exc
     host = ollama_host(settings)
-    refs = {
-        stage: parse_ref(getattr(settings.models, stage), field=f"[models] {stage}")
-        for stage in MODEL_STAGES
-    }
-    local = [
-        (stage, ref) for stage, ref in refs.items() if ref.provider != "opencode-go"
+    chat_refs = [
+        (stage, parse_ref(getattr(settings.models, stage), field=f"[models] {stage}"))
+        for stage in CHAT_STAGES
     ]
-    remote = [
-        (stage, ref) for stage, ref in refs.items() if ref.provider == "opencode-go"
-    ]
+    embedding_ref = parse_ref(
+        settings.models.embedding, field=f"[models] {EMBED_STAGE}"
+    )
     source = (
         "this project's settings"
         if project
         else "the harness settings (config.toml, config.local.toml)"
     )
     typer.echo(f"Using {source}.")
-    if local:
-        typer.echo(f"Ollama at {host}")
+    typer.echo(f"Ollama at {host} (embeddings)")
     if os.environ.get("OLLAMA_HOST"):
         typer.secho(
             "Note: OLLAMA_HOST is set in your shell. rai ignores it (it is for the "
-            "`ollama` command); use [ollama] host in config.toml or RAI_OLLAMA_HOST.",
+            "`ollama` command); use [ollama] host in config.toml or RAI_OLLAMA_HOST "
+            "for embeddings.",
             fg="yellow",
         )
     all_ok = True
-    if local:
-        try:
-            tags = httpx.get(f"{host}/api/tags", timeout=5).json()
-            names = {m["name"] for m in tags.get("models", [])}
-            all_ok &= _ok(f"Ollama at {host}", True)
-            for stage, ref in local:
-                fix = f"ollama pull {ref.model}"
-                if names and ref.model not in names:
-                    fix += "\n     the server has: " + ", ".join(sorted(names))
-                    close = difflib.get_close_matches(ref.model, sorted(names), n=1)
-                    if close:
-                        fix += f"\n     closest: {close[0]}"
-                    fix += f"\n     or fix [models] {stage} in config.toml"
-                all_ok &= _ok(f"{stage} model {ref}", ref.model in names, fix)
-        except (httpx.HTTPError, ValueError):
-            all_ok &= _ok(
-                f"Ollama at {host}",
-                False,
-                "Start it, or check your port forward and [ollama] host in config.toml",
-            )
-    if remote:
-        key = opencode_go_key()
-        env_dir = project.root.parent if project else Path.cwd()
+    try:
+        tags = httpx.get(f"{host}/api/tags", timeout=5).json()
+        names = {m["name"] for m in tags.get("models", [])}
+        all_ok &= _ok(f"Ollama at {host} (embeddings)", True)
+        fix = f"ollama pull {embedding_ref.model}"
+        if names and embedding_ref.model not in names:
+            fix += "\n     the server has: " + ", ".join(sorted(names))
+            close = difflib.get_close_matches(embedding_ref.model, sorted(names), n=1)
+            if close:
+                fix += f"\n     closest: {close[0]}"
+            fix += "\n     or fix [models] embedding in config.toml"
         all_ok &= _ok(
-            "OpenCode Go key set",
-            bool(key),
-            "Add "
-            + " or ".join(OPENCODE_GO_API_KEY_ENVS)
-            + f" to {env_dir / '.env'} (or {HARNESS_ROOT / '.env'})",
+            f"embedding model {embedding_ref}", embedding_ref.model in names, fix
         )
-        if key:
+    except (httpx.HTTPError, ValueError):
+        all_ok &= _ok(
+            f"Ollama at {host} (embeddings)",
+            False,
+            "Start it, or check your port forward and [ollama] host in config.toml",
+        )
+    key = opencode_go_key()
+    env_dir = project.root.parent if project else Path.cwd()
+    all_ok &= _ok(
+        "OpenCode Go key set",
+        bool(key),
+        "Add "
+        + " or ".join(OPENCODE_GO_API_KEY_ENVS)
+        + f" to {env_dir / '.env'} (or {HARNESS_ROOT / '.env'})",
+    )
+    if key:
+        for provider in sorted({ref.provider for _, ref in chat_refs}):
+            if provider not in CHAT_PROVIDERS:
+                all_ok &= _ok(
+                    f"{provider} model list",
+                    False,
+                    "chat stages must use " + " or ".join(CHAT_PROVIDERS),
+                )
+                continue
+            url = OPENCODE_MODELS_URLS.get(provider)
+            if url is None:
+                all_ok &= _ok(
+                    f"{provider} model list",
+                    False,
+                    f"no model-list URL is configured for {provider}",
+                )
+                continue
             try:
                 resp = httpx.get(
-                    OPENCODE_GO_MODELS_URL,
+                    url,
                     headers={"Authorization": f"Bearer {key}", "User-Agent": "rai/0.1"},
                     timeout=15,
                 )
@@ -253,10 +266,10 @@ def doctor() -> None:
                 items = data if isinstance(data, list) else (
                     data.get("data") or data.get("models") or []
                 )
-                available = {
-                    m.get("id") for m in items if isinstance(m, dict)
-                }
-                for stage, ref in remote:
+                available = {m.get("id") for m in items if isinstance(m, dict)}
+                for stage, ref in chat_refs:
+                    if ref.provider != provider:
+                        continue
                     all_ok &= _ok(
                         f"{stage} model {ref}",
                         ref.model in available,
@@ -264,11 +277,12 @@ def doctor() -> None:
                         "account's models",
                     )
             except (httpx.HTTPError, ValueError) as exc:
-                all_ok &= _ok(
-                    "OpenCode Go model list",
-                    False,
-                    f"couldn't read {OPENCODE_GO_MODELS_URL}: {exc}",
+                label = (
+                    "OpenCode Go model list"
+                    if provider == "opencode-go"
+                    else f"{provider} model list"
                 )
+                all_ok &= _ok(label, False, f"couldn't read {url}: {exc}")
     from .zotero import Zotero
 
     if project:
@@ -439,8 +453,7 @@ def show_config() -> None:
     say(f"Settings for {scope}\n")
     for section, key, value, source in describe(project):
         say(f"[{section}] {key} = {value!r}   <- {source}")
-    say(f"\nrai reaches Ollama at {ollama_host(project)}")
-    say(f"OpenCode reaches it at {opencode_base_url(project)}")
+    say(f"\nEmbeddings use Ollama at {ollama_host(project)}")
 
 
 # ingest ----------------------------------------------------------------------
@@ -1397,10 +1410,13 @@ def selftest(
     ] = False,
     only: Annotated[
         str | None,
-        typer.Option(help="Only tests matching this pytest -k expression, e.g. ollama"),
+        typer.Option(
+            help="Only tests matching this pytest -k expression, e.g. embedding"
+        ),
     ] = None,
 ) -> None:
-    """Test your real setup: Ollama, Zotero, Docling, APIs, MCP servers, OpenCode.
+    """Test your real setup: OpenCode Go models, Ollama embeddings, Zotero,
+    Docling, APIs, MCP servers and OpenCode.
 
     Pass --project (before the command) to also check that project's Zotero
     scope, references.bib and a real PDF.

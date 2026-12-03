@@ -409,7 +409,6 @@ def _deep_read_units(
             load_prompt("deep_read"),
             user_msg,
             DEEP_READ_SCHEMA,
-            think=True,
             stage="reading",
         )
         return item, raw
@@ -560,7 +559,6 @@ def _deep_read_library(
         load_prompt("deep_read"),
         user_msg,
         DEEP_READ_SCHEMA,
-        think=True,
         stage="reading",
     )
     verified_passages, claims = _digest_reading(store, source, raw, warnings)
@@ -722,7 +720,6 @@ def _deep_read_candidate(
         load_prompt("deep_read"),
         user_msg,
         DEEP_READ_SCHEMA,
-        think=True,
         stage="reading",
     )
 

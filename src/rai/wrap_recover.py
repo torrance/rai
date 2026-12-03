@@ -129,7 +129,6 @@ def recover_session(
         load_prompt("wrap_recover"),
         _render(turns),
         RECOVER_SCHEMA,
-        think=True,
         stage="summarising",
     )
     writer_text = _flat("\n".join(t.text for t in turns if t.who == "writer"))

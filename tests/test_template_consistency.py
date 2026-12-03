@@ -40,6 +40,18 @@ def test_rendered_config_parses_and_names_servers(project):
     config = jsonc.load(project.root / "opencode.jsonc")
     assert set(config["mcp"]["servers"]) == {"rai", "zotero", "papers"}
     assert config["instructions"] == [".rai/brief.md"]
+    assert "providers" not in config
+
+
+def test_the_project_template_has_no_local_chat_settings():
+    text = (TEMPLATE_DIR / "rai.toml").read_text()
+    for word in (
+        "num_ctx",
+        "opencode_base_url",
+        "quick_variant",
+        "provider_package",
+    ):
+        assert word not in text
 
 
 def test_every_rai_tool_named_in_permissions_exists(project):

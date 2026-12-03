@@ -14,27 +14,23 @@
 # `rai/` repository stays untouched.
 #
 # `rai config` shows the values in force and which file set each one.
-# After changing [ollama], [models], [opencode], or [scout], run `rai sync`
-# so each project's opencode.jsonc and agent files stay in sync.
+# After changing [models] research or sparring, [opencode], or [scout], run
+# `rai sync` so each project's opencode.jsonc and agent files stay in sync.
 
 [ollama]
-# Where rai reaches Ollama: the server itself, or your port forward. The scheme
-# is optional ("127.0.0.1:11435" works) and a trailing /v1 is ignored.
+# Where rai reaches Ollama for embeddings: the server itself, or your port
+# forward. The scheme is optional ("127.0.0.1:11435" works) and a trailing /v1
+# is ignored.
 host = "http://127.0.0.1:11434"
-# Where OpenCode reaches it. OpenCode needs the OpenAI-style /v1 address.
-# Empty means <host>/v1; set it only if OpenCode should use another address.
-opencode_base_url = ""
 
 [models]
 # One model per stage. There is no fallback: all five must be set.
 #
-# A reference is "provider/model", optionally with "#variant". Variants apply
-# to OpenCode agent turns; rai's own pipeline calls use the base model. A bare
-# model name means Ollama (prefix it with "ollama/" if the local name contains
-# "/"). The providers are:
-#   ollama/<model>         local Ollama (rai talks to [ollama] host)
-#   opencode-go/<model>    OpenCode Go; needs OPENCODE_API_KEY (or
-#                          OPENCODE_GO_API_KEY) in .env
+# Chat stages use OpenCode Go: "opencode-go/<model>". They need
+# OPENCODE_API_KEY (or OPENCODE_GO_API_KEY) in .env. The embedding stage uses
+# Ollama: "ollama/<model>". A bare model name means Ollama and is valid only for
+# the embedding stage. A "#variant" applies to OpenCode agent turns (research
+# and sparring) only.
 #
 # Reading raw source text (card units) and internal `deep_read` tool calls.
 reading = "opencode-go/deepseek-v4.1-flash"
@@ -48,11 +44,6 @@ sparring = "opencode-go/gemini-4-argon"
 embedding = "ollama/qwen3-embedding:8b-q4_K_M"
 # What the embedding model returns. `rai selftest` checks it.
 embedding_dims = 4096
-# The context window rai asks for on its own Ollama calls. It must equal what
-# Ollama allocates for OpenCode's calls (which can't ask), or Ollama reloads the
-# model whenever the two take turns. 0 = ask for nothing and use the server's
-# own default. This has no effect on OpenCode Go models.
-num_ctx = 262144
 # How text is wrapped before it is embedded. These defaults suit
 # qwen3-embedding; other models want other formats (see their model cards).
 # {instruction}, {query} and {text} are filled in. Changing document_template
@@ -62,20 +53,6 @@ query_template = "Instruct: {instruction}\nQuery: {query}"
 document_template = "{text}"
 
 [opencode]
-# The local provider rai configures for OpenCode. Stage refs using this provider
-# get a generated provider block; opencode-go refs use OpenCode's built-in
-# provider and its own credential.
-provider = "ollama"
-# How OpenCode talks to that provider. Without it OpenCode can't call the model
-# ("Unsupported package for ollama/..."): the project defines its own model entry.
-provider_package = "@opencode/ai/providers/openai-compatible"
-# A quicker variant added to local Ollama models, with reasoning turned down.
-# No agent uses it by default; choose it in OpenCode when you want faster,
-# shallower answers. Empty quick_variant adds no variant.
-quick_variant = "quick"
-# Sent in the quick variant's request body. "" omits it, for an Ollama that
-# rejects the field.
-quick_reasoning_effort = "low"
 # The command that starts rai for OpenCode's MCP server and the git hook.
 # Empty means `uv run --project <this folder> rai`, which breaks if the folder
 # moves (run `rai sync --all` after moving it). To make projects independent of

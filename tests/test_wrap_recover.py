@@ -33,7 +33,7 @@ def write(tmp_path, turns=TURNS, name="session.json"):
 def fake_model(reply):
     seen = []
 
-    def chat(project, system, user, schema, think=True, retries=1, *, stage=""):
+    def chat(project, system, user, schema, retries=1, *, stage=""):
         seen.append((stage, user))
         return reply
 

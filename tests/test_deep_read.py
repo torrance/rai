@@ -31,7 +31,7 @@ def test_deep_read_library_verifies_quotes_and_drops_fabricated(
     _ingest_sample(project)
     seen = {}
 
-    def fake_chat_json(proj, system, user, schema, *, think=True, stage="reading"):
+    def fake_chat_json(proj, system, user, schema, *, stage="reading"):
         seen["stage"] = stage
         seen["system"] = system
         seen["user"] = user
@@ -133,7 +133,7 @@ def test_deep_read_long_external_candidate_by_candidate_id(project, monkeypatch)
             ),
         }
 
-    def fake_chat_json(proj, system, user, schema, *, think=True, stage="reading"):
+    def fake_chat_json(proj, system, user, schema, *, stage="reading"):
         assert stage == "reading"
         assert 'origin="external_candidate"' in user
         return {
@@ -199,7 +199,7 @@ def test_deep_read_candidate_delegates_to_library_when_in_library(
             "text": "should not be used",
         }
 
-    def fake_chat_json(proj, system, user, schema, *, think=True, stage="reading"):
+    def fake_chat_json(proj, system, user, schema, *, stage="reading"):
         assert "primary_source_excerpt" in user
         return {
             "summary": "Grounded in library text.",
@@ -259,7 +259,7 @@ def test_deep_read_claims_say_whether_their_location_resolves(
 ):
     _ingest_sample(project)
 
-    def fake_chat_json(proj, system, user, schema, *, think=True, stage="reading"):
+    def fake_chat_json(proj, system, user, schema, *, stage="reading"):
         return {
             "summary": "s",
             "claims": [
@@ -386,7 +386,7 @@ class Reader:
     def __init__(self):
         self.users: list[str] = []
 
-    def __call__(self, proj, system, user, schema, *, think=True, stage="reading"):
+    def __call__(self, proj, system, user, schema, *, stage="reading"):
         self.users.append(user)
         number = next(
             (k for k, (title, _) in CHAPTERS.items() if title in user), 0

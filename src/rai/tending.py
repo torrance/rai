@@ -396,7 +396,6 @@ def _build_plan(
         load_prompt("tend_plan"),
         user_payload,
         TEND_PLAN_SCHEMA,
-        think=True,
         stage="summarising",
     )
     raw_ops = reply.get("operations") if isinstance(reply, dict) else []

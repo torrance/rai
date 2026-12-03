@@ -701,7 +701,7 @@ def test_the_report_follows_the_file_when_it_is_repaired(project, fake_ollama):
 
 
 def test_status_audit_doctor_and_the_briefing_all_show_the_problem(
-    project, fake_ollama
+    project, fake_ollama, fake_http
 ):
     _damage_the_knowledge_ledger(project)
     base = ["--project", str(project.root)]

@@ -5,6 +5,7 @@ import shutil
 import pytest
 from typer.testing import CliRunner
 
+from rai import jsonc
 from rai.config import TEMPLATE_DIR, load_project
 from rai.render import _load_records, _save_records, _sha, sync_project
 
@@ -60,11 +61,13 @@ def test_your_edit_and_a_newer_template_conflict(project, newer_template):
 
 def test_a_model_change_updates_only_the_model_line_of_an_edited_agent(project):
     add_line(assistant(project), "My own rule.")
-    add_line(project.root / "rai.toml", '[models]\nresearch = "ollama/mine"')
+    add_line(
+        project.root / "rai.toml", '[models]\nresearch = "opencode-go/mine"'
+    )
     project = load_project(project.root)
     result = sync_project(project)
     text = assistant(project).read_text()
-    assert 'model: "ollama/mine"' in text and "My own rule." in text
+    assert 'model: "opencode-go/mine"' in text and "My own rule." in text
     assert ASSISTANT in result.written and ASSISTANT not in result.conflicts
     assert not assistant(project).with_name("peer.md.rai-new").exists()
 
@@ -75,6 +78,29 @@ def test_a_deleted_agent_stays_deleted_until_forced(project):
     assert not assistant(project).exists()
     sync_project(project, force=True)
     assert assistant(project).exists()
+
+
+def test_an_old_generated_file_loses_its_provider_block(project):
+    path = project.root / "opencode.jsonc"
+    old = path.read_text().replace(
+        '  "default_agent"',
+        '  "providers": {"ollama": {"package": "old"}},\n  "default_agent"',
+        1,
+    )
+    path.write_text(old)
+    records = _load_records(project)
+    records["opencode.jsonc"] = {"sha": _sha(old), "body": ""}
+    _save_records(project, records)
+    assert "providers" in jsonc.load(path)
+    assert "opencode.jsonc" in sync_project(project, check=True).drift
+    sync_project(project)
+    assert "providers" not in jsonc.load(path)
+
+
+def test_changing_the_ollama_host_does_not_change_opencode_files(project):
+    add_line(project.root / "rai.toml", '[ollama]\nhost = "127.0.0.1:11435"')
+    project = load_project(project.root)
+    assert sync_project(project, check=True).drift == []
 
 
 def test_a_project_from_an_earlier_version_gets_new_files_beside_its_own(project):

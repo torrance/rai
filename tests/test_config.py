@@ -1,4 +1,4 @@
-"""Settings: layering, validation, the Ollama address, and what they render."""
+"""Settings: layering, validation, the embedding address, and what they render."""
 
 import dataclasses
 import tomllib
@@ -16,10 +16,11 @@ from rai.config import (
     describe,
     load_harness_settings,
     load_project,
+    model_identity,
     normalise_host,
     ollama_host,
-    opencode_base_url,
     parse_ref,
+    same_model,
 )
 from rai.embed import embed_query, embed_texts
 from rai.store import Store
@@ -66,9 +67,10 @@ def test_layers_override_in_order_and_report_their_source(tmp_path, monkeypatch)
     harness = tmp_path / "config.toml"
     local = tmp_path / "config.local.toml"
     harness.write_text(
-        '[models]\nreading = "ollama/from-harness"\nembedding = "ollama/e1"\n'
+        '[models]\nreading = "opencode-go/from-harness"\n'
+        'embedding = "ollama/e1"\n'
     )
-    local.write_text('[models]\nreading = "ollama/from-local"\n')
+    local.write_text('[models]\nreading = "opencode-go/from-local"\n')
     monkeypatch.setattr("rai.config.CONFIG_FILE", harness)
     monkeypatch.setattr("rai.config.LOCAL_CONFIG_FILE", local)
     root = tmp_path / "p"
@@ -77,12 +79,11 @@ def test_layers_override_in_order_and_report_their_source(tmp_path, monkeypatch)
         '[project]\nname = "p"\n[models]\nembedding = "ollama/e2"\n'
     )
     project = load_project(root)
-    assert project.models.reading == "ollama/from-local"
+    assert project.models.reading == "opencode-go/from-local"
     assert project.models.embedding == "ollama/e2"
     sources = {(s, k): src for s, k, _, src in describe(project)}
     assert sources[("models", "reading")] == "config.local.toml"
     assert sources[("models", "embedding")] == "rai.toml"
-    assert sources[("models", "num_ctx")] == cfg.BUILTIN
 
 
 def test_writing_directory_local_config_takes_precedence_over_harness(
@@ -92,13 +93,13 @@ def test_writing_directory_local_config_takes_precedence_over_harness(
     harness_local = tmp_path / "harness" / "config.local.toml"
     harness_cfg.parent.mkdir(parents=True)
     harness_cfg.write_text(
-        '[models]\nreading = "ollama/base"\n'
-        'summarising = "ollama/base"\nresearch = "ollama/base"\n'
-        'sparring = "ollama/base"\nembedding = "ollama/base-embed"\n'
+        '[models]\nreading = "opencode-go/base"\n'
+        'summarising = "opencode-go/base"\nresearch = "opencode-go/base"\n'
+        'sparring = "opencode-go/base"\nembedding = "ollama/base-embed"\n'
     )
     harness_local.write_text(
-        '[models]\nreading = "ollama/harness-local"\n'
-        'summarising = "ollama/harness-local"\n'
+        '[models]\nreading = "opencode-go/harness-local"\n'
+        'summarising = "opencode-go/harness-local"\n'
         '[ollama]\nhost = "http://harness-local:11434"\n'
     )
     monkeypatch.setattr("rai.config.CONFIG_FILE", harness_cfg)
@@ -107,31 +108,31 @@ def test_writing_directory_local_config_takes_precedence_over_harness(
     writing = tmp_path / "writing"
     writing.mkdir()
     (writing / "config.local.toml").write_text(
-        '[models]\nreading = "ollama/writing-local"\n'
-        'research = "ollama/writing-local"\n'
+        '[models]\nreading = "opencode-go/writing-local"\n'
+        'research = "opencode-go/writing-local"\n'
         '[ollama]\nhost = "http://writing-local:11434"\n'
     )
     proj = writing / "essay"
     proj.mkdir()
     (proj / "rai.toml").write_text(
         '[project]\nname = "essay"\n'
-        '[models]\nresearch = "ollama/project-rai"\n'
+        '[models]\nresearch = "opencode-go/project-rai"\n'
     )
     (proj / "config.local.toml").write_text(
-        '[models]\nsparring = "ollama/project-local"\n'
+        '[models]\nsparring = "opencode-go/project-local"\n'
     )
 
     loaded = load_project(proj)
-    assert loaded.models.reading == "ollama/writing-local"
-    assert loaded.models.summarising == "ollama/harness-local"
-    assert loaded.models.research == "ollama/project-rai"
-    assert loaded.models.sparring == "ollama/project-local"
+    assert loaded.models.reading == "opencode-go/writing-local"
+    assert loaded.models.summarising == "opencode-go/harness-local"
+    assert loaded.models.research == "opencode-go/project-rai"
+    assert loaded.models.sparring == "opencode-go/project-local"
     assert loaded.ollama.host == "http://writing-local:11434"
 
     # Outside a project in the writing directory, `rai new` / harness settings
     # pick up writing/config.local.toml automatically.
     harness_settings = load_harness_settings(start=writing)
-    assert harness_settings.models.reading == "ollama/writing-local"
+    assert harness_settings.models.reading == "opencode-go/writing-local"
     assert harness_settings.ollama.host == "http://writing-local:11434"
 
 
@@ -188,10 +189,17 @@ def test_project_template_gitignores_local_env_and_local_config(project):
         ('[models]\nembed = "x"\n', "was replaced by [models] embedding"),
         ('[models]\nembed_dims = 8\n', "was replaced by [models] embedding_dims"),
         ('[models]\nreading = "anthropic/x"\n', "unknown provider 'anthropic'"),
+        ('[models]\nreading = "ollama/local"\n', "must use opencode-go"),
+        ('[models]\nembedding = "opencode-go/e"\n', "must use ollama"),
+        ('[models]\nreading = "opencode-go/m#high"\n', "can't have a #variant"),
         ('[models]\nembedding = "ollama/e#low"\n', "can't have a #variant"),
         ("[modles]\nreading = 'x'\n", "unknown section [modles]"),
-        ('[models]\nnum_ctx = "big"\n', "num_ctx should be a int"),
-        ("[models]\nnum_ctx = -1\n", "num_ctx must be 0"),
+        ("[models]\nnum_ctx = 131072\n", "was removed"),
+        ('[ollama]\nopencode_base_url = "http://x"\n', "was removed"),
+        ('[opencode]\nprovider = "ollama"\n', "was removed"),
+        ('[opencode]\nprovider_package = "x"\n', "was removed"),
+        ('[opencode]\nquick_variant = "quick"\n', "was removed"),
+        ('[opencode]\nquick_reasoning_effort = "low"\n', "was removed"),
         ("[limits]\nunit_read_workers = 0\n", "unit_read_workers must be at least 1"),
         ('[models]\nquery_template = "no placeholder"\n', "must contain {query}"),
         ('[models]\ndocument_template = "none"\n', "must contain {text}"),
@@ -231,15 +239,11 @@ def test_host_forms_are_normalised(given, expected):
     assert normalise_host(given) == expected
 
 
-def test_host_env_override_and_opencode_address(project, monkeypatch):
+def test_host_env_override(project, monkeypatch):
     project.ollama.host = "127.0.0.1:11435"
     assert ollama_host(project) == "http://127.0.0.1:11435"
-    assert opencode_base_url(project) == "http://127.0.0.1:11435/v1"
     monkeypatch.setenv("RAI_OLLAMA_HOST", "http://other:1")
     assert ollama_host(project) == "http://other:1"
-    assert opencode_base_url(project) == "http://127.0.0.1:11435/v1"  # file only
-    project.ollama.opencode_base_url = "http://elsewhere:2/v1/"
-    assert opencode_base_url(project) == "http://elsewhere:2/v1"
 
 
 def test_the_ollama_clis_own_variable_is_not_read(project, monkeypatch):
@@ -264,31 +268,14 @@ def test_model_references_parse_bare_ollama_and_provider_forms():
     assert parse_ref("ollama / qwen3:8b").model == "qwen3:8b"
 
 
+def test_model_identity_normalises_bare_ollama_and_ignores_variants():
+    assert model_identity("qwen3:8b") == model_identity("ollama/qwen3:8b")
+    assert same_model("qwen3:8b", "ollama/qwen3:8b")
+    assert same_model("opencode-go/m#high", "opencode-go/m")
+    assert not same_model("ollama/m", "opencode-go/m")
+
+
 # What the model calls send --------------------------------------------------
-class FakeResponse:
-    status_code = 200
-    text = ""
-
-    def json(self):
-        return {"message": {"content": "{}"}}
-
-
-@pytest.mark.parametrize("num_ctx, expected", [(131072, {"num_ctx": 131072}), (0, {})])
-def test_num_ctx_is_sent_only_when_set(project, monkeypatch, num_ctx, expected):
-    from rai import llm
-
-    seen = []
-    monkeypatch.setattr(
-        llm,
-        "_post",
-        lambda p, payload, stage: seen.append(payload) or FakeResponse(),
-    )
-    project.models.num_ctx = num_ctx
-    llm.chat(project, "s", "u", stage="reading")
-    assert seen[0]["options"] == expected
-    assert seen[0]["model"] == "qwen3.8-flash-next:125b-a6b-q4_K_M"
-
-
 def test_embedding_templates_wrap_queries_and_documents(project, monkeypatch):
     seen = []
     dims = project.models.embedding_dims
@@ -297,7 +284,7 @@ def test_embedding_templates_wrap_queries_and_documents(project, monkeypatch):
         seen.append(list(batch))
         return [[1.0] * dims for _ in batch]
 
-    monkeypatch.setattr("rai.embed._request", fake_request)
+    monkeypatch.setattr("rai.embed._ollama_request", fake_request)
     embed_texts(project, ["a passage"])
     embed_query(project, "a question")
     assert seen[0] == ["a passage"]  # default: documents are not wrapped
@@ -328,7 +315,7 @@ def test_index_refuses_a_changed_embedding_setup(project):
     with pytest.raises(RuntimeError, match="--reembed"):
         store.check_embedding_model("ollama/m", 1024, "{text}")
     with pytest.raises(RuntimeError, match="--reembed"):
-        store.check_embedding_model("opencode-go/m", 1024, "search_document: {text}")
+        store.check_embedding_model("ollama/m2", 1024, "search_document: {text}")
     store.close()
 
 
@@ -336,13 +323,7 @@ def test_index_refuses_a_changed_embedding_setup(project):
 def test_defaults_render_the_stage_models(project):
     config = jsonc.load(project.root / "opencode.jsonc")
     assert config["model"] == project.models.research
-    provider = config["providers"]["ollama"]
-    assert provider["package"] == "@opencode/ai/providers/openai-compatible"
-    assert provider["settings"]["baseURL"] == "http://127.0.0.1:11434/v1"
-    local_model = parse_ref(project.models.research).model
-    model = provider["models"][local_model]
-    assert model["modelID"] == local_model
-    assert model["variants"] == [{"id": "quick", "body": {"reasoning_effort": "low"}}]
+    assert "providers" not in config
     assert config["mcp"]["servers"]["rai"]["command"] == [
         "uv", "run", "--project", str(cfg.HARNESS_ROOT), "rai",
         "--project", ".", "serve",
@@ -359,51 +340,50 @@ def test_defaults_render_the_stage_models(project):
     assert f"RAI='uv run --project {cfg.HARNESS_ROOT} rai'" in hook
 
 
-def test_opencode_go_stages_need_no_generated_provider_block(project):
+def test_opencode_stages_need_no_generated_provider_block(project):
     add_to_rai_toml(
         project,
         '[models]\nreading = "opencode-go/reader"\n'
         'summarising = "opencode-go/summary"\n'
-        'research = "ollama/local-research"\n'
+        'research = "opencode-go/local-research"\n'
         'sparring = "opencode-go/sparring"\n',
     )
     assert cli(project, "sync").exit_code == 0
     config = jsonc.load(project.root / "opencode.jsonc")
-    assert config["model"] == "ollama/local-research"
-    assert set(config["providers"]["ollama"]["models"]) == {"local-research"}
-    assert "opencode-go" not in config["providers"]
+    assert config["model"] == "opencode-go/local-research"
+    assert "providers" not in config
     agents = project.root / ".opencode" / "agents"
-    assert 'model: "ollama/local-research"' in (agents / "peer.md").read_text()
+    assert 'model: "opencode-go/local-research"' in (
+        agents / "peer.md"
+    ).read_text()
     assert 'model: "opencode-go/sparring"' in (agents / "critic.md").read_text()
 
 
-def test_bare_stage_refs_render_with_their_provider(project):
-    add_to_rai_toml(
-        project,
-        '[models]\nreading = "qwen3:8b"\nresearch = "qwen3:8b"\n'
-        'sparring = "qwen3:8b"\n',
+def test_bare_chat_refs_are_rejected(project):
+    add_to_rai_toml(project, '[models]\nreading = "qwen3:8b"\n')
+    with pytest.raises(ConfigError, match="must use opencode-go"):
+        load_project(project.root)
+
+
+def test_a_bare_embedding_ref_is_an_ollama_model(project):
+    add_to_rai_toml(project, '[models]\nembedding = "qwen3-embedding:0.6b"\n')
+    assert load_project(project.root).models.embedding == (
+        "qwen3-embedding:0.6b"
     )
-    assert cli(project, "sync").exit_code == 0
-    config = jsonc.load(project.root / "opencode.jsonc")
-    assert config["model"] == "ollama/qwen3:8b"
-    assert "qwen3:8b" in config["providers"]["ollama"]["models"]
-    agents = project.root / ".opencode" / "agents"
-    assert 'model: "ollama/qwen3:8b"' in (agents / "peer.md").read_text()
-    assert 'model: "ollama/qwen3:8b"' in (agents / "critic.md").read_text()
 
 
-def test_an_all_go_project_needs_no_provider_blocks(project):
+def test_an_all_opencode_project_needs_no_provider_blocks(project):
     add_to_rai_toml(
         project,
         '[models]\nreading = "opencode-go/reader"\n'
         'summarising = "opencode-go/summary"\n'
         'research = "opencode-go/research"\n'
         'sparring = "opencode-go/sparring"\n'
-        'embedding = "opencode-go/embedding"\n',
+        'embedding = "ollama/embedding"\n',
     )
     assert cli(project, "sync").exit_code == 0
     config = jsonc.load(project.root / "opencode.jsonc")
-    assert config["providers"] == {}
+    assert "providers" not in config
     assert config["model"] == "opencode-go/research"
 
 
@@ -416,14 +396,12 @@ def test_a_fresh_project_is_in_sync(project):
 def test_changing_settings_then_syncing_updates_every_generated_value(project):
     add_to_rai_toml(
         project,
-        '[ollama]\nhost = "127.0.0.1:11435"\n'
-        '[models]\nreading = "ollama/reader-model"\n'
-        'summarising = "ollama/summary-model"\n'
-        'research = "ollama/research-model"\n'
-        'sparring = "ollama/sparring-model"\n'
+        '[models]\nreading = "opencode-go/reader-model"\n'
+        'summarising = "opencode-go/summary-model"\n'
+        'research = "opencode-go/research-model"\n'
+        'sparring = "opencode-go/sparring-model"\n'
         'embedding = "ollama/embed-model"\n'
-        '[opencode]\nquick_variant = "fast"\n'
-        'quick_reasoning_effort = ""\nrai_command = ["rai"]\n',
+        '[opencode]\nrai_command = ["rai"]\n',
     )
     check = cli(project, "sync", "--check")
     assert check.exit_code == 1 and "opencode.jsonc" in check.output
@@ -431,25 +409,16 @@ def test_changing_settings_then_syncing_updates_every_generated_value(project):
     assert cli(project, "sync", "--check").exit_code == 0
 
     config = jsonc.load(project.root / "opencode.jsonc")
-    assert config["model"] == "ollama/research-model"
-    provider = config["providers"]["ollama"]
-    assert provider["settings"]["baseURL"] == "http://127.0.0.1:11435/v1"
-    assert provider["models"]["research-model"]["modelID"] == "research-model"
-    assert provider["models"]["research-model"]["variants"] == [
-        {"id": "fast", "body": {}}
-    ]
-    assert set(provider["models"]) == {
-        "research-model",
-        "sparring-model",
-    }
+    assert config["model"] == "opencode-go/research-model"
+    assert "providers" not in config
     assert config["mcp"]["servers"]["rai"]["command"] == [
         "rai", "--project", ".", "serve",
     ]  # fmt: skip
     agents = project.root / ".opencode" / "agents"
-    assert 'model: "ollama/research-model"' in (
+    assert 'model: "opencode-go/research-model"' in (
         agents / "peer.md"
     ).read_text()
-    assert 'model: "ollama/sparring-model"' in (
+    assert 'model: "opencode-go/sparring-model"' in (
         agents / "critic.md"
     ).read_text()
     assert "RAI='rai'" in (project.root / ".githooks" / "post-commit").read_text()
@@ -460,7 +429,7 @@ def test_changing_settings_then_syncing_updates_every_generated_value(project):
 def test_hand_edited_generated_files_are_not_overwritten(project):
     path = project.root / "opencode.jsonc"
     path.write_text(path.read_text() + "// my own note\n")
-    add_to_rai_toml(project, '[models]\nresearch = "ollama/other-model"\n')
+    add_to_rai_toml(project, '[models]\nresearch = "opencode-go/other-model"\n')
     result = cli(project, "sync")
     assert result.exit_code == 1 and "edited by hand" in result.output
     assert "my own note" in path.read_text()
@@ -481,9 +450,9 @@ def test_sync_all_covers_every_project_in_projects(tmp_path, monkeypatch):
         assert runner.invoke(app, ["new", name, "--no-git"]).exit_code == 0
     shared = tmp_path / "config.toml"
     shared.write_text(
-        '[ollama]\nhost = "http://gpu:9"\n'
-        '[models]\nreading = "ollama/local"\nsummarising = "ollama/local"\n'
-        'research = "ollama/local"\nsparring = "ollama/local"\n'
+        '[models]\nreading = "opencode-go/local"\n'
+        'summarising = "opencode-go/local"\n'
+        'research = "opencode-go/local"\nsparring = "opencode-go/local"\n'
         'embedding = "ollama/local-embed"\n'
     )
     monkeypatch.setattr("rai.config.CONFIG_FILE", shared)
@@ -491,79 +460,89 @@ def test_sync_all_covers_every_project_in_projects(tmp_path, monkeypatch):
     assert result.exit_code == 0, result.output
     for name in ("alpha", "beta"):
         text = (tmp_path / "projects" / name / "opencode.jsonc").read_text()
-        assert "http://gpu:9/v1" in text
+        assert "opencode-go/local" in text
 
 
 def test_config_command_shows_values_and_sources(project):
-    add_to_rai_toml(project, '[models]\nsummarising = "ollama/mine"\n')
+    add_to_rai_toml(project, '[models]\nsummarising = "opencode-go/mine"\n')
     out = cli(project, "config").output
-    assert "[models] summarising = 'ollama/mine'   <- rai.toml" in out
-    assert "[models] num_ctx = 262144   <- built-in default" in out
-    assert "OpenCode reaches it at http://127.0.0.1:11434/v1" in out
+    assert "[models] summarising = 'opencode-go/mine'   <- rai.toml" in out
+    assert "[opencode] rai_command = []   <- built-in default" in out
+    assert "Embeddings use Ollama at http://127.0.0.1:11434" in out
+    assert "OpenCode reaches it" not in out
 
 
 # doctor ---------------------------------------------------------------------
-class FakeTags:
-    def json(self):
-        return {"models": [{"name": "qwen3.6:27b"}, {"name": "gemma4:31b"}]}
-
-
-def test_doctor_lists_what_the_server_has_when_a_name_is_missing(project, monkeypatch):
-    monkeypatch.setattr("httpx.get", lambda *a, **k: FakeTags())
+def test_doctor_lists_what_the_server_has_when_a_name_is_missing(
+    project, monkeypatch, fake_http
+):
+    fake_http["/api/tags"] = {
+        "models": [{"name": "qwen3.6:27b"}, {"name": "gemma4:31b"}]
+    }
     monkeypatch.setenv("OLLAMA_HOST", "127.0.0.1:11434")
     out = cli(project, "doctor").output
-    assert (
-        "FIX  reading model ollama/qwen3.8-flash-next:125b-a6b-q4_K_M" in out
-    )
+    assert "FIX  embedding model ollama/qwen3-embedding:0.6b" in out
     assert "the server has: gemma4:31b, qwen3.6:27b" in out
     assert "rai ignores it" in out
 
 
-def test_doctor_flags_project_files_that_lag_the_settings(project, monkeypatch):
-    monkeypatch.setattr("httpx.get", lambda *a, **k: FakeTags())
-    add_to_rai_toml(project, '[models]\nresearch = "ollama/qwen3.6:27b"\n')
+def test_doctor_flags_project_files_that_lag_the_settings(
+    project, monkeypatch, fake_http
+):
+    fake_http["/api/tags"] = {"models": [{"name": "qwen3-embedding:0.6b"}]}
+    fake_http["/v1/models"] = {
+        "data": [{"id": "test-chat"}, {"id": "qwen3.6:27b"}]
+    }
+    monkeypatch.setenv("OPENCODE_API_KEY", "test-key")
+    add_to_rai_toml(project, '[models]\nresearch = "opencode-go/qwen3.6:27b"\n')
     out = cli(project, "doctor").output
-    assert "ok   research model ollama/qwen3.6:27b" in out
+    assert "ok   research model opencode-go/qwen3.6:27b" in out
     assert "FIX  opencode.jsonc, agent models and git hook match the settings" in out
     assert "run `rai sync`" in out
 
 
-class FakeGoModels:
-    def raise_for_status(self):
-        pass
-
-    def json(self):
-        return {
-            "data": [
-                {"id": "reader"},
-                {"id": "summary"},
-                {"id": "research"},
-                {"id": "sparring"},
-                {"id": "embedding"},
-            ]
-        }
-
-
-def test_doctor_checks_every_go_stage_and_the_key(project, monkeypatch):
+def test_doctor_checks_every_go_stage_and_the_embedding(
+    project, monkeypatch, fake_http
+):
+    fake_http["/api/tags"] = {"models": [{"name": "embedding"}]}
+    fake_http["/v1/models"] = {
+        "data": [
+            {"id": "reader"},
+            {"id": "summary"},
+            {"id": "research"},
+            {"id": "sparring"},
+        ]
+    }
     add_to_rai_toml(
         project,
         '[models]\nreading = "opencode-go/reader"\n'
         'summarising = "opencode-go/summary"\n'
         'research = "opencode-go/research"\n'
         'sparring = "opencode-go/sparring"\n'
-        'embedding = "opencode-go/embedding"\n',
+        'embedding = "ollama/embedding"\n',
     )
     assert cli(project, "sync").exit_code == 0
     monkeypatch.setenv("OPENCODE_API_KEY", "test-key")
-    monkeypatch.setattr("httpx.get", lambda *a, **k: FakeGoModels())
     out = cli(project, "doctor").output
     assert "ok   OpenCode Go key set" in out
     assert "ok   reading model opencode-go/reader" in out
-    assert "ok   embedding model opencode-go/embedding" in out
+    assert "ok   embedding model ollama/embedding" in out
 
 
-def test_doctor_outside_a_project_uses_the_harness_settings(tmp_path, monkeypatch):
-    monkeypatch.setattr("httpx.get", lambda *a, **k: FakeTags())
+def test_doctor_flags_a_missing_go_chat_model(project, monkeypatch, fake_http):
+    fake_http["/api/tags"] = {"models": [{"name": "qwen3-embedding:0.6b"}]}
+    fake_http["/v1/models"] = {"data": [{"id": "test-chat"}]}
+    add_to_rai_toml(project, '[models]\nresearch = "opencode-go/missing"\n')
+    monkeypatch.setenv("OPENCODE_API_KEY", "test-key")
+    out = cli(project, "doctor").output
+    assert "FIX  research model opencode-go/missing" in out
+    assert "check the model ID" in out
+
+
+def test_doctor_outside_a_project_uses_the_harness_settings(
+    tmp_path, monkeypatch, fake_http
+):
+    fake_http["/api/tags"] = {"models": [{"name": "qwen3-embedding:0.6b"}]}
     monkeypatch.chdir(tmp_path)
     out = runner.invoke(app, ["doctor"]).output
     assert "Using the harness settings" in out

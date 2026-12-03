@@ -18,6 +18,8 @@ import pytest
 
 from rai.brief import build_brief
 
+from .conftest import need_model_key
+
 pytestmark = pytest.mark.live
 
 TIMEOUT = 900
@@ -222,6 +224,7 @@ def test_agents_load_and_the_drafts_guard_holds_in_opencodes_own_rules(
 
 @pytest.fixture(scope="module")
 def agent_run(session_project):
+    need_model_key(session_project, "research", "sparring")
     help_text = _run(session_project, "run", "--help", timeout=60)
     if (
         help_text.returncode != 0

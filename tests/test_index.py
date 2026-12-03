@@ -34,9 +34,9 @@ def test_local_ingest_skips_readme_and_is_idempotent(project, fake_ollama):
     assert again.unchanged == ["writer2024"] and not again.added
 
 
-def test_reembed_can_change_provider_and_dimensions(project, fake_ollama, monkeypatch):
+def test_reembed_can_change_the_model_and_dimensions(project, fake_ollama, monkeypatch):
     _ingest(project)
-    project.models.embedding = "opencode-go/e"
+    project.models.embedding = "ollama/e2"
     project.models.embedding_dims = 8
     monkeypatch.setattr(
         "rai.ingest.embed_texts",
@@ -44,7 +44,7 @@ def test_reembed_can_change_provider_and_dimensions(project, fake_ollama, monkey
     )
     assert reembed(project) > 0
     store = Store(project)
-    assert store.get_meta("embed_ref") == "opencode-go/e"
+    assert store.get_meta("embed_ref") == "ollama/e2"
     assert store.get_meta("embed_dims") == "8"
     blob = store.conn.execute("SELECT embedding FROM chunks LIMIT 1").fetchone()[0]
     assert len(blob) == 8 * 4
@@ -52,11 +52,11 @@ def test_reembed_can_change_provider_and_dimensions(project, fake_ollama, monkey
 
 
 def test_reembed_on_an_empty_index_updates_the_vector_setup(project):
-    project.models.embedding = "opencode-go/e"
+    project.models.embedding = "ollama/e2"
     project.models.embedding_dims = 8
     assert reembed(project) == 0
     store = Store(project)
-    assert store.get_meta("embed_ref") == "opencode-go/e"
+    assert store.get_meta("embed_ref") == "ollama/e2"
     assert store.get_meta("embed_dims") == "8"
     store.close()
 

@@ -24,15 +24,19 @@ PROMPT_VERSION = "5"
 
 # The five model slots. Each is a single model reference; there is no fallback.
 CHAT_STAGES = ("reading", "summarising", "research", "sparring")
-MODEL_STAGES = (*CHAT_STAGES, "embedding")
+EMBED_STAGE = "embedding"
 
-# Providers rai can call directly (for pipeline jobs and embeddings) and can
-# name in the OpenCode config. Ollama is local; OpenCode Go is OpenAI-compatible.
-MODEL_PROVIDERS = ("ollama", "opencode-go")
+# Chat models run through OpenCode Go; embeddings run on Ollama. Keeping the
+# provider groups explicit means another OpenCode gateway is a small change,
+# not a new backend.
+CHAT_PROVIDERS = ("opencode-go",)
+EMBED_PROVIDERS = ("ollama",)
+MODEL_PROVIDERS = (*EMBED_PROVIDERS, *CHAT_PROVIDERS)
 OPENCODE_GO_BASE_URL = "https://opencode.ai/inference/go"
 OPENCODE_GO_CHAT_URL = f"{OPENCODE_GO_BASE_URL}/openai/v1/chat/completions"
-OPENCODE_GO_EMBEDDINGS_URL = f"{OPENCODE_GO_BASE_URL}/openai/v1/embeddings"
 OPENCODE_GO_MODELS_URL = f"{OPENCODE_GO_BASE_URL}/v1/models"
+OPENCODE_CHAT_URLS = {"opencode-go": OPENCODE_GO_CHAT_URL}
+OPENCODE_MODELS_URLS = {"opencode-go": OPENCODE_GO_MODELS_URL}
 OPENCODE_GO_API_KEY_ENV = "OPENCODE_API_KEY"
 OPENCODE_GO_API_KEY_ENVS = (OPENCODE_GO_API_KEY_ENV, "OPENCODE_GO_API_KEY")
 
@@ -155,12 +159,11 @@ class ZoteroSettings:
 @dataclass
 class OllamaSettings:
     host: str = "http://127.0.0.1:11434"
-    opencode_base_url: str = ""
 
 
 @dataclass(frozen=True)
 class ModelRef:
-    """``provider/model[#variant]``; a bare name is an Ollama model."""
+    """``provider/model[#variant]``; a bare name is an Ollama embedding model."""
 
     provider: str
     model: str
@@ -224,7 +227,6 @@ class ModelSettings:
     sparring: str = DEFAULT_SPARRING_MODEL
     embedding: str = DEFAULT_EMBED_MODEL
     embedding_dims: int = DEFAULT_EMBED_DIMS
-    num_ctx: int = 262144
     query_instruction: str = (
         "Given a question about a body of texts, retrieve passages that answer it"
     )
@@ -234,13 +236,8 @@ class ModelSettings:
 
 @dataclass
 class OpenCodeSettings:
-    # The local provider rai configures for OpenCode. Stage refs using this
-    # provider get a generated provider block; opencode-go refs use OpenCode's
-    # built-in provider and its own credential.
-    provider: str = "ollama"
-    provider_package: str = "@opencode/ai/providers/openai-compatible"
-    quick_variant: str = "quick"
-    quick_reasoning_effort: str = "low"
+    # The command that starts rai for OpenCode's MCP server and the git hook.
+    # OpenCode's chat models use its built-in provider and credential.
     rai_command: list[str] = field(default_factory=list)
 
 
@@ -443,11 +440,39 @@ REPLACED_MODEL_KEYS = {
     "embed_dims": "embedding_dims",
 }
 
+REMOVED_SETTINGS = {
+    ("models", "num_ctx"): (
+        "chat models run through OpenCode now; Ollama is used only for embeddings"
+    ),
+    ("ollama", "opencode_base_url"): (
+        "OpenCode no longer calls Ollama; it uses its built-in provider"
+    ),
+    ("opencode", "provider"): (
+        "OpenCode uses its built-in provider; no local provider is configured"
+    ),
+    ("opencode", "provider_package"): (
+        "OpenCode uses its built-in provider; no local provider is configured"
+    ),
+    ("opencode", "quick_variant"): (
+        "OpenCode's built-in provider defines its own variants; rai no longer "
+        "generates a local one"
+    ),
+    ("opencode", "quick_reasoning_effort"): (
+        "OpenCode's built-in provider defines its own request settings; rai no "
+        "longer generates a local variant"
+    ),
+}
+
 
 def _apply(obj: object, values: dict, section: str, label: str) -> None:
     valid = {f.name for f in fields(obj)}
     for key, value in values.items():
         if key not in valid:
+            if (section, key) in REMOVED_SETTINGS:
+                raise ConfigError(
+                    f"{label}: [{section}] {key} was removed: "
+                    f"{REMOVED_SETTINGS[(section, key)]}."
+                )
             if section == "models" and key in REPLACED_MODEL_KEYS:
                 raise ConfigError(
                     f"{label}: [models] {key} was replaced by "
@@ -523,36 +548,38 @@ def _validate(project: Project) -> None:
         problems.append("[models] query_template must contain {query}")
     if "{text}" not in m.document_template:
         problems.append("[models] document_template must contain {text}")
-    if m.num_ctx < 0:
-        problems.append("[models] num_ctx must be 0 (server default) or positive")
     if m.embedding_dims <= 0:
         problems.append("[models] embedding_dims must be positive")
     if project.limits.unit_read_workers < 1:
         problems.append("[limits] unit_read_workers must be at least 1")
-    if project.opencode.provider not in MODEL_PROVIDERS:
-        problems.append(
-            f"[opencode] provider must be one of {', '.join(MODEL_PROVIDERS)}"
-        )
-    for stage in MODEL_STAGES:
+    for stage in CHAT_STAGES:
         try:
             ref = parse_ref(getattr(m, stage), field=f"[models] {stage}")
         except ConfigError as exc:
             problems.append(str(exc))
             continue
-        if ref.provider not in {project.opencode.provider, "opencode-go"}:
+        if ref.provider not in CHAT_PROVIDERS:
             problems.append(
-                f"[models] {stage} uses provider {ref.provider!r}, but "
-                f"[opencode] provider is {project.opencode.provider!r}; "
-                "use that provider or 'opencode-go'."
+                f"[models] {stage} must use {' or '.join(CHAT_PROVIDERS)}; "
+                "Ollama is used only for embeddings."
             )
-        if stage in {"summarising", "embedding"} and ref.variant:
+        if ref.variant and stage not in {"research", "sparring"}:
             problems.append(
-                f"[models] {stage} can't have a #variant; variants apply to "
-                "OpenCode agent turns"
+                f"[models] {stage} can't have a #variant; variants apply only to "
+                "OpenCode agent turns (research and sparring)."
             )
-    quick = project.opencode.quick_variant
-    if quick and quick.startswith("#"):
-        problems.append("[opencode] quick_variant must not start with '#'")
+    try:
+        embed_ref = parse_ref(m.embedding, field="[models] embedding")
+    except ConfigError as exc:
+        problems.append(str(exc))
+    else:
+        if embed_ref.provider not in EMBED_PROVIDERS:
+            problems.append(
+                f"[models] embedding must use {' or '.join(EMBED_PROVIDERS)}; "
+                "OpenCode-hosted embeddings are not supported."
+            )
+        if embed_ref.variant:
+            problems.append("[models] embedding can't have a #variant.")
     if not project.ollama.host.strip():
         problems.append("[ollama] host can't be empty")
     sources = project.scout.paper_sources
@@ -626,19 +653,14 @@ def normalise_host(value: str) -> str:
     return value.rstrip("/")
 
 
-def ollama_host(project: Project | None = None, use_env: bool = True) -> str:
-    """Where rai reaches Ollama. RAI_OLLAMA_HOST overrides the configured host."""
-    if use_env and os.environ.get("RAI_OLLAMA_HOST"):
+def ollama_host(project: Project) -> str:
+    """Where rai reaches Ollama for embeddings.
+
+    RAI_OLLAMA_HOST overrides the configured host.
+    """
+    if os.environ.get("RAI_OLLAMA_HOST"):
         return normalise_host(os.environ["RAI_OLLAMA_HOST"])
-    settings = project or load_harness_settings()
-    return normalise_host(settings.ollama.host)
-
-
-def opencode_base_url(project: Project | None = None) -> str:
-    """Where OpenCode reaches Ollama (always the /v1 address)."""
-    settings = project or load_harness_settings()
-    explicit = settings.ollama.opencode_base_url.strip().rstrip("/")
-    return explicit or f"{ollama_host(settings, use_env=False)}/v1"
+    return normalise_host(project.ollama.host)
 
 
 def describe(project: Project) -> list[tuple[str, str, object, str]]:

@@ -98,7 +98,7 @@ Inside OpenCode the agents can only do what rai allows. Both can search and read
 
 ## Setting up
 
-You do this once per machine. rai splits heavy work (computing search embeddings, optionally running models locally) from the rest. The machine you write on needs OpenCode, Zotero, Pandoc and a few small tools; the embeddings model can run on the same machine or on a more powerful one you can reach over the network.
+You do this once per machine. rai splits heavy work (computing search embeddings) from the rest. All chat stages run through OpenCode Go; the embeddings model runs on Ollama. The machine you write on needs OpenCode, Zotero, Pandoc and a few small tools; the embeddings model can run on the same machine or on a more powerful one you can reach over the network.
 
 Your files are arranged like this:
 
@@ -120,13 +120,13 @@ curl -LsSf https://astral.sh/uv/install.sh | sh
 
 ### 2. Ollama (for search embeddings)
 
-Ollama is a program that runs AI models on a computer you control. rai uses it to turn passages into the numeric "meaning fingerprints" that make search-by-meaning work. Install it on this machine or on a more powerful one, then:
+Ollama is a program that runs AI models on a computer you control. rai uses it only for search embeddings: it turns passages into the numeric "meaning fingerprints" that make search-by-meaning work. Install it on this machine or on a more powerful one, then:
 
 ```bash
 ollama pull qwen3-embedding:8b-q4_K_M
 ```
 
-If Ollama runs on another machine, point rai at it with `[ollama] host` (for example through an SSH port forward: `ssh -N -L 11435:127.0.0.1:11434 you@ollama-server`). If you also run chat models there, set Ollama's context length to match `[models] num_ctx`, so it does not unload and reload models when rai and OpenCode take turns.
+If Ollama runs on another machine, point rai at it with `[ollama] host` (for example through an SSH port forward: `ssh -N -L 11435:127.0.0.1:11434 you@ollama-server`). Ollama is not used for chat; the chat models run through OpenCode Go.
 
 ### 3. rai itself
 
@@ -141,7 +141,7 @@ Fill in `.env` with the keys you use. It can sit in your writing folder, in an i
 
 | Variable | What it is for |
 | --- | --- |
-| `OPENCODE_API_KEY` (or `OPENCODE_GO_API_KEY`) | The hosted models (OpenCode Go) rai and the agents use by default |
+| `OPENCODE_API_KEY` (or `OPENCODE_GO_API_KEY`) | The OpenCode Go models rai and the agents use |
 | `TINYFISH_API_KEY` | Web search, when you ask an agent to look outside the library |
 | `OPENALEX_API_KEY` | Looking up works and following citations in the OpenAlex scholarly database |
 | `UNPAYWALL_EMAIL` | Finding legal open-access full texts of candidate works |
@@ -159,7 +159,7 @@ Install OpenCode **version 2** (`npm install -g @opencode/cli`, or the installer
 ## Checking your setup
 
 ```bash
-rai doctor                         # checks Ollama, keys, Zotero, Pandoc, OpenCode, and whether project files are up to date
+rai doctor                         # checks OpenCode Go models and key, Ollama embeddings, Zotero, Pandoc, OpenCode, and whether project files are up to date
 rai config                         # shows every setting in force and which file set it
 rai selftest                       # tries your real services end to end
 rai --project ../my-essay selftest --slow --agents    # also runs a real pipeline and real agent sessions
@@ -178,7 +178,7 @@ rai has sensible defaults and you only change what you need. Settings are read i
 3. `config.local.toml` in your writing folder (**the recommended place for your personal defaults**, such as which models you use)
 4. the project's `rai.toml`
 5. `config.local.toml` inside the project (optional; keep it out of git)
-6. the `RAI_OLLAMA_HOST` environment variable (Ollama's address only)
+6. the `RAI_OLLAMA_HOST` environment variable (the Ollama embedding host only)
 
 Secrets in `.env` files are found the same way, with this priority: your shell's environment, then the project's `.env`, then your writing folder's, then `rai/.env`. rai only looks in the project folder and the folder directly above it (normally your writing folder), plus `rai/.env`. So as long as your projects live in a writing folder rather than directly in your home folder, a stray `~/.env` is not picked up.
 
@@ -186,7 +186,7 @@ Secrets in `.env` files are found the same way, with this priority: your shell's
 
 ### The models
 
-rai uses a separate model for each job, so you can spend where it matters. Each is written `provider/model`, where the provider is `ollama` (a model you run yourself) or `opencode-go` (hosted).
+rai uses a separate model for each job, so you can spend where it matters. All chat stages use OpenCode Go, written `opencode-go/model`. The embedding model runs on Ollama, written `ollama/model`.
 
 | Setting | Default | What it does |
 | --- | --- | --- |
@@ -195,11 +195,13 @@ rai uses a separate model for each job, so you can spend where it matters. Each 
 | `[models] research` | `opencode-go/deepseek-v4.1-flash` | The model behind **Peer** |
 | `[models] sparring` | `opencode-go/gemini-4-argon` | The model behind **Critic** |
 | `[models] embedding` | `ollama/qwen3-embedding:8b-q4_K_M` | Turns passages into searchable meaning fingerprints (`embedding_dims = 4096`) |
-| `[ollama] host` | `http://127.0.0.1:11434` | Where rai finds Ollama |
+| `[ollama] host` | `http://127.0.0.1:11434` | Where rai finds Ollama for embeddings |
 
-If you change `research`, `sparring`, the `[ollama]`, `[opencode]` or `[scout]` sections, run `rai sync` so each project's OpenCode files follow (see [below](#what-rai-sync-does)). If you change the embedding model, run `rai ingest --reembed` to recompute the search index.
+If you change `research`, `sparring`, the `[opencode]` or `[scout]` sections, run `rai sync` so each project's OpenCode files follow (see [below](#what-rai-sync-does)). If you change the embedding model, run `rai ingest --reembed` to recompute the search index.
 
-Other settings you may meet: `[models] num_ctx` (the context size rai asks Ollama for), `[scout] paper_sources` (which scholarly databases the paper search may use; the default leaves out science and computing sources that crowd out social science and humanities results), and `[limits]` (for example `deep_read_max_units`, how many chapters of a book one deep read may open, default 3; and `unit_read_workers`, how many card units may be read at once, default 4).
+Ollama is used only for embeddings. If your project previously used Ollama chat models, set the four chat stages to `opencode-go/<model>`, run `rai sync` so the generated OpenCode files follow, then run `rai refresh`. If your index was built with OpenCode-hosted embeddings, set `[models] embedding` to `ollama/<model>`, run `rai ingest --reembed`, then `rai refresh`.
+
+Other settings you may meet: `[scout] paper_sources` (which scholarly databases the paper search may use; the default leaves out science and computing sources that crowd out social science and humanities results), and `[limits]` (for example `deep_read_max_units`, how many chapters of a book one deep read may open, default 3; and `unit_read_workers`, how many card units may be read at once, default 4).
 
 ### Per-project settings (`rai.toml`)
 
@@ -548,7 +550,7 @@ You will use a handful of these constantly and the rest rarely. Everything accep
 
 ## Troubleshooting
 
-- **Run `rai doctor` first.** It checks Ollama, keys, Zotero, Pandoc, OpenCode and whether the project files are up to date, and says what to fix.
+- **Run `rai doctor` first.** It checks the OpenCode Go key and models, Ollama embeddings, Zotero, Pandoc, OpenCode and whether the project files are up to date, and says what to fix.
 - **A source is flagged "needs OCR" / "low text".** The PDF has no readable text. Run `ocrmypdf in.pdf out.pdf`, re-attach the result in Zotero, and run `rai ingest`.
 - **`rai status` says notes are stale.** Run `rai refresh`. Use `rai refresh --dry-run` first if you want to see the cost.
 - **Search results look wrong after changing the embedding model.** Run `rai ingest --reembed`.

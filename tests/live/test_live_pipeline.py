@@ -52,8 +52,7 @@ QUOTE = "replaces the supervisor without removing supervision"
 
 
 @pytest.fixture(scope="module")
-def indexed(scratch_project):
-    need_model_key(scratch_project, "embedding")
+def indexed(scratch_project, ollama):
     p = scratch_project
     p.project_md.write_text(
         "# Scratch\n\n## Thesis\nRatings are management by other means.\n\n"

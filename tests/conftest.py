@@ -14,7 +14,7 @@ from rai.cli import app
 from rai.config import load_project
 
 DIMS = 1024
-TEST_CHAT_MODEL = "ollama/qwen3.8-flash-next:125b-a6b-q4_K_M"
+TEST_CHAT_MODEL = "opencode-go/test-chat"
 TEST_EMBED_MODEL = "ollama/qwen3-embedding:0.6b"
 
 
@@ -72,6 +72,8 @@ def _hermetic_config(request, monkeypatch, tmp_path):
     monkeypatch.setattr("rai.config.ENV_FILE", tmp_path / "absent.env")
     monkeypatch.setattr("rai.config._SEARCH_CEILING", tmp_path)
     monkeypatch.delenv("RAI_OLLAMA_HOST", raising=False)
+    for name in ("OPENCODE_API_KEY", "OPENCODE_GO_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
     # No fast test runs the real `opencode`, whatever is installed on this machine;
     # a test that wants sessions fakes the binary (see test_opencode_sessions.py).
     monkeypatch.setattr("rai.opencode_sessions._find_binary", lambda: None)
@@ -92,6 +94,39 @@ def fake_ollama(monkeypatch):
     monkeypatch.setattr("rai.search.embed_query", embed_query)
     monkeypatch.setattr("rai.memory.embed_query", embed_query, raising=False)
     return embed_texts
+
+
+class _HTTPResponse:
+    def __init__(self, payload: dict):
+        self._payload = payload
+
+    def raise_for_status(self) -> None:
+        return None
+
+    def json(self) -> dict:
+        return self._payload
+
+
+@pytest.fixture
+def fake_http(monkeypatch):
+    """A URL-aware stand-in for httpx.get, used by doctor tests.
+
+    Tests fill ``fake_http["/api/tags"]`` or ``fake_http["/v1/models"]`` with
+    the payload they need; unset routes return empty lists.
+    """
+    routes: dict[str, dict] = {
+        "/api/tags": {"models": []},
+        "/v1/models": {"data": []},
+    }
+
+    def get(url, *args, **kwargs):
+        for suffix, payload in routes.items():
+            if url.endswith(suffix):
+                return _HTTPResponse(payload)
+        raise AssertionError(f"unexpected HTTP request in a test: {url}")
+
+    monkeypatch.setattr("httpx.get", get)
+    return routes
 
 
 @pytest.fixture

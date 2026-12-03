@@ -1,14 +1,17 @@
 """What OpenCode really sends the model, checked against a stand-in endpoint.
 
-No model is needed: a tiny local server plays Ollama, records each chat request
-OpenCode makes, and answers with a fixed reply. That shows, per agent, whether
-the project's briefing reaches the model, which tools it is offered (denied
-tools should be hidden), and which settings go with the request.
+No model is needed: a tiny local server plays a custom OpenAI-compatible
+provider, records each chat request OpenCode makes, and answers with a fixed
+reply. That shows, per agent, whether the project's briefing reaches the model,
+which tools it is offered (denied tools should be hidden), and which settings go
+with the request. The provider is injected only for this test through
+``OPENCODE_CONFIG_CONTENT``; rai's generated project files stay unchanged.
 """
 
 from __future__ import annotations
 
 import json
+import os
 import re
 import socket
 import threading
@@ -28,7 +31,7 @@ MARKER = "PINEAPPLE-7"
 runner = CliRunner()
 
 
-class FakeOllama(BaseHTTPRequestHandler):
+class FakeProvider(BaseHTTPRequestHandler):
     requests: list[dict] = []
 
     def log_message(self, *args):
@@ -43,14 +46,31 @@ class FakeOllama(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_GET(self):
-        self._json({"version": "0.30.10", "models": [], "data": []})
+        path = self.path.split("?", 1)[0].rstrip("/")
+        if path.endswith("/models"):
+            self._json(
+                {
+                    "object": "list",
+                    "data": [
+                        {
+                            "id": "fake-model",
+                            "object": "model",
+                            "created": 0,
+                            "owned_by": "test",
+                        }
+                    ],
+                }
+            )
+            return
+        self._json({"version": "0.30.10", "models": []})
 
     def do_POST(self):
         body = self.rfile.read(int(self.headers.get("content-length", 0))).decode()
-        if "/chat/completions" not in self.path:
+        path = self.path.split("?", 1)[0]
+        if "/chat/completions" not in path:
             return self._json({})
         request = json.loads(body)
-        FakeOllama.requests.append(request)
+        FakeProvider.requests.append(request)
 
         def chunk(delta, finish=None, usage=None):
             data = {
@@ -78,32 +98,58 @@ class FakeOllama(BaseHTTPRequestHandler):
 
 @pytest.fixture(scope="module")
 def fake_project(tmp_path_factory):
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        port = sock.getsockname()[1]
-    server = ThreadingHTTPServer(("127.0.0.1", port), FakeOllama)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-
     root = tmp_path_factory.mktemp("fake") / "p"
     assert runner.invoke(app, ["new", "p", "--path", str(root)]).exit_code == 0
-    toml = root / "rai.toml"
-    toml.write_text(
-        toml.read_text()
-        + f'\n[ollama]\nhost = "http://127.0.0.1:{port}"\n'
-        + '\n[models]\nreading = "ollama/fake-model"\n'
-        + 'summarising = "ollama/fake-model"\n'
-        + 'research = "ollama/fake-model"\n'
-        + 'sparring = "ollama/fake-model"\n'
-    )
-    assert runner.invoke(app, ["--project", str(root), "sync"]).exit_code == 0
     project = load_project(root)
     assert runner.invoke(app, ["--project", str(root), "brief"]).exit_code == 0
     project.brief_path.write_text(
         project.brief_path.read_text() + f"\nMarker for tests: {MARKER}\n"
     )
+
+    # The shared background service reads OPENCODE_CONFIG_CONTENT only when it
+    # starts, so warm it up with the project's real config before injecting the
+    # fake provider. The requests under test use --standalone below, so they get
+    # the override without changing what later live tests see.
     wait_for_servers(project)
-    yield project
-    server.shutdown()
+
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    server = ThreadingHTTPServer(("127.0.0.1", port), FakeProvider)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+
+    override = {
+        "model": "fake/fake-model",
+        "providers": {
+            "fake": {
+                "package": "@opencode/ai/providers/openai-compatible",
+                "settings": {
+                    "baseURL": f"http://127.0.0.1:{port}/v1",
+                    "headerTimeout": False,
+                },
+                "models": {
+                    "fake-model": {
+                        "modelID": "fake-model",
+                        "capabilities": {"tools": True},
+                    }
+                },
+            }
+        },
+        "agents": {
+            "peer": {"model": "fake/fake-model"},
+            "critic": {"model": "fake/fake-model"},
+        },
+    }
+    old = os.environ.get("OPENCODE_CONFIG_CONTENT")
+    os.environ["OPENCODE_CONFIG_CONTENT"] = json.dumps(override)
+    try:
+        yield project
+    finally:
+        if old is None:
+            os.environ.pop("OPENCODE_CONFIG_CONTENT", None)
+        else:
+            os.environ["OPENCODE_CONFIG_CONTENT"] = old
+        server.shutdown()
 
 
 def frontmatter(agent: str) -> dict:
@@ -113,10 +159,12 @@ def frontmatter(agent: str) -> dict:
 
 
 def last_request_for(project, agent: str) -> dict:
-    FakeOllama.requests.clear()
-    result = _run(project, "run", "--agent", agent, "hello", timeout=300)
-    if not FakeOllama.requests:
-        agents = _run(project, "debug", "agents", timeout=120)
+    FakeProvider.requests.clear()
+    result = _run(
+        project, "run", "--standalone", "--agent", agent, "hello", timeout=300
+    )
+    if not FakeProvider.requests:
+        agents = _run(project, "debug", "agents", "--standalone", timeout=120)
         try:
             known = [a["id"] for a in json.loads(agents.stdout)]
         except json.JSONDecodeError:
@@ -126,7 +174,7 @@ def last_request_for(project, agent: str) -> dict:
             f"run printed: {result.stdout[-600:]}{result.stderr[-600:]}\n"
             f"agents it knows: {known}"
         )
-    return FakeOllama.requests[-1]
+    return FakeProvider.requests[-1]
 
 
 @pytest.mark.parametrize("agent", ["peer", "critic"])
@@ -155,7 +203,7 @@ def test_the_model_gets_the_briefing_and_exactly_the_agents_tools(fake_project, 
     assert papers == {"papers_search_papers"}
 
 
-@pytest.mark.parametrize("agent, effort", [("peer", None), ("critic", None)])
-def test_the_quick_variant_is_applied_only_where_intended(fake_project, agent, effort):
+@pytest.mark.parametrize("agent", ["peer", "critic"])
+def test_no_quick_variant_is_sent_by_default(fake_project, agent):
     request = last_request_for(fake_project, agent)
-    assert request.get("reasoning_effort") == effort
+    assert "reasoning_effort" not in request

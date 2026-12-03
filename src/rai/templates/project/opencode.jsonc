@@ -7,7 +7,6 @@
   "default_agent": "peer",
   "instructions": [".rai/brief.md"],
   "websearch": { "provider": "tinyfish" },
-  "providers": {{OC_PROVIDERS_JSON}},
   "mcp": {
     "servers": {
       "rai": {

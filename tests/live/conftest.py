@@ -12,13 +12,12 @@ from typer.testing import CliRunner
 
 from rai.cli import app
 from rai.config import (
-    MODEL_STAGES,
+    CHAT_STAGES,
     Project,
     load_env,
     load_project,
     ollama_host,
     opencode_go_key,
-    parse_ref,
 )
 from rai.render import sync_project
 
@@ -59,13 +58,6 @@ def project(live_project, scratch_project) -> Project:
 
 @pytest.fixture(scope="session")
 def ollama(project):
-    local = [
-        stage
-        for stage in MODEL_STAGES
-        if parse_ref(getattr(project.models, stage)).provider == "ollama"
-    ]
-    if not local:
-        pytest.skip("all stages use OpenCode Go")
     client = httpx.Client(base_url=ollama_host(project), timeout=None)
     try:
         client.get("/api/version", timeout=5).raise_for_status()
@@ -85,15 +77,18 @@ def need_env(name: str) -> str:
 
 
 def need_model_key(project: Project, *stages: str) -> None:
-    """Skip if any stage needs an OpenCode Go credential that isn't set."""
-    remote = [
-        stage
-        for stage in stages
-        if parse_ref(getattr(project.models, stage)).provider == "opencode-go"
-    ]
-    if remote and not opencode_go_key():
+    """Skip if chat stages need an OpenCode Go credential that isn't set.
+
+    Embeddings run on Ollama and need no key; passing ``embedding`` is a test bug.
+    """
+    non_chat = [stage for stage in stages if stage not in CHAT_STAGES]
+    if non_chat:
+        raise ValueError(
+            f"need_model_key applies only to chat stages; got {non_chat}"
+        )
+    if stages and not opencode_go_key():
         pytest.skip(
-            f"OpenCode Go is needed for {', '.join(remote)}; set "
+            f"OpenCode Go is needed for {', '.join(stages)}; set "
             "OPENCODE_API_KEY or OPENCODE_GO_API_KEY, or run "
             "`rai --project <dir> selftest` so its .env is loaded"
         )

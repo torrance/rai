@@ -20,7 +20,7 @@ from .conftest import SAMPLE
 STAGES: list[str] = []
 
 
-def fake_chat(project, system, user, schema, think=True, retries=1, *, stage=""):
+def fake_chat(project, system, user, schema, retries=1, *, stage=""):
     STAGES.append(stage)
     props = schema["properties"]
     if "summary" in props and "claims" in props:  # card unit
@@ -199,19 +199,12 @@ def test_card_drops_bad_locations_and_quotes(project, scripted):
     assert set(STAGES) == {"reading", "summarising"}
 
     # A stage-model change makes the card stale even when the source is unchanged.
-    project.models.summarising = "ollama/other-summary-model"
+    project.models.summarising = "opencode-go/other-summary-model"
     assert [s["cite_key"] for s in cards.stale_sources(project, store)] == [
         "writer2024"
     ]
     assert "card model changed" in compute(project).stale_reasons["card:writer2024"]
 
-    # An old bare model name means the same Ollama model: units are reused.
-    store.conn.execute(
-        "UPDATE units SET model='qwen3.8-flash-next:125b-a6b-q4_K_M'"
-    )
-    STAGES.clear()
-    cards.build_card(project, store, source, say=lambda _: None)
-    assert "reading" not in STAGES
     meta, _ = cards.read_frontmatter(cards.card_path(project, "writer2024"))
     assert int(meta["checks"].split()[0]) > 0
     assert "1 structure row dropped" in meta["checks"]
@@ -296,7 +289,7 @@ def test_unit_reads_run_concurrently_but_keep_their_order(
     unit2_done = threading.Event()
     threads: list[str] = []
 
-    def read_unit(project, system, user, schema, think=True, retries=1, *, stage=""):
+    def read_unit(project, system, user, schema, retries=1, *, stage=""):
         match = re.search(r"Unit (\d+) of 3", user)
         assert match is not None
         number = int(match.group(1))
@@ -361,7 +354,7 @@ def test_a_cached_unit_is_not_read_again_and_order_is_kept(
 
     calls: list[int] = []
 
-    def read_unit(project, system, user, schema, think=True, retries=1, *, stage=""):
+    def read_unit(project, system, user, schema, retries=1, *, stage=""):
         match = re.search(r"Unit (\d+) of 3", user)
         assert match is not None
         number = int(match.group(1))
@@ -414,7 +407,7 @@ def test_unit_read_worker_limit_bounds_concurrency(project, scripted, monkeypatc
     calls = active = peak = 0
     lock = threading.Lock()
 
-    def read_unit(project, system, user, schema, think=True, retries=1, *, stage=""):
+    def read_unit(project, system, user, schema, retries=1, *, stage=""):
         nonlocal calls, active, peak
         match = re.search(r"Unit (\d+) of 3", user)
         assert match is not None
@@ -452,7 +445,7 @@ def test_a_failed_unit_read_reports_which_unit_failed(project, scripted, monkeyp
     monkeypatch.setattr(cards, "_index_card", lambda *args, **kwargs: None)
     monkeypatch.setattr(cards, "build_project_note", lambda *args, **kwargs: None)
 
-    def read_unit(project, system, user, schema, think=True, retries=1, *, stage=""):
+    def read_unit(project, system, user, schema, retries=1, *, stage=""):
         match = re.search(r"Unit (\d+) of 3", user)
         assert match is not None
         number = int(match.group(1))
@@ -553,7 +546,7 @@ def test_render_card_escapes_pipes_in_table_cells():
 def test_combine_batches_long_books(project, monkeypatch):
     calls: list[tuple[str, str]] = []
 
-    def fake(project, system, user, schema, think=True, retries=1, *, stage=""):
+    def fake(project, system, user, schema, retries=1, *, stage=""):
         calls.append((system, user))
         return {
             "thesis": "t",
@@ -1186,7 +1179,7 @@ def test_models_are_shown_the_question_ids(project, fake_ollama, monkeypatch):
     source = store.source("writer2024")
     seen: list[str] = []
 
-    def capture(project, system, user, schema, think=True, retries=1, *, stage=""):
+    def capture(project, system, user, schema, retries=1, *, stage=""):
         seen.append(user)
         return {"relevance": [], "overall": "o"}
 
@@ -1364,10 +1357,10 @@ def _set_role(built, role):
 def test_a_primary_source_is_read_with_the_primary_prompt(built, monkeypatch):
     seen: list[str] = []
 
-    def spy(project, system, user, schema, think=True, retries=1, *, stage=""):
+    def spy(project, system, user, schema, retries=1, *, stage=""):
         if stage == "reading":
             seen.append(system)
-        return fake_chat(project, system, user, schema, think, retries, stage=stage)
+        return fake_chat(project, system, user, schema, retries, stage=stage)
 
     source = _set_role(built, "primary")
     # A role change alone makes the card stale: it was built as secondary.
@@ -1410,10 +1403,10 @@ def test_only_the_primary_prompt_stales_primary_cards(built):
 def test_theory_sources_get_the_concept_instruction(built, monkeypatch):
     users: list[str] = []
 
-    def spy(project, system, user, schema, think=True, retries=1, *, stage=""):
+    def spy(project, system, user, schema, retries=1, *, stage=""):
         if stage == "reading":
             users.append(user)
-        return fake_chat(project, system, user, schema, think, retries, stage=stage)
+        return fake_chat(project, system, user, schema, retries, stage=stage)
 
     source = _set_role(built, "theory")
     assert _stale_everything(built)["cards"] == ["writer2024"]  # role changed

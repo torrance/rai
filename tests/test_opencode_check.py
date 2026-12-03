@@ -10,11 +10,6 @@ from rai.cli import app
 runner = CliRunner()
 
 
-class FakeTags:
-    def json(self):
-        return {"models": []}
-
-
 def run(project, *args):
     return runner.invoke(app, ["--project", str(project.root), *args])
 
@@ -40,8 +35,9 @@ def test_version_forms_are_read(monkeypatch):
     assert cli._opencode_info() == (False, None, "")
 
 
-def test_doctor_rejects_opencode_1_and_explains_how_to_install_2(project, monkeypatch):
-    monkeypatch.setattr("httpx.get", lambda *a, **k: FakeTags())
+def test_doctor_rejects_opencode_1_and_explains_how_to_install_2(
+    project, monkeypatch, fake_http
+):
     monkeypatch.setattr("rai.cli._opencode_info", lambda: (True, 1, "1.19.6"))
     out = run(project, "doctor").output
     assert "FIX  opencode 1.19.6 is not OpenCode 2" in out
@@ -49,8 +45,9 @@ def test_doctor_rejects_opencode_1_and_explains_how_to_install_2(project, monkey
     assert "npm install -g @opencode/cli" in out
 
 
-def test_doctor_accepts_opencode_2_and_reports_when_missing(project, monkeypatch):
-    monkeypatch.setattr("httpx.get", lambda *a, **k: FakeTags())
+def test_doctor_accepts_opencode_2_and_reports_when_missing(
+    project, monkeypatch, fake_http
+):
     monkeypatch.setattr("rai.cli._opencode_info", lambda: (True, 2, "2.3.2"))
     assert "ok   opencode 2.3.2 (OpenCode 2)" in run(project, "doctor").output
     monkeypatch.setattr("rai.cli._opencode_info", lambda: (False, None, ""))

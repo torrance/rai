@@ -43,7 +43,7 @@ def test_wrap_session_records_episode_and_stages_tend_plan(
     assert k1["id"] == "K1" and k2["id"] == "K2"
 
     def fake_tend_chat(
-        project, system, user, schema, think=True, retries=1, *, stage=""
+        project, system, user, schema, retries=1, *, stage=""
     ):
         assert "tend_plan" or "operations" in str(schema)
         return {
@@ -162,7 +162,7 @@ def test_tend_after_refresh_stages_revise_and_cli_commands(
     )
 
     def fake_refresh_chat(
-        project, system, user, schema, think=True, retries=1, *, stage=""
+        project, system, user, schema, retries=1, *, stage=""
     ):
         return {
             "operations": [
@@ -716,7 +716,7 @@ def test_planner_is_shown_bodies_citations_thesis_and_question_ids(
         ks.create_node(title=f"Filler {i}", abstract=f"Filler note {i}.")
     seen: list[dict] = []
 
-    def capture(project, system, user, schema, think=True, retries=1, *, stage=""):
+    def capture(project, system, user, schema, retries=1, *, stage=""):
         seen.append(json.loads(user))
         return {"operations": []}
 
@@ -900,7 +900,7 @@ def test_the_planner_is_told_who_wrote_each_note_and_cannot_touch_the_writers(
     _writer_and_agent_notes(project)
     seen: list[dict] = []
 
-    def planner(project, system, user, schema, think=True, retries=1, *, stage=""):
+    def planner(project, system, user, schema, retries=1, *, stage=""):
         seen.append(json.loads(user))
         return {
             "operations": [
@@ -1033,7 +1033,7 @@ def test_the_planner_is_shown_the_notes_that_overlap_not_other_sessions(
         last = res["id"]
     seen: list[dict] = []
 
-    def planner(project, system, user, schema, think=True, retries=1, *, stage=""):
+    def planner(project, system, user, schema, retries=1, *, stage=""):
         seen.append(json.loads(user))
         return {"operations": []}
 
@@ -1058,7 +1058,7 @@ def test_with_no_relevant_note_the_planner_is_shown_none(
     )
     seen: list[dict] = []
 
-    def planner(project, system, user, schema, think=True, retries=1, *, stage=""):
+    def planner(project, system, user, schema, retries=1, *, stage=""):
         seen.append(json.loads(user))
         return {"operations": []}
 
