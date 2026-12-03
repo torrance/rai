@@ -3,14 +3,12 @@
 import shutil
 
 import pytest
-from typer.testing import CliRunner
 
 from rai import jsonc
 from rai.config import TEMPLATE_DIR, load_project
 from rai.render import _load_records, _save_records, _sha, sync_project
 
 ASSISTANT = ".opencode/agents/peer.md"
-runner = CliRunner()
 
 
 @pytest.fixture
@@ -131,56 +129,3 @@ def retire(project, text, *, record_text=None):
     }
     _save_records(project, records)
     return path
-
-
-
-
-def _layout(tmp_path, monkeypatch):
-    """A writing folder with the harness in it, one project beside it, one inside it
-    and one in rai/projects/."""
-    import rai.cli as cli
-
-    writing = tmp_path / "writing"
-    harness = writing / "rai"
-    (harness / "projects").mkdir(parents=True)
-    monkeypatch.setattr(cli, "HARNESS_ROOT", harness)
-    monkeypatch.setattr(cli, "PROJECTS_DIR", harness / "projects")
-    return writing, harness
-
-
-def test_sync_all_finds_projects_beside_inside_and_under_the_harness(
-    tmp_path, monkeypatch
-):
-    import rai.cli as cli
-
-    writing, harness = _layout(tmp_path, monkeypatch)
-    for where in (writing / "essay", harness / "scratch", harness / "projects" / "old"):
-        where.mkdir(parents=True)
-        (where / "rai.toml").write_text("")
-    (writing / "not-a-project").mkdir()
-    synced: list[str] = []
-
-    def fake_sync(project, force=False, check=False):
-        synced.append(project.root.name)
-        from rai.render import SyncResult
-
-        return SyncResult()
-
-    monkeypatch.setattr(cli, "sync_project", fake_sync)
-    monkeypatch.setattr(
-        cli, "load_project", lambda root=None: type(
-            "P", (), {"root": root, "name": root.name}
-        )()
-    )
-    out = runner.invoke(cli.app, ["sync", "--all"])
-    assert out.exit_code == 0, out.output
-    assert sorted(synced) == ["essay", "old", "scratch"]
-
-
-def test_sync_all_with_nothing_to_find_says_so_and_succeeds(tmp_path, monkeypatch):
-    import rai.cli as cli
-
-    _layout(tmp_path, monkeypatch)
-    out = runner.invoke(cli.app, ["sync", "--all"])
-    assert out.exit_code == 0
-    assert "No projects found beside or inside the rai folder." in out.output

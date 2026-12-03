@@ -21,13 +21,12 @@ from .config import (
     HARNESS_ROOT,
     OPENCODE_GO_API_KEY_ENVS,
     OPENCODE_MODELS_URLS,
-    PROJECTS_DIR,
     TEMPLATE_DIR,
     ConfigError,
     Project,
     describe,
+    global_env_file,
     load_defaults,
-    load_env,
     load_project,
     ollama_host,
     opencode_go_key,
@@ -129,7 +128,7 @@ def new(
         typer.secho(f"{target} already exists and isn't empty.", fg="red")
         raise typer.Exit(1)
     try:
-        settings = load_defaults(start=target.parent)
+        settings = load_defaults()
     except ConfigError as exc:
         typer.secho(str(exc), fg="red")
         raise typer.Exit(1) from exc
@@ -167,6 +166,13 @@ def _ok(label: str, good: bool, fix: str = "") -> bool:
     mark = typer.style("ok  ", fg="green") if good else typer.style("FIX ", fg="red")
     typer.echo(f"{mark} {label}" + ("" if good or not fix else f"\n     {fix}"))
     return good
+
+
+def _env_hint(project: Project | None) -> str:
+    paths = [str(global_env_file())]
+    if project is not None:
+        paths.insert(0, str(project.root / ".env"))
+    return " or ".join(paths) + ", or your shell environment"
 
 
 @app.command()
@@ -225,13 +231,10 @@ def doctor() -> None:
             "Start it, or check your port forward and [ollama] host in rai.toml",
         )
     key = opencode_go_key()
-    env_dir = project.root.parent if project else Path.cwd()
     all_ok &= _ok(
         "OpenCode Go key set",
         bool(key),
-        "Add "
-        + " or ".join(OPENCODE_GO_API_KEY_ENVS)
-        + f" to {env_dir / '.env'} (or {HARNESS_ROOT / '.env'})",
+        f"Add {' or '.join(OPENCODE_GO_API_KEY_ENVS)} to {_env_hint(project)}",
     )
     if key:
         for provider in sorted({ref.provider for _, ref in chat_refs}):
@@ -353,12 +356,12 @@ def doctor() -> None:
         ("git", "sudo apt install git"),
     ):
         all_ok &= _ok(tool, bool(shutil.which(tool)), fix)
-    env_dir = project.root.parent if project else Path.cwd()
+    env_hint = _env_hint(project)
     for key in ("TINYFISH_API_KEY", "OPENALEX_API_KEY", "UNPAYWALL_EMAIL"):
         all_ok &= _ok(
             f"{key} set",
             bool(os.environ.get(key)),
-            f"Add {key} to {env_dir / '.env'} (or {HARNESS_ROOT / '.env'})",
+            f"Add {key} to {env_hint}",
         )
     if not project:
         say("(Run inside a project, or pass --project, to check Zotero too.)")
@@ -374,63 +377,32 @@ def sync(
     force: Annotated[
         bool, typer.Option(help="Overwrite generated files you've edited by hand")
     ] = False,
-    all_projects: Annotated[
-        bool,
-        typer.Option(
-            "--all",
-            help="Every project in your writing folder, the rai folder or "
-            "rai/projects/",
-        ),
-    ] = False,
 ) -> None:
     """Re-render opencode.jsonc, agent models and the git hook from the settings."""
-    if all_projects:
-        # Projects live beside the rai folder (the README's layout), inside it, or in
-        # rai/projects/. De-duplicated by real path.
-        found = {
-            p.parent.resolve()
-            for base in (HARNESS_ROOT.parent, HARNESS_ROOT, PROJECTS_DIR)
-            for p in base.glob("*/rai.toml")
-        }
-        roots = sorted(found)
-        if not roots:
-            say("No projects found beside or inside the rai folder.")
-            return
-    else:
-        roots = [_project().root]
-    failed = False
-    for root in roots:
-        try:
-            project = load_project(root)
-        except (FileNotFoundError, ConfigError) as exc:
-            typer.secho(f"{root.name}: {exc}", fg="red")
-            failed = True
-            continue
-        result = sync_project(project, force=force, check=check)
-        if check:
-            if result.drift:
-                typer.secho(
-                    f"{project.name}: out of date: {', '.join(result.drift)}",
-                    fg="yellow",
-                )
-                failed = True
-            else:
-                say(f"{project.name}: up to date")
-            continue
-        for rel in result.written:
-            say(f"{project.name}: updated {rel}")
-        for rel in result.conflicts:
+    project = _project()
+    result = sync_project(project, force=force, check=check)
+    if check:
+        if result.drift:
             typer.secho(
-                f"{project.name}: {rel} was edited by hand, so it was left alone; "
-                f"the new version is in {rel}.rai-new (or use --force)",
+                f"out of date: {', '.join(result.drift)}; run `rai sync`",
                 fg="yellow",
             )
-            failed = True
-        if result.kept:
-            say(f"{project.name}: kept your edits to {', '.join(result.kept)}")
-        if not (result.written or result.conflicts):
-            say(f"{project.name}: already up to date")
-    raise typer.Exit(1 if failed else 0)
+            raise typer.Exit(1)
+        say("up to date")
+        return
+    for rel in result.written:
+        say(f"updated {rel}")
+    for rel in result.conflicts:
+        typer.secho(
+            f"{rel} was edited by hand, so it was left alone; "
+            f"the new version is in {rel}.rai-new (or use --force)",
+            fg="yellow",
+        )
+    if result.kept:
+        say(f"kept your edits to {', '.join(result.kept)}")
+    if not (result.written or result.conflicts):
+        say("already up to date")
+    raise typer.Exit(1 if result.conflicts else 0)
 
 
 @app.command(name="config")
@@ -1449,9 +1421,8 @@ def selftest(
 
 @app.command(name="open")
 def open_session() -> None:
-    """Start OpenCode in the project with .env loaded."""
+    """Start OpenCode in the project."""
     project = _project()
-    load_env(start=project.root)
     found, major, version = _opencode_info()
     if not found or major != 2:
         what = "isn't on PATH" if not found else f"is version {version or '?'}"

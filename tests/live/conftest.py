@@ -10,10 +10,12 @@ import httpx
 import pytest
 from typer.testing import CliRunner
 
+from rai import config as config_module
 from rai.cli import app
 from rai.config import (
     CHAT_STAGES,
     Project,
+    find_project_root,
     load_env,
     load_project,
     ollama_host,
@@ -22,15 +24,32 @@ from rai.config import (
 from rai.render import sync_project
 
 
+def _make_project_env_ambient() -> None:
+    """Keep the selected project's env when fixtures create scratch projects."""
+    for key, level in list(config_module._ENV_FILE_LEVEL.items()):
+        if level == config_module._ENV_PROJECT:
+            config_module._ENV_FILE_LEVEL.pop(key, None)
+            config_module._ENV_FILE_VALUE.pop(key, None)
+    config_module._ENV_PROJECT_ROOT = None
+
+
 @pytest.fixture(scope="session", autouse=True)
-def _env():
-    load_env()
+def _env(request):
+    path = request.config.getoption("--live-project")
+    root = find_project_root(Path(path)) if path else None
+    load_env(root)
+    if root is not None:
+        _make_project_env_ambient()
 
 
 @pytest.fixture(scope="session")
 def live_project(request) -> Project | None:
     path = request.config.getoption("--live-project")
-    return load_project(Path(path)) if path else None
+    if not path:
+        return None
+    project = load_project(Path(path))
+    _make_project_env_ambient()
+    return project
 
 
 @pytest.fixture(scope="session")
@@ -71,7 +90,7 @@ def ollama(project):
 def need_env(name: str) -> str:
     value = os.environ.get(name, "")
     if not value:
-        pytest.skip(f"{name} isn't set in the harness .env")
+        pytest.skip(f"{name} isn't set in the global rai env or a project .env")
     return value
 
 

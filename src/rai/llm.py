@@ -24,6 +24,7 @@ from .config import (
     PROMPT_VERSION,
     ModelRef,
     Project,
+    global_env_file,
     opencode_go_key,
     parse_ref,
 )
@@ -102,7 +103,8 @@ def _headers(project: Project, stage: str) -> dict[str, str]:
     if not key:
         raise LLMError(
             f"{' or '.join(OPENCODE_GO_API_KEY_ENVS)} is not set, but the {stage} "
-            "stage uses OpenCode Go. Add it to the harness .env."
+            f"stage uses OpenCode Go. Add it to {project.root / '.env'}, "
+            f"{global_env_file()}, or your shell environment."
         )
     return {
         "Authorization": f"Bearer {key}",

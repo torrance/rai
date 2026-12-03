@@ -100,17 +100,6 @@ Inside OpenCode the agents can only do what rai allows. Both can search and read
 
 You do this once per machine. rai splits heavy work (computing search embeddings) from the rest. All chat stages run through OpenCode Go; the embeddings model runs on Ollama. The machine you write on needs OpenCode, Zotero, Pandoc and a few small tools; the embeddings model can run on the same machine or on a more powerful one you can reach over the network.
 
-Your files are arranged like this:
-
-```text
-~/writing/                  # your writing folder
-  .env                      # your API keys
-  rai/                      # the rai program (a git clone: don't edit it)
-  my-essay/                 # one project (see "Starting a project")
-    rai.toml                # this project's settings
-  another-project/
-```
-
 ### 1. System tools
 
 ```bash
@@ -130,14 +119,28 @@ If Ollama runs on another machine, point rai at it with `[ollama] host` (for exa
 
 ### 3. rai itself
 
+Clone the rai repository wherever you keep programs, then install its dependencies:
+
 ```bash
-cd ~/writing/rai
+cd /path/to/rai
 uv sync
-cp .env.example ../.env           # your keys live in ~/writing/.env
-alias rai='uv run --project ~/writing/rai rai'   # add to your shell profile
+alias rai='uv run --project /path/to/rai rai'   # add to your shell profile
 ```
 
-Fill in `.env` with the keys you use. It can sit in your writing folder, in an individual project, or in `rai/` as a fallback.
+rai can be installed anywhere; it is not tied to where your writing project lives.
+
+Create the user-level env file for your API keys (or put a `.env` in an individual project):
+
+```bash
+config_home="${XDG_CONFIG_HOME:-$HOME/.config}"
+case "$config_home" in /*) ;; *) config_home="$HOME/.config" ;; esac
+mkdir -p "$config_home/rai"
+chmod 700 "$config_home/rai"
+cp .env.example "$config_home/rai/env"
+chmod 600 "$config_home/rai/env"
+```
+
+`XDG_CONFIG_HOME` must be absolute; if it is unset or relative, rai uses `~/.config`. Fill in that `env` file with the keys you use.
 
 | Variable | What it is for |
 | --- | --- |
@@ -162,7 +165,7 @@ Install OpenCode **version 2** (`npm install -g @opencode/cli`, or the installer
 rai doctor                         # checks OpenCode Go models and key, Ollama embeddings, Pandoc, OpenCode and, in a project, Zotero and project-file drift
 rai config                         # shows every setting in force and whether rai.toml overrides it
 rai selftest                       # tries your real services end to end
-rai --project ../my-essay selftest --slow --agents    # also runs a real pipeline and real agent sessions
+rai --project /path/to/my-essay selftest --slow --agents    # also runs a real pipeline and real agent sessions
 ```
 
 `rai doctor` is the one to run first, and again whenever something stops working: it says what to fix.
@@ -173,7 +176,7 @@ rai --project ../my-essay selftest --slow --agents    # also runs a real pipelin
 
 rai has built-in defaults. Each project has one `rai.toml`; a setting left out of it uses the built-in default, so you only write what differs. Run `rai config` to see every setting in force, including the built-in defaults and the values `rai.toml` overrides.
 
-Secrets live in `.env` files, not in `rai.toml`. They are found with this priority: your shell's environment, then the project's `.env`, then your writing folder's, then `rai/.env`. rai only looks in the project folder and the folder directly above it (normally your writing folder), plus `rai/.env`. So as long as your projects live in a writing folder rather than directly in your home folder, a stray `~/.env` is not picked up. `RAI_OLLAMA_HOST` is the one non-secret environment override: it changes the Ollama embedding host for one shell or session.
+Secrets never go in `rai.toml`. They live in two files: a project's `.env` and the user-level `env` file. They are found with this priority: your shell's environment, then the project's `.env`, then `${XDG_CONFIG_HOME:-$HOME/.config}/rai/env`. rai does not read `.env` files from a project's parent folder or from the rai installation. `RAI_OLLAMA_HOST` is the one non-secret environment override: it changes the Ollama embedding host for one shell or session.
 
 ### The models
 
@@ -203,38 +206,24 @@ Every project has one `rai.toml`, written by `rai new`. It contains the project'
   - `data_dir` and `api`: where Zotero keeps its files (default `~/Zotero`) and its local address. You rarely change these.
   - `annotations`: whether rai also reads your highlights and notes from Zotero (default `true`).
 - `[drafts]`: `dir`, where your drafts are (default `drafts`). Leave it as it is unless you also change the agents' permissions.
-- Optional overrides, commented out in the file: `[models]`, `[ollama]`, `[opencode]`, `[scout]` and `[limits]`. Uncomment only what this project needs; anything left commented follows rai's built-in default. If you have two projects and want the same override in both, add it to both `rai.toml` files.
+- Optional overrides, commented out in the file: `[models]`, `[ollama]`, `[opencode]`, `[scout]` and `[limits]`. Uncomment only what this project needs; anything left commented follows rai's built-in default. Settings are per project: another project needs its own copy of an override.
 
 ### What `rai sync` does
 
-Several files in each project are generated by rai from your settings: `opencode.jsonc` (OpenCode's configuration), `AGENTS.md` (the agents' house rules), `.opencode/` (the agents and slash commands) and `.githooks/post-commit`. `rai sync` brings them up to date. If you have edited one by hand, rai keeps your edits; when it has a newer version, it writes that beside the file as `<file>.rai-new` for you to merge (or use `rai sync --force` to overwrite). An agent file's `model:` line is the one exception: rai updates it in place. `rai sync --check` only reports what is out of date; `rai sync --all` does every project in your writing folder (and any inside the `rai/` folder).
+Several files in each project are generated by rai from your settings: `opencode.jsonc` (OpenCode's configuration), `AGENTS.md` (the agents' house rules), `.opencode/` (the agents and slash commands) and `.githooks/post-commit`. `rai sync` brings them up to date. If you have edited one by hand, rai keeps your edits; when it has a newer version, it writes that beside the file as `<file>.rai-new` for you to merge (or use `rai sync --force` to overwrite). An agent file's `model:` line is the one exception: rai updates it in place. `rai sync --check` only reports what is out of date.
 
 ---
 
 ## Starting a project
 
-Create the project next to the `rai/` folder, not inside it:
+From the directory where you want the project to live:
 
 ```bash
-cd ~/writing
 rai new platform-labour-review --title "Platform labour: a review" --tag lit-review
 cd platform-labour-review
 ```
 
-`--tag` (repeatable) and `--collection` say which Zotero items are in scope. A project folder looks like this:
-
-```text
-platform-labour-review/
-  project.md          your thesis, reader, outline, open questions, scope
-  rai.toml            this project's settings
-  drafts/             your writing; the agents can read it but never edit it
-  sources-local/      source files that are not in Zotero (see "Your sources")
-  references.bib      optional Better BibTeX export for your own builds
-  reports/            what the agents write for you to read (plans, research,
-                      feedback, the reading list, a readable copy of your notes)
-  AGENTS.md  opencode.jsonc  .opencode/  .githooks/    generated by rai (see rai sync)
-  .rai/               rai's working files; derived/cache state, except .rai/ledger/
-```
+`--tag` (repeatable) and `--collection` say which Zotero items are in scope.
 
 Then:
 
@@ -531,7 +520,7 @@ You will use a handful of these constantly and the rest rarely. Commands that ru
 | `rai new NAME [--title T] [--collection C] [--tag T] [--path P] [--no-git]` | Create a project |
 | `rai doctor` | Check the main dependencies and say what to fix |
 | `rai config` | Show every setting and whether `rai.toml` overrides it |
-| `rai sync [--check] [--force] [--all]` | Regenerate the project's OpenCode files from your settings |
+| `rai sync [--check] [--force]` | Regenerate the project's OpenCode files from your settings |
 | `rai selftest [--slow] [--agents] [--only EXPR]` | Test your real setup end to end |
 | `rai serve` | Runs rai's side of the connection to OpenCode. OpenCode starts it; you never need to |
 
@@ -549,5 +538,5 @@ You will use a handful of these constantly and the rest rarely. Commands that ru
 - **An agent did not record something you decided.** Tell it again, or run `/wrap`, then check with `rai show decisions` or `rai show objections`.
 - **Proposals are piling up.** Run `/tend` with Peer or `rai tend` in a terminal and approve, skip or dismiss them.
 - **A session closed without `/wrap`.** `rai status` shows it; recover it with `rai wrap --from-session ID`.
-- **You moved the `rai/` folder.** Projects remember where it was: run `rai sync --all`.
+- **You moved the rai installation.** The project's generated files remember where it was: run `rai sync` inside the project.
 - **Something in `.rai/` looks damaged.** Everything there except `.rai/ledger/` is derived or a cache and can be deleted; rai rebuilds or regenerates it as needed (`rai refresh` for most of it). Keep the ledger.

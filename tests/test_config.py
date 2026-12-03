@@ -50,43 +50,126 @@ def test_rai_toml_overrides_builtin_defaults_and_reports_its_source(tmp_path):
     assert sources[("ollama", "host")] == "rai.toml"
 
 
-def test_local_env_precedence_project_over_writing_over_harness(
-    tmp_path, monkeypatch
-):
-    harness_env = tmp_path / "harness.env"
-    harness_env.write_text(
-        "OPENALEX_API_KEY=from_harness\n"
-        "UNPAYWALL_EMAIL=harness@example.org\n"
-        "TINYFISH_API_KEY=from_harness\n"
+def test_env_precedence_project_over_global_and_shell(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    global_env = tmp_path / "xdg" / "rai" / "env"
+    global_env.parent.mkdir(parents=True)
+    global_env.write_text(
+        "OPENALEX_API_KEY=from_global\n"
+        "UNPAYWALL_EMAIL=global@example.org\n"
+        "TINYFISH_API_KEY=from_global\n"
+        "OPENCODE_API_KEY=from_global\n"
     )
-    monkeypatch.setattr("rai.config.ENV_FILE", harness_env)
 
-    writing = tmp_path / "writing"
-    writing.mkdir()
-    (writing / ".env").write_text(
-        "OPENALEX_API_KEY=from_writing\nUNPAYWALL_EMAIL=writing@example.org\n"
+    project = tmp_path / "essay"
+    project.mkdir()
+    (project / "rai.toml").write_text('[project]\nname = "essay"\n')
+    (project / ".env").write_text(
+        "OPENALEX_API_KEY=from_project\nOPENCODE_API_KEY=from_project\n"
     )
-    proj = writing / "essay"
-    proj.mkdir()
-    (proj / "rai.toml").write_text('[project]\nname = "essay"\n')
-    (proj / ".env").write_text("OPENALEX_API_KEY=from_project\n")
+    (tmp_path / ".env").write_text("RAI_PARENT_KEY=leaked\n")
+
+    harness = tmp_path / "rai-install"
+    harness.mkdir()
+    (harness / ".env").write_text("RAI_HARNESS_KEY=leaked\n")
+    monkeypatch.setattr("rai.config.HARNESS_ROOT", harness)
 
     for var in (
         "OPENALEX_API_KEY",
         "UNPAYWALL_EMAIL",
         "TINYFISH_API_KEY",
         "OPENCODE_API_KEY",
+        "RAI_PARENT_KEY",
+        "RAI_HARNESS_KEY",
     ):
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setenv("OPENCODE_API_KEY", "from_shell")
 
-    load_project(proj)
+    load_project(project)
     import os
 
     assert os.environ["OPENCODE_API_KEY"] == "from_shell"
     assert os.environ["OPENALEX_API_KEY"] == "from_project"
-    assert os.environ["UNPAYWALL_EMAIL"] == "writing@example.org"
-    assert os.environ["TINYFISH_API_KEY"] == "from_harness"
+    assert os.environ["UNPAYWALL_EMAIL"] == "global@example.org"
+    assert os.environ["TINYFISH_API_KEY"] == "from_global"
+    assert os.environ.get("RAI_PARENT_KEY") is None
+    assert os.environ.get("RAI_HARNESS_KEY") is None
+
+
+def test_global_env_uses_xdg_config_home_and_defaults_to_home_config(
+    tmp_path, monkeypatch
+):
+    from rai.config import global_env_file
+
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    assert global_env_file() == tmp_path / "xdg" / "rai" / "env"
+
+    monkeypatch.setenv("XDG_CONFIG_HOME", "relative")
+    monkeypatch.setattr("pathlib.Path.home", staticmethod(lambda: tmp_path / "home"))
+    assert global_env_file() == tmp_path / "home" / ".config" / "rai" / "env"
+
+
+def test_global_env_is_loaded_without_a_project(tmp_path, monkeypatch):
+    from rai.config import load_env
+
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    env_file = tmp_path / "xdg" / "rai" / "env"
+    env_file.parent.mkdir(parents=True)
+    env_file.write_text("RAI_GLOBAL_KEY=yes\n")
+    (env_file.parent / ".env").write_text("RAI_DOT_ENV_KEY=leaked\n")
+    cwd = tmp_path / "work"
+    cwd.mkdir()
+    (cwd / ".env").write_text("RAI_CWD_KEY=leaked\n")
+    monkeypatch.chdir(cwd)
+    for key in ("RAI_GLOBAL_KEY", "RAI_DOT_ENV_KEY", "RAI_CWD_KEY"):
+        monkeypatch.delenv(key, raising=False)
+
+    load_env()
+    import os
+
+    assert os.environ["RAI_GLOBAL_KEY"] == "yes"
+    assert os.environ.get("RAI_DOT_ENV_KEY") is None
+    assert os.environ.get("RAI_CWD_KEY") is None
+
+
+def test_project_env_overrides_global_loaded_first(tmp_path, monkeypatch):
+    from rai.config import load_env
+
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    global_env = tmp_path / "xdg" / "rai" / "env"
+    global_env.parent.mkdir(parents=True)
+    global_env.write_text("RAI_LAYER_KEY=global\n")
+    project = tmp_path / "essay"
+    project.mkdir()
+    (project / "rai.toml").write_text("")
+    (project / ".env").write_text("RAI_LAYER_KEY=project\n")
+    monkeypatch.delenv("RAI_LAYER_KEY", raising=False)
+
+    load_env()
+    import os
+
+    assert os.environ["RAI_LAYER_KEY"] == "global"
+    load_project(project)
+    assert os.environ["RAI_LAYER_KEY"] == "project"
+
+
+def test_project_envs_do_not_leak_between_projects(tmp_path, monkeypatch):
+    from rai.config import load_env
+
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    first = tmp_path / "first"
+    second = tmp_path / "second"
+    for root, value in ((first, "first"), (second, "second")):
+        root.mkdir()
+        (root / ".env").write_text(f"RAI_PROJECT_KEY={value}\n")
+    monkeypatch.delenv("RAI_PROJECT_KEY", raising=False)
+
+    load_env(first)
+    import os
+
+    assert os.environ["RAI_PROJECT_KEY"] == "first"
+    load_env(second)
+    assert os.environ["RAI_PROJECT_KEY"] == "second"
 
 
 def test_project_template_gitignores_local_env(project):
@@ -345,24 +428,6 @@ def test_hand_edited_generated_files_are_not_overwritten(project):
     assert not (project.root / "opencode.jsonc.rai-new").exists()
 
 
-def test_sync_all_covers_every_project_in_projects(tmp_path, monkeypatch):
-    projects_dir = tmp_path / "projects"
-    projects_dir.mkdir()
-    monkeypatch.setattr("rai.cli.PROJECTS_DIR", projects_dir)
-    monkeypatch.chdir(projects_dir)
-    for name in ("alpha", "beta"):
-        assert runner.invoke(app, ["new", name, "--no-git"]).exit_code == 0
-        rai_toml = projects_dir / name / "rai.toml"
-        rai_toml.write_text(
-            rai_toml.read_text() + '\n[models]\nresearch = "opencode-go/local"\n'
-        )
-    result = runner.invoke(app, ["sync", "--all"])
-    assert result.exit_code == 0, result.output
-    for name in ("alpha", "beta"):
-        text = (tmp_path / "projects" / name / "opencode.jsonc").read_text()
-        assert "opencode-go/local" in text
-
-
 def test_config_command_shows_values_and_sources(project):
     add_to_rai_toml(project, '[models]\nsummarising = "opencode-go/mine"\n')
     out = cli(project, "config").output
@@ -501,56 +566,6 @@ def test_bad_paper_sources_are_rejected(tmp_path, toml, fragment):
     with pytest.raises(ConfigError) as err:
         load_project(root)
     assert fragment in str(err.value)
-
-
-def test_local_settings_are_searched_in_the_project_and_its_parent_only(
-    tmp_path, monkeypatch
-):
-    from pathlib import Path
-
-    from rai.config import _search_dirs
-
-    outer = tmp_path / "outer"
-    writing = outer / "writing"
-    project = writing / "essay"
-    (project / "drafts").mkdir(parents=True)
-    (project / "rai.toml").write_text("")
-    monkeypatch.setattr("rai.config._SEARCH_CEILING", tmp_path)
-
-    assert _search_dirs(project) == [project.resolve(), writing.resolve()]
-    # From a folder inside the project, the walk still stops at the writing dir.
-    drafts = (project / "drafts").resolve()
-    assert _search_dirs(drafts) == [drafts, project.resolve(), writing.resolve()]
-    assert _search_dirs(project, include_start=False) == [writing.resolve()]
-    assert outer.resolve() not in _search_dirs(project)
-
-    # Outside a project the search stops before the home folder.
-    home = outer.resolve()
-    monkeypatch.setattr(Path, "home", staticmethod(lambda: home))
-    elsewhere = writing / "scratch"
-    elsewhere.mkdir()
-    found = _search_dirs(elsewhere)
-    assert found == [elsewhere.resolve(), writing.resolve()]
-    assert home not in found
-
-
-def test_a_stray_env_above_the_writing_directory_is_ignored(tmp_path, monkeypatch):
-    from rai.config import load_env
-
-    writing = tmp_path / "writing"
-    project = writing / "essay"
-    project.mkdir(parents=True)
-    (project / "rai.toml").write_text("")
-    (tmp_path / ".env").write_text("RAI_STRAY_KEY=leaked\n")
-    (writing / ".env").write_text("RAI_WRITING_KEY=ok\n")
-    monkeypatch.setattr("rai.config._SEARCH_CEILING", tmp_path)
-    monkeypatch.delenv("RAI_STRAY_KEY", raising=False)
-    monkeypatch.delenv("RAI_WRITING_KEY", raising=False)
-    load_env(start=project)
-    import os
-
-    assert os.environ.get("RAI_WRITING_KEY") == "ok"
-    assert os.environ.get("RAI_STRAY_KEY") is None
 
 
 def test_the_rai_server_gets_explicit_timeouts_and_the_others_do_not(project):

@@ -3,7 +3,8 @@
 # rai has sensible built-in defaults. This file only needs the settings that
 # belong to this project, plus any default you want to override here. A setting
 # left out uses rai's built-in default; run `rai config` to see every value in
-# force. Secrets belong in `.env`, not in this file.
+# force. Secrets belong in the project's .env or the global rai env, not in
+# this file.
 #
 # The commented lines below show the current built-in defaults. Uncomment a
 # section and change what you need, then run `rai sync` so the generated
@@ -62,8 +63,8 @@ dir = "drafts"
 
 # The command that starts rai for OpenCode's MCP server and the git hook.
 # Empty means `uv run --project <rai-folder> rai`, which breaks if the folder
-# moves (run `rai sync --all` after moving it). Set a command that finds rai
-# another way, for example ["rai"] with a wrapper script on your PATH.
+# moves (run `rai sync` in the project after moving it). Set a command that
+# finds rai another way, for example ["rai"] with a wrapper script on your PATH.
 # [opencode]
 # rai_command = []
 

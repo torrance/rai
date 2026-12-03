@@ -69,8 +69,15 @@ def _hermetic_config(request, monkeypatch, tmp_path):
         return project
 
     monkeypatch.setattr("rai.config.default_project", test_defaults)
-    monkeypatch.setattr("rai.config.ENV_FILE", tmp_path / "absent.env")
-    monkeypatch.setattr("rai.config._SEARCH_CEILING", tmp_path)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg-config"))
+    from rai import config as config_module
+
+    tracked = list(config_module._ENV_FILE_VALUE)
+    config_module._ENV_FILE_VALUE.clear()
+    config_module._ENV_FILE_LEVEL.clear()
+    config_module._ENV_PROJECT_ROOT = None
+    for key in tracked:
+        monkeypatch.delenv(key, raising=False)
     monkeypatch.delenv("RAI_OLLAMA_HOST", raising=False)
     for name in ("OPENCODE_API_KEY", "OPENCODE_GO_API_KEY"):
         monkeypatch.delenv(name, raising=False)

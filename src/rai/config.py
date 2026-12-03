@@ -1,8 +1,8 @@
 """Project configuration.
 
 Built-in defaults live in this module. Every project folder holds its own
-``rai.toml``; keys absent there use the built-in default. Secrets stay in
-``.env`` files, not in ``rai.toml``.
+``rai.toml``; keys absent there use the built-in default. Secrets stay in a
+project's ``.env`` file or the user-level rai env file, not in ``rai.toml``.
 """
 
 from __future__ import annotations
@@ -16,7 +16,6 @@ HARNESS_ROOT = Path(__file__).resolve().parents[2]
 PACKAGE_DIR = Path(__file__).resolve().parent
 TEMPLATE_DIR = PACKAGE_DIR / "templates" / "project"
 PROMPT_DIR = PACKAGE_DIR / "prompts"
-PROJECTS_DIR = HARNESS_ROOT / "projects"
 
 # Bump this to make every generated artefact stale at once; editing a prompt makes
 # only the artefacts built from it stale (see llm.ARTEFACT_PROMPTS).
@@ -64,41 +63,34 @@ def opencode_go_key() -> str:
     return ""
 
 
-ENV_FILE = HARNESS_ROOT / ".env"
-_SEARCH_CEILING: Path | None = None
+def global_env_file() -> Path:
+    """The user-level rai env file, under the XDG config directory."""
+    configured = os.environ.get("XDG_CONFIG_HOME", "").strip()
+    config_home = Path(configured) if configured else Path.home() / ".config"
+    if not config_home.is_absolute():
+        config_home = Path.home() / ".config"
+    return config_home / "rai" / "env"
 
 
-def _search_dirs(
-    start: Path | None = None, *, include_start: bool = True
-) -> list[Path]:
-    """Return local candidate directories ordered innermost -> outermost."""
-    here = (start or Path.cwd()).resolve()
-    harness = HARNESS_ROOT.resolve()
-    chain = [here, *here.parents]
-    # Local .env files come from the project and its parent (the writing
-    # directory), not from every folder above: a stray ~/.env must not leak in.
-    # Outside a project, stop before the home folder.
-    root = next((i for i, d in enumerate(chain) if (d / "rai.toml").is_file()), None)
-    if root is not None:
-        chain = chain[: root + 2]
-    else:
-        home = Path.home().resolve()
-        if home in chain[1:]:
-            chain = chain[: chain.index(home)]
-    dirs = chain if include_start else chain[1:]
-    out: list[Path] = []
-    for d in dirs:
-        if _SEARCH_CEILING is not None and not (
-            d == _SEARCH_CEILING or d.is_relative_to(_SEARCH_CEILING)
-        ):
-            continue
-        if d == harness:
-            continue
-        out.append(d)
-    return out
+# Which values came from an env file, and at what precedence. This lets a later
+# project load override a global value already read, without ever overriding a
+# value inherited from the shell.
+_ENV_FILE_LEVEL: dict[str, int] = {}
+_ENV_FILE_VALUE: dict[str, str] = {}
+_ENV_PROJECT_ROOT: Path | None = None
+_ENV_GLOBAL = 1
+_ENV_PROJECT = 2
 
 
-def _read_env_file(path: Path) -> None:
+def _forget_project_env() -> None:
+    for key in [k for k, level in _ENV_FILE_LEVEL.items() if level == _ENV_PROJECT]:
+        if os.environ.get(key) == _ENV_FILE_VALUE.get(key):
+            os.environ.pop(key, None)
+        _ENV_FILE_LEVEL.pop(key, None)
+        _ENV_FILE_VALUE.pop(key, None)
+
+
+def _read_env_file(path: Path, level: int) -> None:
     if not path.is_file():
         return
     for raw in path.read_text(encoding="utf-8").splitlines():
@@ -106,34 +98,39 @@ def _read_env_file(path: Path) -> None:
         if not line or line.startswith("#") or "=" not in line:
             continue
         key, value = line.split("=", 1)
+        key = key.strip()
         value = value.strip().strip('"').strip("'")
-        if value:
-            os.environ.setdefault(key.strip(), value)
+        if not value:
+            continue
+        if key in os.environ:
+            if _ENV_FILE_VALUE.get(key) != os.environ[key]:
+                continue  # set by the shell or a caller, not by an env file
+            if _ENV_FILE_LEVEL.get(key, 0) >= level:
+                continue
+        os.environ[key] = value
+        _ENV_FILE_VALUE[key] = value
+        _ENV_FILE_LEVEL[key] = level
 
 
-def load_env(path: Path | None = None, *, start: Path | None = None) -> None:
-    """Load KEY=VALUE lines from .env files without overriding the shell.
+def load_env(project_root: Path | None = None) -> None:
+    """Load KEY=VALUE lines without overriding the shell.
 
     Search precedence (highest first):
       1. Environment variables already set in the shell.
-      2. ``.env`` in ``start`` (project or cwd) and its ancestor folders
-         (such as the local writing directory).
-      3. The shared harness ``.env`` fallback.
+      2. ``<project>/.env`` when a project is given.
+      3. ``$XDG_CONFIG_HOME/rai/env`` (default: ``~/.config/rai/env``).
 
     Also keeps Docling's model downloads inside the harness folder.
     """
     os.environ.setdefault("HF_HOME", str(MODEL_CACHE))
-    if path is not None:
-        _read_env_file(path)
-        return
-    candidates = [d / ".env" for d in _search_dirs(start)] + [ENV_FILE]
-    seen: set[Path] = set()
-    for candidate in candidates:
-        resolved = candidate.resolve()
-        if resolved in seen:
-            continue
-        seen.add(resolved)
-        _read_env_file(candidate)
+    global _ENV_PROJECT_ROOT
+    root = project_root.resolve() if project_root is not None else None
+    if root is not None and _ENV_PROJECT_ROOT not in (None, root):
+        _forget_project_env()
+    _read_env_file(global_env_file(), _ENV_GLOBAL)
+    if root is not None:
+        _ENV_PROJECT_ROOT = root
+        _read_env_file(root / ".env", _ENV_PROJECT)
 
 
 def estimate_tokens(text: str) -> int:
@@ -547,9 +544,9 @@ def _validate(project: Project) -> None:
         )
 
 
-def load_defaults(start: Path | None = None) -> Project:
-    """Built-in defaults with .env loaded; used outside a project."""
-    load_env(start=(start or Path.cwd()))
+def load_defaults() -> Project:
+    """Built-in defaults with the user-level env loaded; used outside a project."""
+    load_env()
     project = _build(HARNESS_ROOT)
     _validate(project)
     return project
@@ -569,7 +566,7 @@ def find_project_root(start: Path | None = None) -> Path:
 
 def load_project(path: Path | None = None) -> Project:
     root = find_project_root(path)
-    load_env(start=root)
+    load_env(root)
     project = _build(root, _read_toml(root / "rai.toml"))
     project.name = project.name or root.name
     _validate(project)
