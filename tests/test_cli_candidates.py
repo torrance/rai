@@ -358,8 +358,75 @@ def test_reading_list_reads_each_metadata_sidecar_once(project, monkeypatch):
 
     calls.clear()
     read_notes(project, "candidates")
+    assert calls == []
+
+
+def test_candidate_alias_lookups_share_one_index(project, monkeypatch):
+    for i in range(20):
+        folder = project.candidates_dir / candidates.candidate_id(f"W{i}")
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "metadata.json").write_text(
+            json.dumps(
+                {
+                    "ref": f"W{i}",
+                    "doi": f"10.1/{i}",
+                    "metadata": {
+                        "title": f"Work {i}",
+                        "authors": ["A. Author"],
+                        "year": 2020,
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+
+    candidates._ALIAS_INDEX.clear()
+    calls: list[Path] = []
+    original = candidates._read_json
+
+    def counting(path):
+        calls.append(path)
+        return original(path)
+
+    monkeypatch.setattr(candidates, "_read_json", counting)
+    for i in range(10):
+        candidates.candidate_aliases(project, f"10.1/uncached-{i}")
     assert len(calls) == 20
     assert len(set(calls)) == 20
+
+    folder = project.candidates_dir / candidates.candidate_id("Wnew")
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "metadata.json").write_text(
+        json.dumps(
+            {
+                "ref": "Wnew",
+                "doi": "10.1/new",
+                "metadata": {"title": "New", "authors": ["N. Author"], "year": 2024},
+            }
+        ),
+        encoding="utf-8",
+    )
+    aliases = candidates.candidate_aliases(project, "10.1/new")
+    assert "doi:10.1/new" in aliases
+    assert len(calls) == 41
+    assert len(set(calls)) == 21
+
+    calls.clear()
+    rewritten = project.candidates_dir / candidates.candidate_id("W0")
+    (rewritten / "metadata.json").write_text(
+        json.dumps(
+            {
+                "ref": "W0",
+                "doi": "10.1/rewritten",
+                "metadata": {"title": "Rewritten", "authors": ["R. Author"]},
+            }
+        ),
+        encoding="utf-8",
+    )
+    aliases = candidates.candidate_aliases(project, "10.1/rewritten")
+    assert "doi:10.1/rewritten" in aliases
+    assert len(calls) == 21
+    assert len(set(calls)) == 21
 
 
 def test_metadata_index_falls_back_to_candidate_json(project):

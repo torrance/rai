@@ -89,11 +89,6 @@ def _write_metadata_sidecar(folder: Path, data: dict[str, Any]) -> None:
         pass
 
 
-def _same_ref(left: str, right: str) -> bool:
-    a, b = ref_key(left), ref_key(right)
-    return a == b != ""
-
-
 def _ref_aliases(payload: dict[str, Any]) -> list[str]:
     meta = payload.get("metadata")
     if not isinstance(meta, dict):
@@ -110,12 +105,58 @@ def _ref_aliases(payload: dict[str, Any]) -> list[str]:
     return [str(value).strip() for value in values if str(value or "").strip()]
 
 
+_ALIAS_INDEX: dict[str, tuple[tuple, dict[str, dict[str, Any]]]] = {}
+
+
 def _folder_payload(folder: Path) -> dict[str, Any] | None:
+    if not folder.is_dir():
+        return None
     for name in ("metadata.json", "candidate.json"):
         data = _read_json(folder / name)
         if data is not None:
             return data
     return None
+
+
+def _payload_sig(path: Path) -> tuple[str, str, int, int] | None:
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    return (path.parent.name, path.name, st.st_mtime_ns, st.st_size)
+
+
+def _payload_index(project: Project) -> dict[str, dict[str, Any]]:
+    """Every cached read's payload, keyed by each of its reference keys."""
+    root = project.candidates_dir
+    if not root.is_dir():
+        return {}
+    sig = tuple(
+        sorted(
+            item
+            for pattern in ("*/metadata.json", "*/candidate.json")
+            for path in root.glob(pattern)
+            if (item := _payload_sig(path)) is not None
+        )
+    )
+    hit = _ALIAS_INDEX.get(str(root))
+    if hit and hit[0] == sig:
+        return hit[1]
+    index: dict[str, dict[str, Any]] = {}
+    try:
+        folders = sorted(root.iterdir())
+    except OSError:
+        return {}
+    for folder in folders:
+        data = _folder_payload(folder) if folder.is_dir() else None
+        if data is None:
+            continue
+        for alias in _ref_aliases(data):
+            key = ref_key(alias)
+            if key:
+                index.setdefault(key, data)
+    _ALIAS_INDEX[str(root)] = (sig, index)
+    return index
 
 
 def _cached_payload(project: Project, ref: str) -> dict[str, Any] | None:
@@ -127,14 +168,8 @@ def _cached_payload(project: Project, ref: str) -> dict[str, Any] | None:
     if data is not None:
         return data
     # A candidate can be read by one alias (DOI, OpenAlex URL/ID) and saved by
-    # another. Match the small metadata sidecars, not the full candidate caches.
-    for path in project.candidates_dir.glob("*/metadata.json"):
-        data = _read_json(path)
-        if data is not None and any(
-            _same_ref(ref, alias) for alias in _ref_aliases(data)
-        ):
-            return data
-    return None
+    # another.
+    return _payload_index(project).get(ref_key(ref))
 
 
 def _cached_metadata(project: Project, ref: str) -> dict[str, Any]:
@@ -154,21 +189,10 @@ def candidate_aliases(project: Project, ref: str) -> set[str]:
 
 def candidate_metadata_index(project: Project) -> dict[str, dict[str, Any]]:
     """Cached bibliographic metadata, keyed by every known reference alias."""
-    index: dict[str, dict[str, Any]] = {}
-    if not project.candidates_dir.is_dir():
-        return index
-    for folder in sorted(project.candidates_dir.iterdir()):
-        if not folder.is_dir():
-            continue
-        data = _folder_payload(folder)
-        if data is None:
-            continue
-        meta = _metadata_from_payload(data)
-        for alias in _ref_aliases(data):
-            key = ref_key(alias)
-            if key:
-                index.setdefault(key, meta)
-    return index
+    return {
+        key: _metadata_from_payload(data)
+        for key, data in _payload_index(project).items()
+    }
 
 
 def candidate_metadata(

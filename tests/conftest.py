@@ -56,10 +56,12 @@ def fake_vectors(texts: list[str]) -> np.ndarray:
 @pytest.fixture(autouse=True)
 def _hermetic_config(request, monkeypatch, tmp_path):
     """Fast tests use test models instead of rai's real built-in defaults."""
+    from rai import candidates as candidates_module
     from rai import llm as llm_module
 
     with llm_module._NO_SCHEMA_LOCK:
         llm_module._NO_SCHEMA.clear()
+    candidates_module._ALIAS_INDEX.clear()
     snapshot = dict(os.environ)
     try:
         if "live" not in request.keywords:
