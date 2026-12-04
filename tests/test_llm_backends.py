@@ -9,12 +9,7 @@ import httpx
 import pytest
 
 from rai import embed, llm
-from rai.config import (
-    OPENCODE_GO_CHAT_URL,
-    ConfigError,
-    opencode_go_key,
-    parse_ref,
-)
+from rai.config import OPENCODE_GO_CHAT_URL, opencode_go_key, parse_ref
 
 
 class Response:
@@ -379,13 +374,6 @@ def test_chat_json_strips_think_tags_and_prose_around_json(project, monkeypatch)
         "ok": True,
         "n": 3,
     }
-
-
-def test_embedding_rejects_a_non_ollama_provider(project):
-    project.models.embedding = "opencode-go/e"
-    with pytest.raises(ConfigError, match="ollama"):
-        embed.embed_texts(project, ["x"])
-    assert embed._FAILED_AT == {}
 
 
 # Embedding calls have timeouts, and interactive ones are short ----------------------

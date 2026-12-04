@@ -14,7 +14,6 @@ import httpx
 import typer
 
 from .config import (
-    CHAT_PROVIDERS,
     CHAT_STAGES,
     EMBED_STAGE,
     HARNESS_ROOT,
@@ -234,21 +233,7 @@ def doctor() -> None:
     )
     if key:
         for provider in sorted({ref.provider for _, ref in chat_refs}):
-            if provider not in CHAT_PROVIDERS:
-                all_ok &= _ok(
-                    f"{provider} model list",
-                    False,
-                    "chat stages must use " + " or ".join(CHAT_PROVIDERS),
-                )
-                continue
-            url = OPENCODE_MODELS_URLS.get(provider)
-            if url is None:
-                all_ok &= _ok(
-                    f"{provider} model list",
-                    False,
-                    f"no model-list URL is configured for {provider}",
-                )
-                continue
+            url = OPENCODE_MODELS_URLS[provider]
             try:
                 resp = httpx.get(
                     url,

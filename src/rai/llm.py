@@ -18,7 +18,6 @@ from typing import Any
 import httpx
 
 from .config import (
-    CHAT_PROVIDERS,
     CHAT_STAGES,
     OPENCODE_CHAT_URLS,
     OPENCODE_GO_API_KEY_ENVS,
@@ -138,11 +137,7 @@ def _retry_delay(response: httpx.Response | None, attempt: int) -> float:
 
 def _post(project: Project, payload: dict[str, Any], stage: str) -> httpx.Response:
     ref = stage_ref(project, stage)
-    if ref.provider not in CHAT_PROVIDERS:
-        raise LLMError(f"No chat backend for provider {ref.provider!r}.")
-    url = OPENCODE_CHAT_URLS.get(ref.provider)
-    if url is None:
-        raise LLMError(f"No chat endpoint for provider {ref.provider!r}.")
+    url = OPENCODE_CHAT_URLS[ref.provider]
     headers = _headers(project, stage)
     for attempt in range(MAX_ATTEMPTS):
         started = time.monotonic()

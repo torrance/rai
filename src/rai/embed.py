@@ -13,13 +13,7 @@ from collections.abc import Sequence
 import httpx
 import numpy as np
 
-from .config import (
-    EMBED_PROVIDERS,
-    ConfigError,
-    Project,
-    ollama_host,
-    parse_ref,
-)
+from .config import Project, ollama_host, parse_ref
 
 BATCH = 32
 
@@ -93,11 +87,6 @@ def _embed(
     project: Project, texts: Sequence[str], interactive: bool = False
 ) -> np.ndarray:
     dims = project.models.embedding_dims
-    ref = parse_ref(project.models.embedding, field="[models] embedding")
-    if ref.provider not in EMBED_PROVIDERS:
-        raise ConfigError(
-            f"[models] embedding must use {' or '.join(EMBED_PROVIDERS)}; got {ref}."
-        )
     if not texts:
         return np.zeros((0, dims), dtype=np.float32)
     endpoint = _endpoint(project)
