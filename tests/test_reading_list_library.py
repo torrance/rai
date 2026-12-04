@@ -612,6 +612,78 @@ def test_a_dismissed_work_can_be_confirmed_without_changing_its_status(project):
     )
 
 
+def test_candidate_trailing_parentheticals_are_ignored_for_matching(project):
+    add_source(
+        project,
+        key="zotero:H1",
+        cite_key="vettese2022",
+        title="Half-Earth Socialism: A Plan to Save the Future from Extinction, "
+        "Climate Change and Pandemics",
+        authors=["Troy Vettese", "Drew Pendergrass"],
+        year="2022",
+    )
+    add_candidate(
+        project,
+        ref="https://example.org/half-earth",
+        title="Half-Earth Socialism (Vettese & Pendergrass, 2022)",
+        authors=[],
+    )
+    add_candidate(
+        project,
+        ref="https://example.org/half-earth-vettese",
+        title="Half-Earth Socialism (Vettese & Pendergrass, 2022)",
+        authors=["Troy Vettese"],
+    )
+    items = candidates.with_library_status(
+        project, CommitmentsStore(project).candidates()
+    )
+    assert items[0]["in_library"] is None
+    assert [m["cite_key"] for m in items[0]["possible_matches"]] == ["vettese2022"]
+    assert items[1]["in_library"] == "vettese2022"
+    assert items[1]["match_basis"] == "title_and_author"
+
+
+def test_library_trailing_parentheticals_are_not_ignored(project):
+    add_source(
+        project,
+        key="zotero:C1",
+        cite_key="capital1",
+        title="Capital (Volume 1)",
+        authors=["Karl Marx"],
+    )
+    add_candidate(
+        project,
+        ref="https://example.org/capital2",
+        title="Capital (Volume 2)",
+        authors=["Karl Marx"],
+    )
+    items = candidates.with_library_status(
+        project, CommitmentsStore(project).candidates()
+    )
+    assert items[0]["in_library"] is None
+    assert items[0]["possible_matches"] == []
+
+
+def test_a_title_that_is_only_a_parenthetical_keeps_its_text(project):
+    add_source(
+        project,
+        key="zotero:U1",
+        cite_key="untitled",
+        title="(Untitled)",
+        authors=["A. Author"],
+    )
+    add_candidate(
+        project,
+        ref="https://example.org/untitled",
+        title="(Untitled)",
+        authors=["A. Author"],
+    )
+    items = candidates.with_library_status(
+        project, CommitmentsStore(project).candidates()
+    )
+    assert items[0]["in_library"] == "untitled"
+
+
 def test_a_url_candidate_matches_the_library_url(project):
     add_source(
         project,

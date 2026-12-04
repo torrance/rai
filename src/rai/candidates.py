@@ -255,6 +255,16 @@ def library_index(store: Store) -> LibraryIndex:
     return LibraryIndex(by_key, titled, by_source_key)
 
 
+_TRAILING_BRACKETS = re.compile(r"\s*[\(\[][^()\[\]]*[\)\]]\s*$")
+
+
+def _match_title(value: str) -> str:
+    """A candidate title for matching, without a trailing agent-added note."""
+    title = fold(str(value or "")).lower().strip()
+    stripped = _TRAILING_BRACKETS.sub("", title).strip()
+    return stripped or title
+
+
 def library_match(
     index: LibraryIndex,
     candidate: dict[str, Any],
@@ -268,7 +278,7 @@ def library_match(
         row = index.by_key.get(key) if key else None
         if row is not None and str(row["key"] or "") not in rejected:
             return row, "identifier"
-    title = fold(str(meta.get("title") or candidate.get("title") or "")).lower()
+    title = _match_title(str(meta.get("title") or candidate.get("title") or ""))
     surnames = set(author_surnames(meta.get("authors") or []))
     if not title or not surnames:
         return None, ""
@@ -293,7 +303,7 @@ def possible_library_matches(
     judgements: dict[tuple[str, str], dict[str, Any]],
 ) -> list[dict[str, Any]]:
     """Up to three close library titles the writer has not rejected."""
-    title = fold(str(title or "")).lower()
+    title = _match_title(title)
     if not title:
         return []
     found: list[tuple[float, Any]] = []
