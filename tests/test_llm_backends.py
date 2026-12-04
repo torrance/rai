@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
 
 import httpx
 import pytest
@@ -179,6 +180,100 @@ def test_chat_does_not_retry_a_non_transient_status(project, monkeypatch):
         llm.chat(project, "s", "u", stage="reading")
     assert len(calls) == 1
     assert sleeps == []
+
+
+def test_map_model_calls_yields_exceptions_instead_of_raising(project):
+    def work(index):
+        if index == 1:
+            raise RuntimeError("bad item")
+        return index * 2
+
+    outcomes = dict(llm.map_model_calls(project, work, [0, 1, 2]))
+    assert outcomes[0] == 0
+    assert isinstance(outcomes[1], RuntimeError)
+    assert outcomes[2] == 4
+
+
+def test_map_model_calls_bounds_concurrency(project):
+    project.limits.unit_read_workers = 2
+    started = threading.Barrier(3, timeout=0.5)
+    lock = threading.Lock()
+    active = peak = 0
+
+    def work(index):
+        nonlocal active, peak
+        with lock:
+            active += 1
+            peak = max(peak, active)
+        try:
+            started.wait()
+        except threading.BrokenBarrierError:
+            pass
+        with lock:
+            active -= 1
+        return index
+
+    outcomes = dict(llm.map_model_calls(project, work, range(5)))
+    assert sorted(outcomes) == list(range(5))
+    assert peak == 2
+
+
+def test_map_model_calls_can_cancel_pending_on_error(project, monkeypatch):
+    class FakeFuture:
+        def __init__(self, value=None, error=None):
+            self.value = value
+            self.error = error
+            self.cancelled_state = False
+
+        def result(self):
+            if self.error is not None:
+                raise self.error
+            return self.value
+
+        def cancel(self):
+            self.cancelled_state = True
+            return True
+
+        def cancelled(self):
+            return self.cancelled_state
+
+    pools = []
+
+    class FakePool:
+        def __init__(self, max_workers):
+            self.futures = []
+            pools.append(self)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def submit(self, func, item):
+            future = (
+                FakeFuture(error=RuntimeError("bad")) if item == 0 else FakeFuture(item)
+            )
+            self.futures.append(future)
+            return future
+
+    def fake_as_completed(futures):
+        yield from futures
+
+    monkeypatch.setattr(llm, "ThreadPoolExecutor", FakePool)
+    monkeypatch.setattr(llm, "as_completed", fake_as_completed)
+    outcomes = list(
+        llm.map_model_calls(
+            project,
+            lambda item: item,
+            [0, 1, 2],
+            workers=2,
+            cancel_pending_on_error=True,
+        )
+    )
+    assert len(outcomes) == 1
+    assert isinstance(outcomes[0][1], RuntimeError)
+    assert all(future.cancelled() for future in pools[0].futures[1:])
 
 
 def test_opencode_key_accepts_either_environment_name(monkeypatch):

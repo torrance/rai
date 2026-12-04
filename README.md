@@ -193,7 +193,7 @@ rai uses a separate model for each job, so you can spend where it matters. All c
 
 If you change `research`, `sparring`, the `[opencode]` or `[scout]` sections, run `rai sync` so the project's OpenCode files follow (see [below](#what-rai-sync-does)). If you change the embedding model or `embedding_dims`, run `rai ingest --reembed` to recompute the search index.
 
-Other settings you may meet: `[scout] paper_sources` (which scholarly databases the paper search may use; the default leaves out science and computing sources that crowd out social science and humanities results), and `[limits]` (for example `deep_read_max_units`, how many chapters of a book one deep read may open, default 3; and `unit_read_workers`, how many card units may be read at once, default 4).
+Other settings you may meet: `[scout] paper_sources` (which scholarly databases the paper search may use; the default leaves out science and computing sources that crowd out social science and humanities results), and `[limits]` (for example `deep_read_max_units`, how many chapters of a book one deep read may open, default 3; and `unit_read_workers`, how many unit reads may run at once in card builds and deep reads, default 4).
 
 ### Per-project settings (`rai.toml`)
 

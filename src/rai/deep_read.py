@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import json
 import re
-from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -18,7 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from . import candidates as cand
 from .chunk import make_units, marked_text
 from .config import Project, estimate_tokens
-from .llm import chat_json, load_prompt
+from .llm import chat_json, load_prompt, map_model_calls
 from .memory import CommitmentsStore, source_notes
 from .provenance import (
     EpistemicStatus,
@@ -416,8 +415,13 @@ def _deep_read_units(
 
     # The model calls are slow and independent, so make them together; checking
     # what they return uses the database connection, so that stays in this thread.
-    with ThreadPoolExecutor(max_workers=max(1, len(chosen))) as pool:
-        readings = list(pool.map(read_unit, chosen))
+    outcomes = sorted(
+        map_model_calls(project, read_unit, chosen), key=lambda pair: pair[0]
+    )
+    for _index, outcome in outcomes:
+        if isinstance(outcome, Exception):
+            raise outcome
+    readings = [outcome for _index, outcome in outcomes]
     for item, raw in readings:
         unit = item["unit"]
         got_passages, got_claims = _digest_reading(store, source, raw, warnings)

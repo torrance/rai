@@ -18,7 +18,6 @@ import json
 import re
 import time
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any
 
@@ -31,6 +30,7 @@ from .llm import (
     artefact_prompt_version,
     chat_json,
     load_prompt,
+    map_model_calls,
     prompt_current,
 )
 from .memory import CommitmentsStore, source_notes
@@ -883,37 +883,35 @@ def build_card(
             _store_unit(n, unit, output, model_elapsed)
         else:
             failure: BaseException | None = None
-            with ThreadPoolExecutor(max_workers=workers) as pool:
-                futures = {
-                    pool.submit(_read_unit, project, system_unit, user): (n, unit)
-                    for n, unit, user in jobs
-                }
 
-                def remember_failure(exc: Exception) -> None:
-                    nonlocal failure
+            def remember_failure(exc: Exception) -> None:
+                nonlocal failure
+                if failure is None:
+                    failure = exc
+
+            def read_job(job: tuple[int, dict[str, Any], str]) -> Any:
+                return _read_unit(project, system_unit, job[2])
+
+            for index, outcome in map_model_calls(
+                project,
+                read_job,
+                jobs,
+                workers=workers,
+                cancel_pending_on_error=True,
+            ):
+                n, unit, _user = jobs[index]
+                if isinstance(outcome, Exception):
                     if failure is None:
-                        failure = exc
-                        for other in futures:
-                            other.cancel()
-
-                for future in as_completed(futures):
-                    if future.cancelled():
-                        continue
-                    n, unit = futures[future]
-                    try:
-                        output, model_elapsed = future.result()
-                    except Exception as exc:
-                        if failure is None:
-                            exc.add_note(
-                                f"while reading unit {n + 1}/{len(units)} "
-                                f"({unit['title']})"
-                            )
-                        remember_failure(exc)
-                        continue
-                    try:
-                        _store_unit(n, unit, output, model_elapsed)
-                    except Exception as exc:
-                        remember_failure(exc)
+                        outcome.add_note(
+                            f"while reading unit {n + 1}/{len(units)} ({unit['title']})"
+                        )
+                    remember_failure(outcome)
+                    continue
+                output, model_elapsed = outcome
+                try:
+                    _store_unit(n, unit, output, model_elapsed)
+                except Exception as exc:
+                    remember_failure(exc)
             if failure is not None:
                 raise failure
 

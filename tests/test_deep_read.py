@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import re
+import threading
 
 import anyio
 
@@ -571,3 +573,69 @@ def test_deep_read_still_chooses_chapters_when_the_embedding_service_is_down(
     assert "Chapter Two" in res.data.read_depth
     assert "Chapter Three" in res.data.read_depth
     assert len(reader.users) == 2
+
+
+def test_deep_read_units_respect_unit_read_workers(project, monkeypatch):
+    project.limits.unit_read_workers = 2
+    store = Store(project)
+    source = {
+        "id": 1,
+        "cite_key": "book2024",
+        "key": "zotero:book2024",
+        "title": "A Book",
+    }
+    chosen = [
+        {
+            "n": i,
+            "unit": {
+                "title": f"U{i + 1}",
+                "loc_label": f"p. {i + 1}",
+                "blocks": [
+                    {
+                        "seq": i,
+                        "kind": "paragraph",
+                        "text": f"Text {i}",
+                        "page_index": i,
+                    }
+                ],
+            },
+            "score": 0,
+        }
+        for i in range(3)
+    ]
+    started = threading.Barrier(3, timeout=0.5)
+    lock = threading.Lock()
+    active = peak = 0
+
+    def reader(proj, system, user, schema, *, stage="reading"):
+        nonlocal active, peak
+        match = re.search(r"Unit (\d+) of 3", user)
+        assert match is not None
+        number = int(match.group(1))
+        with lock:
+            active += 1
+            peak = max(peak, active)
+        try:
+            started.wait()
+        except threading.BrokenBarrierError:
+            pass
+        with lock:
+            active -= 1
+        return {
+            "summary": f"unit {number}",
+            "claims": [],
+            "passages": [],
+            "caveats": [],
+            "further_reading": [],
+        }
+
+    monkeypatch.setattr(dr, "chat_json", reader)
+    monkeypatch.setattr(dr, "_toc", lambda store, cite_key: [])
+    monkeypatch.setattr(dr, "source_notes", lambda project, cite_key: [])
+    result = dr._deep_read_units(
+        project, store, source, "book2024", "question", chosen, [], 3, []
+    )
+    assert peak == 2
+    assert "unit 1" in result.data.summary
+    assert "unit 3" in result.data.summary
+    store.close()

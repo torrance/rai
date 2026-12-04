@@ -380,7 +380,8 @@ runs only in `rai status`.
 
 A broad `deep_read` makes one reading-model call per chosen chapter (up to
 `[limits] deep_read_max_units`, default 3, each up to `unit_max_tokens`), run
-concurrently. Observed on a six-unit book: **63 s** called directly and
+concurrently up to `[limits] unit_read_workers` at once. Observed on a six-unit
+book: **63 s** called directly and
 **95 s** through OpenCode, and it succeeded, so OpenCode's effective execution limit
 with no setting is at least 95 s; its true default is not stated anywhere we found.
 

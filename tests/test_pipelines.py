@@ -4,7 +4,6 @@ import json
 import re
 import shutil
 import threading
-from concurrent.futures import CancelledError
 
 import pytest
 
@@ -388,43 +387,40 @@ def test_unit_read_worker_limit_bounds_concurrency(project, scripted, monkeypatc
     monkeypatch.setattr(cards, "_index_card", lambda *args, **kwargs: None)
     monkeypatch.setattr(cards, "build_project_note", lambda *args, **kwargs: None)
 
-    real_executor = cards.ThreadPoolExecutor
-    seen_workers: list[int] = []
-
-    def executor(max_workers):
-        seen_workers.append(max_workers)
-        return real_executor(max_workers=max_workers)
-
-    monkeypatch.setattr(cards, "ThreadPoolExecutor", executor)
-    started = threading.Barrier(2, timeout=5)
-    calls = active = peak = 0
+    started = threading.Barrier(3, timeout=0.5)
+    active = peak = 0
     lock = threading.Lock()
+    real_map = cards.map_model_calls
+    cancel_flags: list[bool] = []
+
+    def map_spy(project, func, items, **kwargs):
+        cancel_flags.append(kwargs.get("cancel_pending_on_error"))
+        return real_map(project, func, items, **kwargs)
 
     def read_unit(project, system, user, schema, retries=1, *, stage=""):
-        nonlocal calls, active, peak
+        nonlocal active, peak
         match = re.search(r"Unit (\d+) of 3", user)
         assert match is not None
         with lock:
-            calls += 1
-            first_two = calls <= 2
             active += 1
             peak = max(peak, active)
-        if first_two:
-            # Both workers must be inside a read at the same time; with only
-            # one worker this times out instead of passing by accident.
+        try:
             started.wait()
+        except threading.BrokenBarrierError:
+            pass
         with lock:
             active -= 1
         return _unit_output(int(match.group(1)))
 
     monkeypatch.setattr(cards, "chat_json", read_unit)
+    monkeypatch.setattr(cards, "map_model_calls", map_spy)
     monkeypatch.setattr(
         cards, "_combine_units", lambda *args, **kwargs: _combined_card()
     )
     cards.build_card(project, store, source, say=lambda _: None)
 
-    assert seen_workers == [2]
     assert peak == 2
+    assert cancel_flags == [True]
     store.close()
 
 
@@ -452,81 +448,6 @@ def test_a_failed_unit_read_reports_which_unit_failed(project, scripted, monkeyp
 
     notes = getattr(err.value, "__notes__", [])
     assert any("while reading unit 1/3 (U1)" in note for note in notes)
-    store.close()
-
-
-def test_a_failed_unit_read_cancels_the_units_queued_behind_it(
-    project, scripted, monkeypatch
-):
-    store, source = _three_unit_source(project)
-    project.limits.unit_read_workers = 2
-    monkeypatch.setattr(cards, "make_units", _three_units)
-
-    class FakeFuture:
-        def __init__(self, number):
-            self.number = number
-            self.cancel_calls = 0
-            self.result_calls = 0
-            self.cancelled_state = False
-            self.running = number == 1
-
-        def result(self):
-            self.result_calls += 1
-            if self.cancelled_state:
-                raise CancelledError()
-            if self.number == 1:
-                raise RuntimeError("model failed")
-            return _unit_output(self.number), 0.0
-
-        def cancel(self):
-            self.cancel_calls += 1
-            if self.running or self.cancelled_state:
-                return False
-            self.cancelled_state = True
-            return True
-
-        def cancelled(self):
-            return self.cancelled_state
-
-    class FakePool:
-        def __init__(self, max_workers):
-            self.futures: dict[int, FakeFuture] = {}
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *args):
-            return False
-
-        def submit(self, fn, project, system, user):
-            match = re.search(r"Unit (\d+) of 3", user)
-            assert match is not None
-            number = int(match.group(1))
-            self.futures[number] = FakeFuture(number)
-            return self.futures[number]
-
-    pools: list[FakePool] = []
-
-    def make_pool(max_workers):
-        pool = FakePool(max_workers)
-        pools.append(pool)
-        return pool
-
-    def fake_as_completed(futures):
-        # Yield the failed unit first, then the queued ones, without waiting.
-        ordered = sorted(futures, key=lambda future: future.number)
-        yield from ordered
-
-    monkeypatch.setattr(cards, "ThreadPoolExecutor", make_pool)
-    monkeypatch.setattr(cards, "as_completed", fake_as_completed)
-    with pytest.raises(RuntimeError, match="model failed"):
-        cards.build_card(project, store, source, say=lambda _: None)
-
-    assert pools[0].futures[2].cancel_calls == 1
-    assert pools[0].futures[3].cancel_calls == 1
-    assert not pools[0].futures[1].cancelled()
-    assert pools[0].futures[2].result_calls == 0
-    assert pools[0].futures[3].result_calls == 0
     store.close()
 
 

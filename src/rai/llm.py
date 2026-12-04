@@ -13,6 +13,8 @@ import random
 import re
 import threading
 import time
+from collections.abc import Callable, Iterable, Iterator
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any
 
 import httpx
@@ -417,3 +419,42 @@ def chat_json(
         last_error,
     )
     raise LLMError(f"The {stage} model did not return a JSON object: {last_error}")
+
+
+def map_model_calls(
+    project: Project,
+    func: Callable[[Any], Any],
+    items: Iterable[Any],
+    *,
+    workers: int | None = None,
+    cancel_pending_on_error: bool = False,
+) -> Iterator[tuple[int, Any]]:
+    """Run ``func(item)`` with at most ``workers`` calls at once.
+
+    ``workers`` defaults to ``[limits] unit_read_workers``. Yields
+    ``(index, result)`` or ``(index, exception)`` as each finishes. Exceptions
+    from ``func`` are yielded rather than raised. With
+    ``cancel_pending_on_error``, queued futures are cancelled after the first
+    exception.
+    """
+    items = list(items)
+    if not items:
+        return
+    limit = workers if workers is not None else project.limits.unit_read_workers
+    cancelled = False
+    with ThreadPoolExecutor(max_workers=max(1, limit)) as pool:
+        futures = {pool.submit(func, item): index for index, item in enumerate(items)}
+        for future in as_completed(futures):
+            if future.cancelled():
+                continue
+            index = futures[future]
+            try:
+                result = future.result()
+            except Exception as exc:
+                if cancel_pending_on_error and not cancelled:
+                    cancelled = True
+                    for other in futures:
+                        other.cancel()
+                yield index, exc
+            else:
+                yield index, result
