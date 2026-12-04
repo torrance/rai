@@ -287,6 +287,8 @@ def with_library_status(
             **item,
             "in_library": library_key or None,
             "library_title": row["title"] if row is not None else "",
+            "library_authors": authors_list(row) if row is not None else [],
+            "library_year": str(row["year"] or "") if row is not None else "",
             "library_metadata_only": bool(row) and is_metadata_only(row),
             "reading_status": (
                 reading.get(library_key, {}).get("status") if library_key else None
@@ -786,9 +788,9 @@ def render_reading_list(project: Project) -> Path:
             if index is None:
                 index = candidate_metadata_index(project)
             meta = candidate_metadata(project, c, index=index)
-            authors = authors_label(meta["authors"])
-            year = year_label(meta["year"])
-            title = meta["title"] or c["title"] or "Untitled"
+            authors = authors_label(c["library_authors"] or meta["authors"])
+            year = year_label(c["library_year"] or meta["year"])
+            title = c["library_title"] or meta["title"] or c["title"] or "Untitled"
             reading = c["reading_status"] or "reading not recorded"
             text = f"- {c['id']} · {authors} ({year}) — {title} → `{c['in_library']}`"
             if c["library_metadata_only"]:

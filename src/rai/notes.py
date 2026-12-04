@@ -548,9 +548,9 @@ def read_notes(
         ]
         for c in items:
             meta = candidate_metadata(project, c, index=metadata_index)
-            authors = authors_label(meta["authors"])
-            year = year_label(meta["year"])
-            title = meta["title"] or c["title"] or "Untitled"
+            authors = authors_label(c["library_authors"] or meta["authors"])
+            year = year_label(c["library_year"] or meta["year"])
+            title = c["library_title"] or meta["title"] or c["title"] or "Untitled"
             if c["in_library"]:
                 reading = c["reading_status"] or "reading not recorded"
                 line = (

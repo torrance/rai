@@ -28,6 +28,7 @@ def add_source(
     authors: list[str],
     doi: str = "",
     url: str = "",
+    year: str = "1963",
     status: str = "ok",
 ) -> None:
     store = Store(project)
@@ -36,7 +37,7 @@ def add_source(
             "key": key,
             "title": title,
             "authors": authors,
-            "year": "1963",
+            "year": year,
             "kind": "book",
             "cite_key": cite_key,
             "doi": doi,
@@ -87,6 +88,34 @@ def test_a_doi_candidate_moves_to_now_in_your_library(project):
     assert "No works added yet." not in text
     assert "→ `lundstrom2024`" in text and "· read" in text
     assert project.commitments_path.read_text().count("\n") == before
+
+
+def test_held_works_show_the_librarys_author_year_and_title(project):
+    add_source(
+        project,
+        key="zotero:L1",
+        cite_key="lafont2015",
+        title="Deliberation, Participation, and Democratic Legitimacy",
+        authors=["Cristina Lafont"],
+        year="2015",
+        doi="10.1/lafont",
+    )
+    add_candidate(
+        project,
+        ref="10.1/lafont",
+        title="A stale candidate title",
+        authors=[],
+    )
+    text = candidates.render_reading_list(project).read_text()
+    assert (
+        "- C1 · Cristina Lafont (2015) — "
+        "Deliberation, Participation, and Democratic Legitimacy"
+    ) in text
+    assert "Unknown author" not in text
+    notes = read_notes(project, "candidates", status="in_library")
+    assert "C1 [in library: lafont2015" in notes
+    assert "Cristina Lafont (2015)" in notes
+    assert "Unknown author" not in notes
 
 
 def test_a_url_candidate_matches_the_library_url(project):
