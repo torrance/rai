@@ -114,9 +114,7 @@ def search(
     If the embedding service cannot be reached it falls back to keyword matches
     alone, and each hit says so in `degraded`.
     """
-    return search_with_status(
-        store, query, kind, limit, sources, per_source_limit
-    )[0]
+    return search_with_status(store, query, kind, limit, sources, per_source_limit)[0]
 
 
 def search_with_status(

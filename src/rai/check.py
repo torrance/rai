@@ -84,9 +84,7 @@ def check_card_quotes(project: Project, store: Store) -> list[QuoteCheck]:
             if not quote:
                 continue
             loc = str(passage.get("location") or "")
-            results.append(
-                _check(store, project.rel(card_file), cite_key, loc, quote)
-            )
+            results.append(_check(store, project.rel(card_file), cite_key, loc, quote))
     return results
 
 

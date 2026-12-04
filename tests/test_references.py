@@ -66,14 +66,29 @@ def build(project):
         "Riders and Ratings",
         "2024",
         blocks=[
-            {"seq": 0, "text": "Body text of the book.", "page_index": 0,
-             "heading_path": "Chapter 1"},
-            {"seq": 1, "kind": "footnote", "page_index": 1, "page_label": "213",
-             "heading_path": "Chapter 1",
-             "text": "See Smith, J. (2020). The Long Road of Platform Work. "
-                     "London, p. 41."},
-            {"seq": 2, "kind": "paragraph", "page_index": 2, "page_label": "255",
-             "heading_path": "Bibliography", "text": BIBLIOGRAPHY},
+            {
+                "seq": 0,
+                "text": "Body text of the book.",
+                "page_index": 0,
+                "heading_path": "Chapter 1",
+            },
+            {
+                "seq": 1,
+                "kind": "footnote",
+                "page_index": 1,
+                "page_label": "213",
+                "heading_path": "Chapter 1",
+                "text": "See Smith, J. (2020). The Long Road of Platform Work. "
+                "London, p. 41.",
+            },
+            {
+                "seq": 2,
+                "kind": "paragraph",
+                "page_index": 2,
+                "page_label": "255",
+                "heading_path": "Bibliography",
+                "text": BIBLIOGRAPHY,
+            },
         ],
     )
     # A book that cites the 1999 edition only.
@@ -83,8 +98,13 @@ def build(project):
         "A Later Book",
         "2025",
         blocks=[
-            {"seq": 0, "kind": "footnote", "page_index": 0, "page_label": "7",
-             "text": "Anon (1999). The Long Road of Platform Work. Nowhere Press."},
+            {
+                "seq": 0,
+                "kind": "footnote",
+                "page_index": 0,
+                "page_label": "7",
+                "text": "Anon (1999). The Long Road of Platform Work. Nowhere Press.",
+            },
         ],
     )
     store = Store(project)
@@ -164,8 +184,15 @@ def test_a_book_is_not_its_own_citation(project, fake_ollama):
         "A Study of Riders and Their Platforms",
         "2020",
         blocks=[
-            {"seq": 0, "kind": "footnote", "page_label": "1", "page_index": 0,
-             "text": "Self, A. (2020). A Study of Riders and Their Platforms. Press."},
+            {
+                "seq": 0,
+                "kind": "footnote",
+                "page_label": "1",
+                "page_index": 0,
+                "text": (
+                    "Self, A. (2020). A Study of Riders and Their Platforms. Press."
+                ),
+            },
         ],
     )
     store = Store(project)
@@ -215,9 +242,10 @@ def test_ingest_builds_the_graph_and_rai_refs_prints_it(project, fake_ollama):
     assert "lund2024 cites (1 entries):" in out.output and "-> smith2020" in out.output
     cited = runner.invoke(app, ["--project", str(project.root), "refs", "smith2020"])
     assert "cited in lund2024 at" in cited.output
-    assert runner.invoke(
-        app, ["--project", str(project.root), "refs", "nobody"]
-    ).exit_code == 1
+    assert (
+        runner.invoke(app, ["--project", str(project.root), "refs", "nobody"]).exit_code
+        == 1
+    )
 
 
 def test_a_monograph_with_hundreds_of_footnotes_does_not_flood_the_trace(
@@ -225,16 +253,26 @@ def test_a_monograph_with_hundreds_of_footnotes_does_not_flood_the_trace(
 ):
     seed(project, "smith2020", "The Long Road of Platform Work", "2020")
     foot = [
-        {"seq": i + 1, "kind": "footnote", "page_index": 0, "page_label": str(i + 1),
-         "text": f"Writer, A. ({1900 + i % 90}). Some Unrelated Title Number {i} "
-                 "of the Series. Place: Press."}
+        {
+            "seq": i + 1,
+            "kind": "footnote",
+            "page_index": 0,
+            "page_label": str(i + 1),
+            "text": f"Writer, A. ({1900 + i % 90}). Some Unrelated Title Number {i} "
+            "of the Series. Place: Press.",
+        }
         for i in range(120)
     ]
     # Every tenth footnote cites the library book, so matches sit among the rest.
     for i in range(0, 120, 10):
         foot[i]["text"] = "Smith, J. (2020). The Long Road of Platform Work. London."
-    seed(project, "big2024", "A Huge Book", "2024",
-         blocks=[{"seq": 0, "text": "x", "page_index": 0}, *foot])
+    seed(
+        project,
+        "big2024",
+        "A Huge Book",
+        "2024",
+        blocks=[{"seq": 0, "text": "x", "page_index": 0}, *foot],
+    )
     store = Store(project)
     rebuild_references(project, store)
     store.close()
@@ -257,12 +295,22 @@ def test_trace_citations_applies_its_limit_to_the_local_lists(
 ):
     seed(project, "smith2020", "The Long Road of Platform Work", "2020")
     foot = [
-        {"seq": i + 1, "kind": "footnote", "page_index": 0, "page_label": str(i + 1),
-         "text": "Smith, J. (2020). The Long Road of Platform Work. London."}
+        {
+            "seq": i + 1,
+            "kind": "footnote",
+            "page_index": 0,
+            "page_label": str(i + 1),
+            "text": "Smith, J. (2020). The Long Road of Platform Work. London.",
+        }
         for i in range(30)
     ]
-    seed(project, "big2024", "A Huge Book", "2024",
-         blocks=[{"seq": 0, "text": "x", "page_index": 0}, *foot])
+    seed(
+        project,
+        "big2024",
+        "A Huge Book",
+        "2024",
+        blocks=[{"seq": 0, "text": "x", "page_index": 0}, *foot],
+    )
     store = Store(project)
     rebuild_references(project, store)
     store.close()
@@ -289,9 +337,14 @@ def test_a_long_reference_title_does_not_match_a_one_word_library_title(
         "A Book",
         "2024",
         blocks=[
-            {"seq": 0, "kind": "footnote", "page_index": 0, "page_label": "1",
-             "text": "Piketty, T. Capital in the Twenty-First Century. Cambridge, "
-                     "MA: Harvard University Press, 2014."},
+            {
+                "seq": 0,
+                "kind": "footnote",
+                "page_index": 0,
+                "page_label": "1",
+                "text": "Piketty, T. Capital in the Twenty-First Century. Cambridge, "
+                "MA: Harvard University Press, 2014.",
+            },
         ],
     )
     store = Store(project)
@@ -311,9 +364,12 @@ def test_a_short_title_after_the_author_is_found_and_matches_a_subtitled_book(
     )
     assert (year, doi, title) == ("1977", "", "Discipline and Punish")
     # Several authors, a signpost, a year and initials do not become the title.
-    assert parse_entry(
-        "See Smith, J., and Jones, K. (2020). Platform Labour Revisited. London."
-    )[2] == "Platform Labour Revisited"
+    assert (
+        parse_entry(
+            "See Smith, J., and Jones, K. (2020). Platform Labour Revisited. London."
+        )[2]
+        == "Platform Labour Revisited"
+    )
     assert parse_entry("Ibid., p. 12.")[2] == ""
 
     seed(
@@ -329,9 +385,14 @@ def test_a_short_title_after_the_author_is_found_and_matches_a_subtitled_book(
         "A Book",
         "2024",
         blocks=[
-            {"seq": 0, "kind": "footnote", "page_index": 0, "page_label": "9",
-             "text": "Foucault, Michel. Discipline and Punish. New York: "
-                     "Vintage, 1977."},
+            {
+                "seq": 0,
+                "kind": "footnote",
+                "page_index": 0,
+                "page_label": "9",
+                "text": "Foucault, Michel. Discipline and Punish. New York: "
+                "Vintage, 1977.",
+            },
         ],
     )
     store = Store(project)
@@ -349,8 +410,13 @@ def test_an_unrelated_short_title_is_not_matched_by_accident(project, fake_ollam
         "A Book",
         "2024",
         blocks=[
-            {"seq": 0, "kind": "footnote", "page_index": 0, "page_label": "2",
-             "text": "Marx, Karl. Capital. London: Penguin, 1990."},
+            {
+                "seq": 0,
+                "kind": "footnote",
+                "page_index": 0,
+                "page_label": "2",
+                "text": "Marx, Karl. Capital. London: Penguin, 1990.",
+            },
         ],
     )
     store = Store(project)
@@ -369,8 +435,13 @@ def _cites(project, text, *, library):
         "A Book",
         "2024",
         blocks=[
-            {"seq": 0, "kind": "footnote", "page_index": 0, "page_label": "5",
-             "text": text},
+            {
+                "seq": 0,
+                "kind": "footnote",
+                "page_index": 0,
+                "page_label": "5",
+                "text": text,
+            },
         ],
     )
     store = Store(project)

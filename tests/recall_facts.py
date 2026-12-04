@@ -53,12 +53,18 @@ def seed(project: Project) -> list[Fact]:
         agent="critic",
     )
     cs.resolve_objection(
-        "O1", "dismissed", "fine, don't raise it again",
-        writer_utterance="O1 is fine, don't raise it again", agent="critic",
+        "O1",
+        "dismissed",
+        "fine, don't raise it again",
+        writer_utterance="O1 is fine, don't raise it again",
+        agent="critic",
     )
     cs.resolve_objection(
-        "O2", "will_address", "I'll fix it later",
-        writer_utterance="I'll fix O2 later", agent="critic",
+        "O2",
+        "will_address",
+        "I'll fix it later",
+        writer_utterance="I'll fix O2 later",
+        agent="critic",
     )
     ks.create_node(
         title="Autonomy is rationed",

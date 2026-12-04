@@ -135,8 +135,10 @@ def format_refresh_plan(plan: RefreshPlan) -> str:
                 f"read ({'; '.join(c.reasons)})"
             )
     if plan.project_notes:
-        lines.append(f"  Project notes (relevance to the open questions): "
-                     f"{len(plan.project_notes)}")
+        lines.append(
+            f"  Project notes (relevance to the open questions): "
+            f"{len(plan.project_notes)}"
+        )
         for key, reasons in plan.project_notes:
             lines.append(f"    {key} ({'; '.join(reasons)})")
     if plan.chapters:

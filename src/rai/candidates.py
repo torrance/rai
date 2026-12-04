@@ -786,9 +786,7 @@ def _fetch_openalex_work(
             return resp.json()
     if doi and is_doi(doi):
         norm_doi = normalise_doi(doi)
-        resp = client.get(
-            f"{OPENALEX_BASE}/works/doi:{norm_doi}", params=_oa_params()
-        )
+        resp = client.get(f"{OPENALEX_BASE}/works/doi:{norm_doi}", params=_oa_params())
         if resp.status_code == 200:
             return resp.json()
     if search_query.strip():
@@ -938,10 +936,7 @@ def trace_citations(
     """Trace backward (references) and/or forward (citing) works via OpenAlex."""
     norm_dir = _norm_direction(direction)
     if not norm_dir:
-        err = (
-            f"Unknown direction {direction!r}. "
-            "Use 'backward', 'forward', or 'both'."
-        )
+        err = f"Unknown direction {direction!r}. Use 'backward', 'forward', or 'both'."
         return ToolResult(
             provenance=candidate_provenance(),
             data={"ok": False, "error": err},
@@ -1045,17 +1040,11 @@ def trace_citations(
     commitments = CommitmentsStore(project)
     try:
         backward = sorted(
-            (
-                _annotate_citation_work(w, store, commitments)
-                for w in backward_raw
-            ),
+            (_annotate_citation_work(w, store, commitments) for w in backward_raw),
             key=lambda item: int(item.get("cited_by_count") or 0),
             reverse=True,
         )
-        forward = [
-            _annotate_citation_work(w, store, commitments)
-            for w in forward_raw
-        ]
+        forward = [_annotate_citation_work(w, store, commitments) for w in forward_raw]
     finally:
         store.close()
 
@@ -1083,4 +1072,3 @@ def trace_citations(
         },
         warnings=warnings,
     )
-

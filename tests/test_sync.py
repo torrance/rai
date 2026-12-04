@@ -59,9 +59,7 @@ def test_your_edit_and_a_newer_template_conflict(project, newer_template):
 
 def test_a_model_change_updates_only_the_model_line_of_an_edited_agent(project):
     add_line(assistant(project), "My own rule.")
-    add_line(
-        project.root / "rai.toml", '[models]\nresearch = "opencode-go/mine"'
-    )
+    add_line(project.root / "rai.toml", '[models]\nresearch = "opencode-go/mine"')
     project = load_project(project.root)
     result = sync_project(project)
     text = assistant(project).read_text()

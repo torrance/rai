@@ -257,8 +257,10 @@ def doctor() -> None:
                 )
                 resp.raise_for_status()
                 data = resp.json()
-                items = data if isinstance(data, list) else (
-                    data.get("data") or data.get("models") or []
+                items = (
+                    data
+                    if isinstance(data, list)
+                    else (data.get("data") or data.get("models") or [])
                 )
                 available = {m.get("id") for m in items if isinstance(m, dict)}
                 for stage, ref in chat_refs:
@@ -974,9 +976,10 @@ def note_add() -> None:
         )
     )
     meta, body = _parse_note(text)
-    title, abstract = str(meta.get("title") or "").strip(), str(
-        meta.get("abstract") or ""
-    ).strip()
+    title, abstract = (
+        str(meta.get("title") or "").strip(),
+        str(meta.get("abstract") or "").strip(),
+    )
     if not title or not abstract:
         typer.secho("A note needs a title and an abstract; nothing saved.", fg="red")
         raise typer.Exit(1)
@@ -1144,8 +1147,9 @@ def wrap(
 
         for ep in KnowledgeStore(project).episodes(include_superseded=True):
             if session_id and ep["session"] == session_id:
-                typer.secho(f"Session {session_id} is already recorded as "
-                            f"{ep['id']}.", fg="red")
+                typer.secho(
+                    f"Session {session_id} is already recorded as {ep['id']}.", fg="red"
+                )
                 raise typer.Exit(1)
 
     if from_session is not None:

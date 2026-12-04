@@ -132,8 +132,6 @@ def test_the_tending_prompt_gives_one_rule_about_citations():
     assert "Cite only" not in text
 
 
-
-
 def test_an_artefact_is_current_only_at_its_exact_prompt_version(monkeypatch):
     version = llm.artefact_prompt_version("unit")
     assert llm.prompt_current(version, "unit")

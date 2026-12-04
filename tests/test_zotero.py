@@ -151,9 +151,16 @@ def test_annotations_come_from_the_attachment_and_notes_from_the_item(tmp_path):
             return httpx.Response(
                 200,
                 json=[
-                    {"key": "ATT1", "data": {"itemType": "attachment", "key": "ATT1",
-                     "linkMode": "imported_file", "contentType": "application/pdf",
-                     "filename": "paper.pdf"}},
+                    {
+                        "key": "ATT1",
+                        "data": {
+                            "itemType": "attachment",
+                            "key": "ATT1",
+                            "linkMode": "imported_file",
+                            "contentType": "application/pdf",
+                            "filename": "paper.pdf",
+                        },
+                    },
                     {"key": "NOTE1", "data": {"itemType": "note", "note": "<p>Hi</p>"}},
                 ],
             )

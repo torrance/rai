@@ -117,9 +117,7 @@ class Zotero:
             if raw["data"].get("itemType") in {"attachment", "note", "annotation"}:
                 continue
             item = self._to_item(raw)
-            item.file, item.file_note, item.attachment_key = self._best_file(
-                raw["key"]
-            )
+            item.file, item.file_note, item.attachment_key = self._best_file(raw["key"])
             items.append(item)
         return items
 

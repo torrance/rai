@@ -143,9 +143,7 @@ def _cards(project: Project, store: Store) -> list[dict[str, Any]]:
 
 
 def _hashes(
-    cards: list[dict[str, Any]],
-    questions: list[tuple[str, str]],
-    project_text: str
+    cards: list[dict[str, Any]], questions: list[tuple[str, str]], project_text: str
 ) -> dict[str, str]:
     out: dict[str, str] = {}
     for c in cards:
@@ -366,9 +364,7 @@ def build_map(
         map_note is not None
         and not same_model(map_note["model"], project.models.summarising)
     )
-    prompt_changed = not store.note_prompt_current(
-        project.rel(json_path), "corpus_map"
-    )
+    prompt_changed = not store.note_prompt_current(project.rel(json_path), "corpus_map")
     theme_cache: dict[str, Any] = (
         {}
         if rebuild or model_changed or prompt_changed

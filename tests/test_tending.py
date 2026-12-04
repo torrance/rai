@@ -42,9 +42,7 @@ def test_wrap_session_records_episode_and_stages_tend_plan(
     )
     assert k1["id"] == "K1" and k2["id"] == "K2"
 
-    def fake_tend_chat(
-        project, system, user, schema, retries=1, *, stage=""
-    ):
+    def fake_tend_chat(project, system, user, schema, retries=1, *, stage=""):
         assert "tend_plan" or "operations" in str(schema)
         return {
             "operations": [
@@ -88,7 +86,7 @@ def test_wrap_session_records_episode_and_stages_tend_plan(
     brief = project.brief_path.read_text()
     # The planner's question is for the writer; it is not a memory proposal.
     assert "Pending tend proposals: 1" in brief
-    assert '<questions_for_writer' in brief and "chapter 2 centres" in brief
+    assert "<questions_for_writer" in brief and "chapter 2 centres" in brief
     assert "T1 [consolidate_nodes]" in read_notes(project, "pending_tend")
 
     # Approve T1 with edits, skip T2
@@ -161,9 +159,7 @@ def test_tend_after_refresh_stages_revise_and_cli_commands(
         sources=["writer2024"],
     )
 
-    def fake_refresh_chat(
-        project, system, user, schema, retries=1, *, stage=""
-    ):
+    def fake_refresh_chat(project, system, user, schema, retries=1, *, stage=""):
         return {
             "operations": [
                 {
@@ -401,9 +397,7 @@ def test_a_newer_proposal_about_the_same_notes_replaces_the_older(
     assert plan.next_op == 4
 
 
-def test_unreviewed_wrap_proposals_survive_a_refresh(
-    project, fake_ollama, monkeypatch
-):
+def test_unreviewed_wrap_proposals_survive_a_refresh(project, fake_ollama, monkeypatch):
     from rai import cards
 
     (project.sources_local_dir / "riders.md").write_text(SAMPLE)
@@ -870,8 +864,12 @@ def test_tend_command_and_tool_show_the_detail(project, fake_ollama, monkeypatch
 def _writer_and_agent_notes(project):
     ks = KnowledgeStore(project)
     ks.create_node(
-        title="Mine", abstract="My gist.", body="My own thought.",
-        author="writer", writer_utterance="mine", confirmed_by_writer=True,
+        title="Mine",
+        abstract="My gist.",
+        body="My own thought.",
+        author="writer",
+        writer_utterance="mine",
+        confirmed_by_writer=True,
     )
     ks.create_node(title="Theirs", abstract="An agent's gist.")
     ks.create_node(title="Another", abstract="Another agent gist.")
@@ -889,8 +887,12 @@ def test_a_writers_note_cannot_be_consolidated_by_an_agent(project, fake_ollama)
     # Merging two agent notes is unaffected; the writer may merge their own.
     assert ks.consolidate_nodes(["K2", "K3"], title="M", abstract="m.")["ok"]
     assert ks.consolidate_nodes(
-        ["K1"], title="Mine, merged", abstract="m.", author="writer",
-        writer_utterance="fold it", confirmed_by_writer=True,
+        ["K1"],
+        title="Mine, merged",
+        abstract="m.",
+        author="writer",
+        writer_utterance="fold it",
+        confirmed_by_writer=True,
     )["ok"]
 
 
@@ -904,17 +906,38 @@ def test_the_planner_is_told_who_wrote_each_note_and_cannot_touch_the_writers(
         seen.append(json.loads(user))
         return {
             "operations": [
-                {"action": "consolidate_nodes", "rationale": "r",
-                 "source_node_ids": ["K1", "K2"], "title": "Merged", "abstract": "m."},
-                {"action": "revise_node", "rationale": "r", "target_id": "K1",
-                 "title": "Retitled by the planner"},
-                {"action": "revise_node", "rationale": "r", "target_id": "K1",
-                 "abstract": "Reworded by the planner."},
-                {"action": "revise_node", "rationale": "r", "target_id": "K1",
-                 "body": "Something to add."},
-                {"action": "consolidate_nodes", "rationale": "r",
-                 "source_node_ids": ["K2", "K3"], "title": "Agents merged",
-                 "abstract": "m."},
+                {
+                    "action": "consolidate_nodes",
+                    "rationale": "r",
+                    "source_node_ids": ["K1", "K2"],
+                    "title": "Merged",
+                    "abstract": "m.",
+                },
+                {
+                    "action": "revise_node",
+                    "rationale": "r",
+                    "target_id": "K1",
+                    "title": "Retitled by the planner",
+                },
+                {
+                    "action": "revise_node",
+                    "rationale": "r",
+                    "target_id": "K1",
+                    "abstract": "Reworded by the planner.",
+                },
+                {
+                    "action": "revise_node",
+                    "rationale": "r",
+                    "target_id": "K1",
+                    "body": "Something to add.",
+                },
+                {
+                    "action": "consolidate_nodes",
+                    "rationale": "r",
+                    "source_node_ids": ["K2", "K3"],
+                    "title": "Agents merged",
+                    "abstract": "m.",
+                },
             ]
         }
 
@@ -922,8 +945,10 @@ def test_the_planner_is_told_who_wrote_each_note_and_cannot_touch_the_writers(
     TendEngine(project).plan_manual()
     authors = {n["id"]: n["author"] for n in seen[0]["active_nodes"]}
     assert authors == {"K1": "writer", "K2": "agent", "K3": "agent"}
-    ops = [(o.action, o.target_id, o.source_node_ids) for o in
-           pending_tend_plan(project).operations]
+    ops = [
+        (o.action, o.target_id, o.source_node_ids)
+        for o in pending_tend_plan(project).operations
+    ]
     # The merge and retitle of the writer's note are dropped; an addition and the
     # merge of two agent notes stay.
     assert ops == [
@@ -937,9 +962,7 @@ def test_the_planner_is_told_who_wrote_each_note_and_cannot_touch_the_writers(
     assert mine.body.startswith("My own thought.\n\n---\nAdded by tend (")
 
 
-def test_an_agent_may_archive_a_writers_note_only_on_their_say_so(
-    project, fake_ollama
-):
+def test_an_agent_may_archive_a_writers_note_only_on_their_say_so(project, fake_ollama):
     from rai.server import make_server
 
     _writer_and_agent_notes(project)

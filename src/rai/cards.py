@@ -413,10 +413,7 @@ CHECKED_FIELDS = ("claims", "concepts", "passages", "interlocutors", "original_t
 
 
 def _entry_count(output: dict[str, Any]) -> int:
-    return sum(
-        len(output.get(field, []))
-        for field in CHECKED_FIELDS
-    )
+    return sum(len(output.get(field, [])) for field in CHECKED_FIELDS)
 
 
 def _check_entries(
@@ -435,9 +432,7 @@ def _check_entries(
     return ok, dropped
 
 
-def _check_passage_quotes(
-    store: Store, source_id: int, output: dict[str, Any]
-) -> int:
+def _check_passage_quotes(store: Store, source_id: int, output: dict[str, Any]) -> int:
     dropped = 0
     kept = []
     for passage in output.get("passages", []):
@@ -722,13 +717,10 @@ def _combine_units(
     for n, batch in enumerate(batches, start=1):
         payload = json.dumps(_compact(batch), ensure_ascii=False)
         if card is None:
-            comb_user = (
-                f"{header}\n\n"
-                + render_xml_block(
-                    "unit_readings",
-                    payload,
-                    provenance=pipeline_summary_provenance(stage="reading"),
-                )
+            comb_user = f"{header}\n\n" + render_xml_block(
+                "unit_readings",
+                payload,
+                provenance=pipeline_summary_provenance(stage="reading"),
             )
             card = chat_json(
                 project,
@@ -773,9 +765,7 @@ def _read_unit(
     touches no database connection and no mutable module state.
     """
     started = time.monotonic()
-    output = chat_json(
-        project, system, user, UNIT_SCHEMA, stage="reading"
-    )
+    output = chat_json(project, system, user, UNIT_SCHEMA, stage="reading")
     return output, time.monotonic() - started
 
 

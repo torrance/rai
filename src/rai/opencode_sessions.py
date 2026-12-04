@@ -320,9 +320,7 @@ def verdict(export: dict) -> tuple[bool, bool]:
     return called_wrap(export), substantial
 
 
-def _recent_unrecorded(
-    project: Project, now: datetime | None
-) -> list[SessionInfo]:
+def _recent_unrecorded(project: Project, now: datetime | None) -> list[SessionInfo]:
     cutoff = (now or datetime.now(UTC)) - RECENT
     done = recorded_sessions(project)
     return [

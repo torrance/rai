@@ -55,8 +55,9 @@ def make_notes(project):
         body="Body two.",
         links={"nodes": ["K1"], "questions": ["q-autonomy"], "decisions": ["D1"]},
     )
-    ks.create_node(title="A thread", abstract="Loose end.", kind="thread",
-                   links={"nodes": ["K2"]})
+    ks.create_node(
+        title="A thread", abstract="Loose end.", kind="thread", links={"nodes": ["K2"]}
+    )
     return ks
 
 
@@ -108,8 +109,13 @@ def test_each_active_note_gets_a_file_with_wikilinks_and_evidence(project, fake_
 def test_your_own_notes_come_first_in_the_index(project, fake_ollama):
     ks = KnowledgeStore(project)
     ks.create_node(title="Agent note", abstract="a.")
-    ks.create_node(title="Mine", abstract="m.", author="writer",
-                   writer_utterance="mine", confirmed_by_writer=True)
+    ks.create_node(
+        title="Mine",
+        abstract="m.",
+        author="writer",
+        writer_utterance="mine",
+        confirmed_by_writer=True,
+    )
     render_memory(project)
     index = (memory_dir(project) / "index.md").read_text()
     assert index.index("[[K2 - Mine]]") < index.index("[[K1 - Agent note]]")

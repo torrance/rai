@@ -101,9 +101,7 @@ def need_model_key(project: Project, *stages: str) -> None:
     """
     non_chat = [stage for stage in stages if stage not in CHAT_STAGES]
     if non_chat:
-        raise ValueError(
-            f"need_model_key applies only to chat stages; got {non_chat}"
-        )
+        raise ValueError(f"need_model_key applies only to chat stages; got {non_chat}")
     if stages and not opencode_go_key():
         pytest.skip(
             f"OpenCode Go is needed for {', '.join(stages)}; set "

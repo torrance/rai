@@ -22,33 +22,76 @@ from rai.opencode_sessions import (
 
 def list_fixture(project):
     return [
-        {"id": "ses_b", "title": "Deactivation", "updated": 1764590000000,
-         "created": 1764580000000, "projectId": "p1", "directory": str(project.root)},
-        {"id": "ses_x", "title": "Other project", "updated": "2026-12-01T09:00:00Z",
-         "created": "2026-12-01T08:00:00Z", "projectId": "p2",
-         "directory": "/elsewhere"},
+        {
+            "id": "ses_b",
+            "title": "Deactivation",
+            "updated": 1764590000000,
+            "created": 1764580000000,
+            "projectId": "p1",
+            "directory": str(project.root),
+        },
+        {
+            "id": "ses_x",
+            "title": "Other project",
+            "updated": "2026-12-01T09:00:00Z",
+            "created": "2026-12-01T08:00:00Z",
+            "projectId": "p2",
+            "directory": "/elsewhere",
+        },
     ]
 
 
 def export_fixture(project):
     return {
-        "info": {"id": "ses_b", "projectID": "p1", "agent": "peer", "cost": 0,
-                 "tokens": {}, "outcome": "", "time": {"created": 1764580000000},
-                 "title": "Deactivation", "location": str(project.root)},
+        "info": {
+            "id": "ses_b",
+            "projectID": "p1",
+            "agent": "peer",
+            "cost": 0,
+            "tokens": {},
+            "outcome": "",
+            "time": {"created": 1764580000000},
+            "title": "Deactivation",
+            "location": str(project.root),
+        },
         "messages": [
-            {"id": "m1", "time": {"created": 1764580000000}, "type": "user",
-             "text": "Let's drop the Weber comparison from chapter 2.", "files": []},
-            {"id": "m2", "time": {"created": 1764580005000}, "type": "assistant",
-             "agent": "peer", "model": {"id": "m", "providerID": "p"},
-             "content": [
-                 {"type": "text", "text": "Recorded.", "native": {}},
-                 {"type": "tool", "id": "t1", "name": "rai_record_decision",
-                  "executed": True, "native": {}, "state": {}, "time": {}},
-             ],
-             "finish": "stop", "rawFinish": "", "cost": 0, "tokens": {}},
+            {
+                "id": "m1",
+                "time": {"created": 1764580000000},
+                "type": "user",
+                "text": "Let's drop the Weber comparison from chapter 2.",
+                "files": [],
+            },
+            {
+                "id": "m2",
+                "time": {"created": 1764580005000},
+                "type": "assistant",
+                "agent": "peer",
+                "model": {"id": "m", "providerID": "p"},
+                "content": [
+                    {"type": "text", "text": "Recorded.", "native": {}},
+                    {
+                        "type": "tool",
+                        "id": "t1",
+                        "name": "rai_record_decision",
+                        "executed": True,
+                        "native": {},
+                        "state": {},
+                        "time": {},
+                    },
+                ],
+                "finish": "stop",
+                "rawFinish": "",
+                "cost": 0,
+                "tokens": {},
+            },
             {"id": "m3", "time": {"created": 1764580006000}, "type": "idle"},
-            {"id": "m4", "time": {"created": 1764580007000}, "type": "system",
-             "text": "system noise"},
+            {
+                "id": "m4",
+                "time": {"created": 1764580007000},
+                "type": "system",
+                "text": "system noise",
+            },
         ],
     }
 
@@ -59,9 +102,9 @@ class FakeOpenCode:
     def __init__(self, monkeypatch, project, *, listing=None, exports=None, fail=None):
         self.calls: list[list[str]] = []
         self.listing = listing if listing is not None else list_fixture(project)
-        self.exports = exports if exports is not None else {
-            "ses_b": export_fixture(project)
-        }
+        self.exports = (
+            exports if exports is not None else {"ses_b": export_fixture(project)}
+        )
         self.fail = fail
         monkeypatch.setattr(oc, "_find_binary", lambda: "/usr/bin/opencode")
         monkeypatch.setattr(oc.subprocess, "run", self.run)
@@ -109,8 +152,11 @@ def test_sessions_are_listed_and_filtered_to_this_project(project, monkeypatch):
 def test_the_most_recently_updated_session_comes_first(project, monkeypatch):
     listing = [
         {"id": "old", "updated": 1000, "directory": str(project.root)},
-        {"id": "new", "updated": "2026-12-01T00:00:00Z",
-         "directory": str(project.root)},
+        {
+            "id": "new",
+            "updated": "2026-12-01T00:00:00Z",
+            "directory": str(project.root),
+        },
         {"id": "undated", "directory": str(project.root)},
     ]
     FakeOpenCode(monkeypatch, project, listing=listing)
@@ -137,8 +183,14 @@ def test_export_turns_keeps_the_conversation_and_marks_tool_calls(project):
     nested = {"messages": [{"type": "user", "data": {"text": "Hello"}}]}
     assert export_turns(nested)[0].text == "Hello"
     # Empty turns, and anything else, are skipped.
-    quiet = {"messages": [{"type": "user", "text": "  "}, {"type": "idle"},
-                          {"type": "assistant", "content": []}, "junk"]}
+    quiet = {
+        "messages": [
+            {"type": "user", "text": "  "},
+            {"type": "idle"},
+            {"type": "assistant", "content": []},
+            "junk",
+        ]
+    }
     assert export_turns(quiet) == []
 
 
@@ -149,12 +201,17 @@ def test_a_wrap_is_recognised_by_the_tool_call(project):
         {"type": "tool", "id": "t2", "name": "rai_wrap_session", "state": {}}
     )
     assert called_wrap(data) is True
-    bare = {"messages": [{"type": "assistant",
-                          "content": [{"name": "wrap_session"}]}]}
+    bare = {"messages": [{"type": "assistant", "content": [{"name": "wrap_session"}]}]}
     assert called_wrap(bare) is True
     # Mentioning it in text is not calling it.
-    talk = {"messages": [{"type": "assistant",
-                          "content": [{"type": "text", "text": "run wrap_session"}]}]}
+    talk = {
+        "messages": [
+            {
+                "type": "assistant",
+                "content": [{"type": "text", "text": "run wrap_session"}],
+            }
+        ]
+    }
     assert called_wrap(talk) is False
 
 
@@ -215,8 +272,13 @@ def wrap(server, **extra):
     raw = anyio.run(
         lambda: server.call_tool(
             "wrap_session",
-            {"discussed": "d", "understandings": [], "left_off": "l",
-             "agent": "peer", **extra},
+            {
+                "discussed": "d",
+                "understandings": [],
+                "left_off": "l",
+                "agent": "peer",
+                **extra,
+            },
         )
     )
     return json.loads(raw.content[0].text)
@@ -257,7 +319,8 @@ def test_an_explicit_session_is_kept_and_not_marked_inferred(project, fake_ollam
 def window_session(sid, minutes_ago_start, minutes_ago_end):
     now = datetime.now(UTC)
     return oc.SessionInfo(
-        sid, sid,
+        sid,
+        sid,
         now - timedelta(minutes=minutes_ago_start),
         now - timedelta(minutes=minutes_ago_end),
         None,
@@ -286,6 +349,7 @@ def test_an_episode_inside_a_session_window_is_linked_afterwards(
     assert oc.recorded_sessions(project) == {"ses_b"}
     ep = ks.episodes()[0]
     assert ep["session"] == "ses_b" and ep["session_inferred"] is True
+
     # A second call finds nothing to do, and need not ask OpenCode at all.
     def not_asked(project):
         raise AssertionError("nothing to link: should not ask")
@@ -395,9 +459,12 @@ def test_status_open_and_wrap_link_sessions_so_a_wrapped_one_is_not_reported(
     assert out.exit_code == 0, out.output
     assert "ended without /wrap" not in out.output
     assert KnowledgeStore(project).node("K1").session == "ses_wrapped"
-    assert "Session: ses_wrapped (inferred)" in runner.invoke(
-        app, ["--project", str(project.root), "show", "sessions"]
-    ).output
+    assert (
+        "Session: ses_wrapped (inferred)"
+        in runner.invoke(
+            app, ["--project", str(project.root), "show", "sessions"]
+        ).output
+    )
 
     # `rai open` links too (and asks for no export).
     KnowledgeStore(project).record_episode("d2", [], "l", agent="peer", replaces="K1")
@@ -416,9 +483,7 @@ def test_status_open_and_wrap_link_sessions_so_a_wrapped_one_is_not_reported(
     assert out.exit_code == 1 and "already recorded as" in out.output
 
 
-def test_the_show_sessions_line_is_absent_for_an_unlinked_episode(
-    project, fake_ollama
-):
+def test_the_show_sessions_line_is_absent_for_an_unlinked_episode(project, fake_ollama):
     from rai.notes import read_notes
 
     ks = KnowledgeStore(project)
@@ -448,17 +513,33 @@ def make_export(sid, user_texts, *, wrapped=False, project=None):
     messages = []
     for n, text in enumerate(user_texts):
         messages.append({"id": f"u{n}", "type": "user", "text": text})
-        messages.append({"id": f"a{n}", "type": "assistant", "agent": "peer",
-                         "content": [{"type": "text", "text": f"Reply {n}."}]})
+        messages.append(
+            {
+                "id": f"a{n}",
+                "type": "assistant",
+                "agent": "peer",
+                "content": [{"type": "text", "text": f"Reply {n}."}],
+            }
+        )
     if wrapped:
-        messages.append({"id": "w", "type": "assistant", "content": [
-            {"type": "tool", "id": "t", "name": "rai_wrap_session"}]})
+        messages.append(
+            {
+                "id": "w",
+                "type": "assistant",
+                "content": [{"type": "tool", "id": "t", "name": "rai_wrap_session"}],
+            }
+        )
     return {"info": {"id": sid, "title": sid}, "messages": messages}
 
 
 def session(project, sid, updated, title=None):
-    return {"id": sid, "title": title or sid, "updated": updated,
-            "created": updated - 600000, "directory": str(project.root)}
+    return {
+        "id": sid,
+        "title": title or sid,
+        "updated": updated,
+        "created": updated - 600000,
+        "directory": str(project.root),
+    }
 
 
 # Epoch milliseconds, newest first.
@@ -475,9 +556,7 @@ REPLY = {
 
 
 def recovering(monkeypatch):
-    monkeypatch.setattr(
-        "rai.wrap_recover.chat_json", lambda *a, **k: REPLY
-    )
+    monkeypatch.setattr("rai.wrap_recover.chat_json", lambda *a, **k: REPLY)
 
 
 def wrap_cli(project, *args):
@@ -506,9 +585,9 @@ def test_a_session_already_recorded_is_refused(project, fake_ollama, monkeypatch
     assert len(KnowledgeStore(project).episodes()) == 1
     # Superseded episodes count too: the session was recorded once.
     KnowledgeStore(project).archive_node("K1")
-    assert "already recorded as K1" in wrap_cli(
-        project, "--from-session", "ses_b"
-    ).output
+    assert (
+        "already recorded as K1" in wrap_cli(project, "--from-session", "ses_b").output
+    )
 
 
 def test_a_session_that_ran_wrap_is_refused_unless_forced(
@@ -541,8 +620,10 @@ def test_latest_skips_wrapped_trivial_and_recorded_sessions(
     ]
     exports = {
         "ses_wrapped": make_export("ses_wrapped", ["a", "b"], wrapped=True),
-        "ses_empty": {"info": {"id": "ses_empty"}, "messages": [
-            {"type": "idle"}]},  # no user turn
+        "ses_empty": {
+            "info": {"id": "ses_empty"},
+            "messages": [{"type": "idle"}],
+        },  # no user turn
         "ses_wanted": make_export("ses_wanted", ["Let's think.", "More."]),
         "ses_older": make_export("ses_older", ["Older.", "And more."]),
     }
@@ -577,8 +658,9 @@ def test_an_export_file_works_with_from_file_and_names_its_session(
 def test_exactly_one_source_must_be_given(project, tmp_path):
     neither = wrap_cli(project)
     assert neither.exit_code == 1 and "exactly one" in neither.output
-    both = wrap_cli(project, "--from-file", str(tmp_path / "x"),
-                    "--from-session", "latest")
+    both = wrap_cli(
+        project, "--from-file", str(tmp_path / "x"), "--from-session", "latest"
+    )
     assert both.exit_code == 1 and "exactly one" in both.output
 
 
@@ -595,8 +677,12 @@ def make_listing(project):
             session(project, "ses_new", T0 + 3000, "Fresh"),
             session(project, "ses_wrapped", T0 + 2000, "Wrapped"),
             session(project, "ses_smoke", T0 + 1000, "Smoke test"),
-            session(project, "ses_old", int((NOW.timestamp() - 40 * 86400) * 1000),
-                    "Too old"),
+            session(
+                project,
+                "ses_old",
+                int((NOW.timestamp() - 40 * 86400) * 1000),
+                "Too old",
+            ),
         ],
         "exports": {
             "ses_new": make_export("ses_new", ["First thought.", "Second thought."]),

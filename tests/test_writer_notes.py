@@ -79,8 +79,9 @@ def test_agents_may_add_to_a_writers_note_but_not_rewrite_its_abstract(
     )["data"]["id"]
     ks = KnowledgeStore(project)
 
-    refused = call(server, "revise_note", note_id=made, abstract="Agent's gist.",
-                   agent="critic")
+    refused = call(
+        server, "revise_note", note_id=made, abstract="Agent's gist.", agent="critic"
+    )
     assert refused["data"]["ok"] is False
     assert "writer's own note" in refused["data"]["error"]
     assert ks.node(made).abstract == "My gist."
@@ -97,8 +98,14 @@ def test_agents_may_add_to_a_writers_note_but_not_rewrite_its_abstract(
     assert node.author == "writer" and node.provenance.voice == "writer"
     assert node.recorded_by == "critic" and "Agent aside." in node.body
 
-    told = call(server, "revise_note", note_id=made, abstract="Sharper gist.",
-                writer_utterance="make the gist sharper", agent="peer")
+    told = call(
+        server,
+        "revise_note",
+        note_id=made,
+        abstract="Sharper gist.",
+        writer_utterance="make the gist sharper",
+        agent="peer",
+    )
     assert told["data"]["ok"]
     node = ks.node(made)
     assert node.abstract == "Sharper gist." and node.writer_utterance == (
@@ -170,15 +177,20 @@ def test_sources_local_writer_notes_are_served_in_the_writers_voice(
     assert by_source["book"]["voice"] == "source_author"
     assert "mixed sources" in res["provenance"]["warning"]
 
-    only = call(server, "search_passages", query="flexibility illusory",
-                sources=["fieldnotes"])
+    only = call(
+        server, "search_passages", query="flexibility illusory", sources=["fieldnotes"]
+    )
     assert only["provenance"]["origin"] == "writer_prose"
     assert only["provenance"]["voice"] == "writer"
 
     read = call(server, "read_location", source="fieldnotes", location="seq:1")
     assert read["provenance"]["origin"] == "writer_prose"
-    verified = call(server, "verify_quote", source="fieldnotes",
-                    quote="flexibility is largely illusory")
+    verified = call(
+        server,
+        "verify_quote",
+        source="fieldnotes",
+        quote="flexibility is largely illusory",
+    )
     assert verified["provenance"]["voice"] == "writer"
     book = call(server, "read_location", source="book", location="seq:1")
     assert book["provenance"]["voice"] == "source_author"
@@ -246,8 +258,9 @@ def test_rai_note_add_edit_and_archive(project, fake_ollama, tmp_path, monkeypat
 
     # An agent's note the writer edits becomes theirs.
     server = make_server(project)
-    agent_note = call(server, "save_note", title="Agentic", abstract="Old gist.",
-                      agent="peer")["data"]["id"]
+    agent_note = call(
+        server, "save_note", title="Agentic", abstract="Old gist.", agent="peer"
+    )["data"]["id"]
     monkeypatch.setenv(
         "EDITOR", _editor(tmp_path, "text = text.replace('Old gist.', 'My gist.')")
     )
@@ -294,13 +307,23 @@ def test_an_agent_cannot_replace_or_retitle_a_writers_note(project, fake_ollama)
     made = _writers_note(server)
     ks = KnowledgeStore(project)
 
-    replaced = call(server, "revise_note", note_id=made,
-                    title="Agent title", body="Entirely written by the agent.",
-                    agent="peer")["data"]
+    replaced = call(
+        server,
+        "revise_note",
+        note_id=made,
+        title="Agent title",
+        body="Entirely written by the agent.",
+        agent="peer",
+    )["data"]
     assert replaced["ok"] is False and "title and abstract" in replaced["error"]
 
-    rewritten = call(server, "revise_note", note_id=made,
-                     body="Entirely written by the agent.", agent="peer")["data"]
+    rewritten = call(
+        server,
+        "revise_note",
+        note_id=made,
+        body="Entirely written by the agent.",
+        agent="peer",
+    )["data"]
     assert rewritten["ok"] is False and "not rewrite or replace" in rewritten["error"]
     node = ks.node(made)
     assert node.body == "My thought." and node.title == "Mine"
@@ -312,11 +335,21 @@ def test_an_agent_may_append_to_a_writers_note_and_is_named_for_it(
     server = make_server(project)
     made = _writers_note(server)
     ks = KnowledgeStore(project)
-    ok = call(server, "revise_note", note_id=made,
-              body="My thought.\n\nA relevant source is smith2020.", agent="peer")
+    ok = call(
+        server,
+        "revise_note",
+        note_id=made,
+        body="My thought.\n\nA relevant source is smith2020.",
+        agent="peer",
+    )
     assert ok["data"]["ok"]
-    call(server, "revise_note", note_id=made,
-         body=ks.node(made).body + "\n\nAnd a counter-example.", agent="critic")
+    call(
+        server,
+        "revise_note",
+        note_id=made,
+        body=ks.node(made).body + "\n\nAnd a counter-example.",
+        agent="critic",
+    )
     node = ks.node(made)
     assert node.body.startswith("My thought.\n\n---\nAdded by peer (")
     assert "A relevant source is smith2020." in node.body
@@ -339,17 +372,29 @@ def test_an_agent_may_append_to_a_writers_note_and_is_named_for_it(
 def test_the_writer_can_still_rewrite_their_own_note(project, fake_ollama):
     server = make_server(project)
     made = _writers_note(server)
-    done = call(server, "revise_note", note_id=made, title="Retitled",
-                body="Rewritten by me.", writer_utterance="rewrite it so",
-                agent="peer")["data"]
+    done = call(
+        server,
+        "revise_note",
+        note_id=made,
+        title="Retitled",
+        body="Rewritten by me.",
+        writer_utterance="rewrite it so",
+        agent="peer",
+    )["data"]
     assert done["ok"]
     node = KnowledgeStore(project).node(made)
     assert node.title == "Retitled" and node.body == "Rewritten by me."
 
 
 def _agents_note(server):
-    return call(server, "save_note", title="Agentic", abstract="Old gist.",
-                body="Agent text.", agent="peer")["data"]["id"]
+    return call(
+        server,
+        "save_note",
+        title="Agentic",
+        abstract="Old gist.",
+        body="Agent text.",
+        agent="peer",
+    )["data"]["id"]
 
 
 def test_a_thin_yes_endorses_an_agents_note_without_making_it_theirs(
@@ -357,8 +402,14 @@ def test_a_thin_yes_endorses_an_agents_note_without_making_it_theirs(
 ):
     server = make_server(project)
     made = _agents_note(server)
-    done = call(server, "revise_note", note_id=made, abstract="Tighter gist.",
-                writer_utterance="yes, update it", agent="peer")["data"]
+    done = call(
+        server,
+        "revise_note",
+        note_id=made,
+        abstract="Tighter gist.",
+        writer_utterance="yes, update it",
+        agent="peer",
+    )["data"]
     assert done["ok"]
     node = KnowledgeStore(project).node(made)
     assert node.author == "peer" and node.confirmed_by_writer
@@ -379,12 +430,19 @@ def test_ownership_moves_only_on_an_explicit_request_with_their_words(
 ):
     server = make_server(project)
     made = _agents_note(server)
-    refused = call(server, "revise_note", note_id=made, make_writer_note=True,
-                   agent="peer")["data"]
+    refused = call(
+        server, "revise_note", note_id=made, make_writer_note=True, agent="peer"
+    )["data"]
     assert refused["ok"] is False and "writer_utterance" in refused["error"]
     assert KnowledgeStore(project).node(made).author == "peer"
-    done = call(server, "revise_note", note_id=made, make_writer_note=True,
-                writer_utterance="that's my idea, keep it as mine", agent="peer")
+    done = call(
+        server,
+        "revise_note",
+        note_id=made,
+        make_writer_note=True,
+        writer_utterance="that's my idea, keep it as mine",
+        agent="peer",
+    )
     assert done["data"]["ok"]
     node = KnowledgeStore(project).node(made)
     assert (node.author, node.provenance.voice) == ("writer", "writer")
@@ -397,10 +455,20 @@ def test_the_writers_notes_have_their_own_block_in_the_briefing(project, fake_ol
 
     server = make_server(project)
     mine = _writers_note(server)
-    call(server, "revise_note", note_id=mine,
-         body="My thought.\n\nA source: smith2020.", agent="peer")
-    call(server, "save_note", title="Agent synthesis", abstract="An agent's gist.",
-         agent="peer")
+    call(
+        server,
+        "revise_note",
+        note_id=mine,
+        body="My thought.\n\nA source: smith2020.",
+        agent="peer",
+    )
+    call(
+        server,
+        "save_note",
+        title="Agent synthesis",
+        abstract="An agent's gist.",
+        agent="peer",
+    )
     brief = build_brief(project)
     root = ET.fromstring(brief)
     children = {c.tag: c for c in root}
@@ -438,8 +506,13 @@ def test_the_writers_notes_outlast_agent_notes_when_the_briefing_is_squeezed(
     for i in range(40):
         ks.create_node(title=f"Agent note {i}", abstract=gist)
     for i in range(5):
-        ks.create_node(title=f"My idea {i}", abstract=gist, author="writer",
-                       writer_utterance="mine", confirmed_by_writer=True)
+        ks.create_node(
+            title=f"My idea {i}",
+            abstract=gist,
+            author="writer",
+            writer_utterance="mine",
+            confirmed_by_writer=True,
+        )
     full = build_brief(project)
     assert full.count("My idea ") == 5 and full.count("Agent note ") == 8
     # Squeeze: the agent's notes give way first.
@@ -458,8 +531,11 @@ def test_the_writers_notes_outlast_agent_notes_when_the_briefing_is_squeezed(
 def test_recovered_understandings_name_who_attributed_them(project, fake_ollama):
     ks = KnowledgeStore(project)
     ks.record_episode(
-        "Recovered", [{"text": "Rationing of autonomy", "author": "writer"}], "Left.",
-        author="pipeline", recorded_by="wrap_recover",
+        "Recovered",
+        [{"text": "Rationing of autonomy", "author": "writer"}],
+        "Left.",
+        author="pipeline",
+        recorded_by="wrap_recover",
     )
     brief = build_brief(project)
     inner = brief.split("<writer_understandings", 1)[1].split(">", 1)[0]

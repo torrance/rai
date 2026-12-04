@@ -187,8 +187,7 @@ def test_search_can_be_restricted_and_balanced_across_sources(project, fake_olla
         "and workers organise around scheduling and pay.\n"
     )
     (project.sources_local_dir / "other.md.yaml").write_text(
-        "title: Other work\nauthors: [B. Writer]\nyear: 2023\n"
-        "cite_key: other2023\n"
+        "title: Other work\nauthors: [B. Writer]\nyear: 2023\ncite_key: other2023\n"
     )
     ingest_local(project, say=lambda _: None)
     store = Store(project)
@@ -423,9 +422,7 @@ def test_embedding_status_on_empty_index_is_read_only(project):
 
 def test_embedding_settings_can_change_before_ingest(project):
     store = Store(project)
-    store.check_embedding_model(
-        project.models.embedding, project.models.embedding_dims
-    )
+    store.check_embedding_model(project.models.embedding, project.models.embedding_dims)
     store.check_embedding_model(project.models.embedding, 8)
     store.close()
 
@@ -619,8 +616,7 @@ def test_removed_source_cleans_up_cards_notes_and_index(project, fake_ollama):
     )
     store = Store(project)
     assert all(
-        store.note(project.rel(path)) is None
-        for path in (c_json, p_json, n_json)
+        store.note(project.rel(path)) is None for path in (c_json, p_json, n_json)
     )
     store.close()
 
@@ -658,9 +654,10 @@ def test_content_change_with_a_new_key_moves_the_card(project, fake_ollama):
     assert not old_card.exists() and not old_note.exists()
     assert not old_card_js.exists() and not old_note_js.exists()
     assert "cite_key: writer2024new" in card_path(project, "writer2024new").read_text()
-    assert "cite_key: writer2024new" in project_note_path(
-        project, "writer2024new"
-    ).read_text()
+    assert (
+        "cite_key: writer2024new"
+        in project_note_path(project, "writer2024new").read_text()
+    )
     assert (
         read_json(card_json_path(project, "writer2024new"))["cite_key"]
         == "writer2024new"

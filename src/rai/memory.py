@@ -963,8 +963,7 @@ class CommitmentsStore:
                 events,
                 "O",
                 predicate=lambda e: (
-                    e.get("entity") == "anchor"
-                    and e.get("event") == "raise_objection"
+                    e.get("entity") == "anchor" and e.get("event") == "raise_objection"
                 ),
             )
             paras = str(item.get("paras", "")).strip()
@@ -1001,9 +1000,7 @@ class CommitmentsStore:
         if status not in OBJECTION_STATUSES:
             return {"error": f"status must be one of {', '.join(OBJECTION_STATUSES)}"}
         state = {
-            k: v
-            for k, v in self._anchors_state().items()
-            if v.kind == "objection"
+            k: v for k, v in self._anchors_state().items() if v.kind == "objection"
         }
         current = state.get(oid.strip().upper())
         if current is None:
@@ -1028,9 +1025,7 @@ class CommitmentsStore:
         )
         return {"ok": True, "id": current.id, "status": status}
 
-    def list_objections(
-        self, file: str = "", status: str = ""
-    ) -> list[dict[str, Any]]:
+    def list_objections(self, file: str = "", status: str = "") -> list[dict[str, Any]]:
         rel = draft_rel(self.project, file) if file else ""
         out: list[dict[str, Any]] = []
         for item in self._anchors_state().values():
@@ -1543,9 +1538,9 @@ def _normalise_citations(
         resolved_ckey = ckey or skey
         quote = str(entry.get("quote", "")).strip()
         loc = str(entry.get("loc") or entry.get("location") or "").strip()
-        raw_match = str(
-            entry.get("match_note") or entry.get("verified") or ""
-        ).strip().lower()
+        raw_match = (
+            str(entry.get("match_note") or entry.get("verified") or "").strip().lower()
+        )
         if raw_match in NODE_VERIFIED:
             match_note = raw_match
         else:
@@ -1806,8 +1801,7 @@ class KnowledgeStore:
                 if "author" in event:
                     auth = _authorship(event)
                     by_writer = (
-                        auth["author"] == Author.WRITER
-                        and auth["confirmed_by_writer"]
+                        auth["author"] == Author.WRITER and auth["confirmed_by_writer"]
                     )
                     if by_writer:
                         # The writer revised it, so it is now theirs.
@@ -1896,9 +1890,7 @@ class KnowledgeStore:
             items = [n for n in items if n.kind.value == k_norm]
         if source:
             items = [
-                n
-                for n in items
-                if source in n.sources or wanted_skey in n.source_keys
+                n for n in items if source in n.sources or wanted_skey in n.source_keys
             ]
         items.sort(
             key=lambda n: (n.revised, int(n.id[1:]) if n.id[1:].isdigit() else 0),
@@ -2053,9 +2045,7 @@ class KnowledgeStore:
                 author=Author.HARNESS.value,
                 recorded_by="rollup",
             )
-            results.append(
-                {**res, "month": label, "superseded": [n.id for n in nodes]}
-            )
+            results.append({**res, "month": label, "superseded": [n.id for n in nodes]})
         return results
 
     def create_node(
@@ -2309,8 +2299,7 @@ class KnowledgeStore:
                 addition = body_value[len(current.body) :].strip()
                 who = recorded_by or author
                 body_value = (
-                    f"{current.body}\n\n---\nAdded by {who} ({now()[:10]}):\n"
-                    f"{addition}"
+                    f"{current.body}\n\n---\nAdded by {who} ({now()[:10]}):\n{addition}"
                 ).strip()
         if not new_title:
             return {"ok": False, "error": "A knowledge node needs a title."}
@@ -2690,9 +2679,7 @@ def _upsert_node_row(
         rowid = int(existing["rowid"])
         stale = blob is None and existing["embed_hash"] != ehash
         stored_blob = (
-            blob
-            if blob is not None
-            else (None if stale else existing["embedding"])
+            blob if blob is not None else (None if stale else existing["embedding"])
         )
         store.conn.execute(
             "UPDATE knowledge_nodes SET node_id=?, kind=?, title=?, abstract=?, "
@@ -2841,9 +2828,7 @@ def sync_knowledge_index(
             active_store.close()
 
 
-def knowledge_index_problem(
-    project: Project, store: Store | None = None
-) -> str:
+def knowledge_index_problem(project: Project, store: Store | None = None) -> str:
     owns = store is None
     active_store = store or Store(project)
     try:
@@ -2993,9 +2978,7 @@ def _fallback_search(
     terms = [t for t in re.findall(r"\w+", query.lower()) if len(t) > 1]
     scored = []
     for node in nodes:
-        words = re.findall(
-            r"\w+", f"{node.title} {node.abstract} {node.body}".lower()
-        )
+        words = re.findall(r"\w+", f"{node.title} {node.abstract} {node.body}".lower())
         score = sum(words.count(term) for term in terms)
         if score:
             scored.append((score, node))

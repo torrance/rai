@@ -35,9 +35,7 @@ def opencode_reply(text: str) -> Response:
 def test_payload_uses_response_format_and_temperature():
     messages = [{"role": "user", "content": "hi"}]
     schema = {"type": "object"}
-    payload = llm._payload(
-        parse_ref("opencode-go/remote"), messages, schema, 0.2
-    )
+    payload = llm._payload(parse_ref("opencode-go/remote"), messages, schema, 0.2)
     assert payload["response_format"]["json_schema"]["schema"] == schema
     assert payload["temperature"] == 0.2
     assert "format" not in payload and "think" not in payload
@@ -45,9 +43,10 @@ def test_payload_uses_response_format_and_temperature():
 
 
 def test_usage_reads_the_opencode_shape():
-    assert llm._usage(
-        {"usage": {"prompt_tokens": 5, "completion_tokens": 7}}
-    ) == {"prompt_tokens": 5, "completion_tokens": 7}
+    assert llm._usage({"usage": {"prompt_tokens": 5, "completion_tokens": 7}}) == {
+        "prompt_tokens": 5,
+        "completion_tokens": 7,
+    }
     assert llm._usage({"usage": None}) == {}
     assert llm._usage({}) == {}
 
@@ -341,9 +340,7 @@ def test_chat_json_rejects_a_non_object_without_retrying(project, monkeypatch):
     with pytest.raises(
         llm.LLMError, match="did not return a JSON object: expected a JSON object"
     ):
-        llm.chat_json(
-            project, "s", "u", {"type": "object"}, retries=0, stage="reading"
-        )
+        llm.chat_json(project, "s", "u", {"type": "object"}, retries=0, stage="reading")
 
 
 def test_chat_json_accepts_a_fenced_reply(project, monkeypatch):
@@ -368,9 +365,7 @@ def test_chat_json_strips_think_tags_and_prose_around_json(project, monkeypatch)
         '```json\n{"a": 2, "items": ["x"]}\n```\n'
         "Hope that helps."
     )
-    monkeypatch.setattr(
-        llm, "_post", lambda p, payload, stage: opencode_reply(messy)
-    )
+    monkeypatch.setattr(llm, "_post", lambda p, payload, stage: opencode_reply(messy))
     assert llm.chat_json(project, "s", "u", {"type": "object"}, stage="reading") == {
         "a": 2,
         "items": ["x"],
@@ -411,9 +406,7 @@ def _recording_client(monkeypatch, vectors):
             request = httpx.Request("POST", url)
             body = {
                 "embeddings": vectors,
-                "data": [
-                    {"index": i, "embedding": v} for i, v in enumerate(vectors)
-                ],
+                "data": [{"index": i, "embedding": v} for i, v in enumerate(vectors)],
             }
             return httpx.Response(200, json=body, request=request)
 

@@ -22,9 +22,7 @@ def call(server, name, **arguments):
 
 
 def lines(project):
-    return [
-        json.loads(x) for x in usage.log_path(project).read_text().splitlines()
-    ]
+    return [json.loads(x) for x in usage.log_path(project).read_text().splitlines()]
 
 
 def test_every_tool_call_leaves_a_line_without_its_arguments(project, fake_ollama):
@@ -70,8 +68,10 @@ NOW = datetime(2026, 12, 1, tzinfo=UTC)
 
 def at(days_ago=0, hours=0, minutes=0, seconds=0):
     """A timestamp, as the log writes it."""
-    when = NOW - timedelta(days=days_ago) + timedelta(
-        hours=hours, minutes=minutes, seconds=seconds
+    when = (
+        NOW
+        - timedelta(days=days_ago)
+        + timedelta(hours=hours, minutes=minutes, seconds=seconds)
     )
     return when.replace(microsecond=0).isoformat()
 
@@ -104,10 +104,17 @@ def test_calls_are_attributed_to_the_opencode_session_whose_window_holds_them(
             # One server process made all of these, for two different sessions.
             {"ts": at(2, hours=10, minutes=5), "tool": "read_note", "process": "p"},
             {"ts": at(2, hours=10, minutes=6), "tool": "search_notes", "process": "p"},
-            {"ts": at(2, hours=10, minutes=31), "tool": "read_notes",
-             "process": "p", "what": "notes"},  # 1 min after A's last update
-            {"ts": at(2, hours=14, minutes=1), "tool": "search_passages",
-             "process": "p"},
+            {
+                "ts": at(2, hours=10, minutes=31),
+                "tool": "read_notes",
+                "process": "p",
+                "what": "notes",
+            },  # 1 min after A's last update
+            {
+                "ts": at(2, hours=14, minutes=1),
+                "tool": "search_passages",
+                "process": "p",
+            },
             {"ts": at(2, hours=14, minutes=2), "tool": "read_note", "process": "p"},
             # Between the two sessions, and long before either.
             {"ts": at(2, hours=12), "tool": "read_note", "process": "p"},
@@ -152,8 +159,10 @@ def test_the_server_process_is_not_a_session(project, monkeypatch):
     ts = (start + timedelta(minutes=10)).isoformat()
     write_log(
         project,
-        [{"ts": ts, "tool": "read_note", "process": "a"},
-         {"ts": ts, "tool": "read_note", "process": "b"}],
+        [
+            {"ts": ts, "tool": "read_note", "process": "a"},
+            {"ts": ts, "tool": "read_note", "process": "b"},
+        ],
     )
     assert usage.usage_summary(project, now=NOW)["sessions"] == 1
 
@@ -184,9 +193,10 @@ def test_without_opencode_a_long_gap_starts_a_new_estimated_session(
     )
     assert labels == (["estimated-1", "estimated-2"], True)
     # A 31-minute gap starts one; exactly 30 does not.
-    assert usage._attribute(
-        project, [{"ts": at(1)}, {"ts": at(1, minutes=30)}]
-    )[0] == ["estimated-1", "estimated-1"]
+    assert usage._attribute(project, [{"ts": at(1)}, {"ts": at(1, minutes=30)}])[0] == [
+        "estimated-1",
+        "estimated-1",
+    ]
 
 
 def test_an_unreadable_timestamp_is_unattributed_not_a_crash(project, monkeypatch):
@@ -213,16 +223,27 @@ def test_the_summary_counts_notes_created_revised_and_consolidated_by_month(proj
     path.parent.mkdir(parents=True, exist_ok=True)
 
     def event(ts, **kw):
-        base = {"kind": "concept_note", "title": "t", "abstract": "a.", "body": "",
-                "source_keys": [], "citations": [], "links": {}}
+        base = {
+            "kind": "concept_note",
+            "title": "t",
+            "abstract": "a.",
+            "body": "",
+            "source_keys": [],
+            "citations": [],
+            "links": {},
+        }
         return json.dumps({"ts": ts, **base, **kw}) + "\n"
 
     path.write_text(
         event("2026-10-02T00:00:00+00:00", event="create", id="K1")
         + event("2026-10-09T00:00:00+00:00", event="create", id="K2")
         + event("2026-10-10T00:00:00+00:00", event="revise", id="K1")
-        + event("2026-11-01T00:00:00+00:00", event="create", id="K3",
-                supersedes=["K1", "K2"])
+        + event(
+            "2026-11-01T00:00:00+00:00",
+            event="create",
+            id="K3",
+            supersedes=["K1", "K2"],
+        )
         + event("2026-11-02T00:00:00+00:00", event="create", id="K4", kind="episode")
     )
     s = usage.usage_summary(project)
@@ -238,11 +259,19 @@ def test_the_summary_counts_notes_created_revised_and_consolidated_by_month(proj
 def test_the_summary_says_how_well_checked_claims_are_backed(project):
     cs = CommitmentsStore(project)
     for n in range(1, 4):
-        cs._append({
-            "entity": "anchor", "event": "upsert_claim", "id": f"a-c0{n}",
-            "draft_path": "drafts/a.md", "chapter": "a", "para": n,
-            "claim": f"claim {n}", "status": "unchecked", "evidence": [],
-        })
+        cs._append(
+            {
+                "entity": "anchor",
+                "event": "upsert_claim",
+                "id": f"a-c0{n}",
+                "draft_path": "drafts/a.md",
+                "chapter": "a",
+                "para": n,
+                "claim": f"claim {n}",
+                "status": "unchecked",
+                "evidence": [],
+            }
+        )
     cs.update_claim("a-c01", "supported", [{"citation": "[@x, p. 1]", "note": "n"}])
     cs.update_claim("a-c02", "partly supported", [])
     s = usage.usage_summary(project)

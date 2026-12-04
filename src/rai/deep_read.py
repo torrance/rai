@@ -387,6 +387,7 @@ def _deep_read_units(
     summaries: list[str] = []
     caveats: list[str] = []
     further: list[str] = []
+
     def read_unit(item: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
         unit = item["unit"]
         excerpt_block = render_xml_block(

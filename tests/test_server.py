@@ -51,9 +51,7 @@ def test_server_exposes_the_tools(project):
 def test_search_passages_description_names_its_scope(project):
     """A model looking for semantic search should land here, not on Zotero."""
     server = make_server(project)
-    tool = next(
-        t for t in anyio.run(server.list_tools) if t.name == "search_passages"
-    )
+    tool = next(t for t in anyio.run(server.list_tools) if t.name == "search_passages")
     description = tool.description.lower()
     assert "semantic" in description
     assert "zotero" in description
@@ -349,9 +347,7 @@ def test_wrap_session_round_trips_and_refreshes_the_briefing(project):
     )
     assert env["provenance"]["origin"] == "agent_memory"
     item = KnowledgeStore(project).episodes()[0]
-    assert item["agent"] == "peer" and item["reports"] == [
-        "reports/research/seeds.md"
-    ]
+    assert item["agent"] == "peer" and item["reports"] == ["reports/research/seeds.md"]
     brief = project.brief_path.read_text()
     assert "About to search around the second seed." in brief
 
@@ -464,8 +460,13 @@ def test_recording_a_reading_status_updates_the_briefing(project, fake_ollama):
     _library_with_a_draft(project)
     server = make_server(project)
     result = payload(
-        call(server, "set_reading_status", cite_key="writer2024", status="read",
-             writer_utterance="I've read it")
+        call(
+            server,
+            "set_reading_status",
+            cite_key="writer2024",
+            status="read",
+            writer_utterance="I've read it",
+        )
     )
     assert "error" not in result["data"]
     assert "Writer only: 1 of 1 read or studied" in _brief(project)
@@ -480,13 +481,26 @@ def test_objections_appear_and_disappear_from_the_briefing_as_they_are_recorded(
 ):
     _library_with_a_draft(project)
     server = make_server(project)
-    payload(call(server, "raise_objections", file="drafts/a.md",
-                 objections=[{"paras": "1", "summary": "weak survey"}],
-                 agent="critic"))
+    payload(
+        call(
+            server,
+            "raise_objections",
+            file="drafts/a.md",
+            objections=[{"paras": "1", "summary": "weak survey"}],
+            agent="critic",
+        )
+    )
     brief = _brief(project)
     assert '<objection id="O1"' in brief and "Unresolved objections: 1" in brief
-    payload(call(server, "resolve_objection", objection_id="O1",
-                 status="dismissed", writer_utterance="fine"))
+    payload(
+        call(
+            server,
+            "resolve_objection",
+            objection_id="O1",
+            status="dismissed",
+            writer_utterance="fine",
+        )
+    )
     brief = _brief(project)
     assert "<unresolved_objections" not in brief
     assert "Unresolved objections: 0" in brief
@@ -499,30 +513,68 @@ def test_the_reading_list_state_follows_candidate_tools(project, fake_ollama):
     server = make_server(project)
     assert not project.brief_path.exists() or "Reading list:" not in _brief(project)
     entry = {
-        "title": "Rooms", "url_or_doi": "10.1/x", "serves": "s", "claim": "c",
-        "evidence": "e", "standing": "st", "fit": "f", "read_depth": "rd",
-        "access": "a", "verdict": "read in full",
+        "title": "Rooms",
+        "url_or_doi": "10.1/x",
+        "serves": "s",
+        "claim": "c",
+        "evidence": "e",
+        "standing": "st",
+        "fit": "f",
+        "read_depth": "rd",
+        "access": "a",
+        "verdict": "read in full",
     }
-    payload(call(server, "save_candidate", agent="peer", status="shortlisted",
-                 writer_utterance="add it", **entry))
+    payload(
+        call(
+            server,
+            "save_candidate",
+            agent="peer",
+            status="shortlisted",
+            writer_utterance="add it",
+            **entry,
+        )
+    )
     assert "Reading list: 1 shortlisted, 0 on the maybe pile, 0 dismissed" in (
         _brief(project)
     )
-    payload(call(server, "decide_candidate", candidate_id="C1",
-                 decision="maybe", writer_utterance="the maybe pile"))
+    payload(
+        call(
+            server,
+            "decide_candidate",
+            candidate_id="C1",
+            decision="maybe",
+            writer_utterance="the maybe pile",
+        )
+    )
     assert "Reading list: 0 shortlisted, 1 on the maybe pile, 0 dismissed" in (
         _brief(project)
     )
     notes = call(server, "read_notes", what="candidates", status="maybe")
     assert "C1 [maybe]" in notes.content[0].text
-    others = [{**entry, "title": "Two", "url_or_doi": "10.1/y",
-               "status": "shortlisted"},
-              {**entry, "title": "Three", "url_or_doi": "10.1/z"}]
-    payload(call(server, "save_candidates", candidates=others,
-                 status="maybe", writer_utterance="the rest", agent="peer"))
+    others = [
+        {**entry, "title": "Two", "url_or_doi": "10.1/y", "status": "shortlisted"},
+        {**entry, "title": "Three", "url_or_doi": "10.1/z"},
+    ]
+    payload(
+        call(
+            server,
+            "save_candidates",
+            candidates=others,
+            status="maybe",
+            writer_utterance="the rest",
+            agent="peer",
+        )
+    )
     assert "1 shortlisted, 2 on the maybe pile, 0 dismissed" in _brief(project)
-    payload(call(server, "decide_candidate", candidate_id="C3",
-                 decision="dismissed", writer_utterance="not this one"))
+    payload(
+        call(
+            server,
+            "decide_candidate",
+            candidate_id="C3",
+            decision="dismissed",
+            writer_utterance="not this one",
+        )
+    )
     assert "1 shortlisted, 1 on the maybe pile, 1 dismissed" in _brief(project)
 
 
@@ -531,16 +583,31 @@ def test_a_claim_check_updates_the_briefing(project, fake_ollama):
 
     _library_with_a_draft(project)
     cs = CommitmentsStore(project)
-    cs._append({
-        "entity": "anchor", "event": "upsert_claim", "id": "a-c01",
-        "draft_path": "drafts/a.md", "chapter": "a", "para": 1,
-        "claim": "The survey is from 1958.", "status": "unchecked",
-        "evidence": [], "author": "pipeline",
-    })
+    cs._append(
+        {
+            "entity": "anchor",
+            "event": "upsert_claim",
+            "id": "a-c01",
+            "draft_path": "drafts/a.md",
+            "chapter": "a",
+            "para": 1,
+            "claim": "The survey is from 1958.",
+            "status": "unchecked",
+            "evidence": [],
+            "author": "pipeline",
+        }
+    )
     server = make_server(project)
-    payload(call(server, "update_claim", claim_id="a-c01", status="supported",
-                 evidence=[{"citation": "[@writer2024, para 1]", "note": "n"}],
-                 agent="peer"))
+    payload(
+        call(
+            server,
+            "update_claim",
+            claim_id="a-c01",
+            status="supported",
+            evidence=[{"citation": "[@writer2024, para 1]", "note": "n"}],
+            agent="peer",
+        )
+    )
     assert "1 supported" in _brief(project)
 
 
@@ -552,8 +619,9 @@ def test_a_failing_rebuild_never_fails_the_tool(project, fake_ollama, monkeypatc
 
     monkeypatch.setattr(brief_module, "build_brief", broken)
     server = make_server(project)
-    result = payload(call(server, "record_decision", text="Keep it",
-                          writer_utterance="keep it"))
+    result = payload(
+        call(server, "record_decision", text="Keep it", writer_utterance="keep it")
+    )
     assert result["data"]["ok"]
 
 
@@ -591,9 +659,7 @@ def test_search_passages_falls_back_to_keywords_and_says_so(
     assert any("keyword matches only" in w for w in nothing["warnings"])
 
 
-def test_search_passages_has_no_warning_when_embedding_works(
-    project, fake_ollama
-):
+def test_search_passages_has_no_warning_when_embedding_works(project, fake_ollama):
     from rai.ingest import ingest_local
 
     from .conftest import SAMPLE

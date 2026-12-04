@@ -133,9 +133,7 @@ def audit(project: Project) -> AuditReport:
 
     records: list[tuple[str, Any, str]] = []
     records += [
-        ("decision", d, d.text)
-        for d in cs.decisions_state().values()
-        if not d.revoked
+        ("decision", d, d.text) for d in cs.decisions_state().values() if not d.revoked
     ]
     records += [
         ("reading", r, f"{r.cite_key}: {r.status}") for r in cs.reading_records()

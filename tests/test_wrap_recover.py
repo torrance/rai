@@ -54,8 +54,11 @@ REPLY = {
         # Attributed to the writer, but with no words of theirs to show for it,
         # or words they never wrote: recorded as unknown.
         {"text": "Ratings matter most", "author": "writer"},
-        {"text": "Deactivation is arbitrary", "author": "writer",
-         "quote": "deactivation is completely arbitrary"},
+        {
+            "text": "Deactivation is arbitrary",
+            "author": "writer",
+            "quote": "deactivation is completely arbitrary",
+        },
     ],
     "left_off": "Redraft chapter 2 without Weber.",
     "possible_commitments": [
@@ -149,8 +152,15 @@ def test_the_wrap_command_recovers_from_a_file(
     monkeypatch.setattr("rai.wrap_recover.chat_json", fake_model(REPLY))
     out = runner.invoke(
         app,
-        ["--project", str(project.root), "wrap", "--from-file",
-         str(write(tmp_path)), "--session", "ses_1"],
+        [
+            "--project",
+            str(project.root),
+            "wrap",
+            "--from-file",
+            str(write(tmp_path)),
+            "--session",
+            "ses_1",
+        ],
     )
     assert out.exit_code == 0, out.output
     assert "Recorded K1 from 5 turns." in out.output
@@ -158,9 +168,12 @@ def test_the_wrap_command_recovers_from_a_file(
     assert "Redraft chapter 2 without Weber." in project.brief_path.read_text()
     bad = tmp_path / "empty.json"
     bad.write_text("[]")
-    assert runner.invoke(
-        app, ["--project", str(project.root), "wrap", "--from-file", str(bad)]
-    ).exit_code == 1
+    assert (
+        runner.invoke(
+            app, ["--project", str(project.root), "wrap", "--from-file", str(bad)]
+        ).exit_code
+        == 1
+    )
 
 
 def test_wrap_session_can_record_the_session_id(project, fake_ollama):

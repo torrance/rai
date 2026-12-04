@@ -316,12 +316,8 @@ def test_defaults_render_the_stage_models(project):
         "--project", ".", "serve",
     ]  # fmt: skip
     agents = project.root / ".opencode" / "agents"
-    assert f'model: "{project.models.research}"' in (
-        agents / "peer.md"
-    ).read_text()
-    assert f'model: "{project.models.sparring}"' in (
-        agents / "critic.md"
-    ).read_text()
+    assert f'model: "{project.models.research}"' in (agents / "peer.md").read_text()
+    assert f'model: "{project.models.sparring}"' in (agents / "critic.md").read_text()
     assert not (agents / "reader.md").exists()
     hook = (project.root / ".githooks" / "post-commit").read_text()
     assert f"RAI='uv run --project {cfg.HARNESS_ROOT} rai'" in hook
@@ -340,9 +336,7 @@ def test_opencode_stages_need_no_generated_provider_block(project):
     assert config["model"] == "opencode-go/local-research"
     assert "providers" not in config
     agents = project.root / ".opencode" / "agents"
-    assert 'model: "opencode-go/local-research"' in (
-        agents / "peer.md"
-    ).read_text()
+    assert 'model: "opencode-go/local-research"' in (agents / "peer.md").read_text()
     assert 'model: "opencode-go/sparring"' in (agents / "critic.md").read_text()
 
 
@@ -354,9 +348,7 @@ def test_bare_chat_refs_are_rejected(project):
 
 def test_a_bare_embedding_ref_is_an_ollama_model(project):
     add_to_rai_toml(project, '[models]\nembedding = "qwen3-embedding:0.6b"\n')
-    assert load_project(project.root).models.embedding == (
-        "qwen3-embedding:0.6b"
-    )
+    assert load_project(project.root).models.embedding == ("qwen3-embedding:0.6b")
 
 
 def test_an_all_opencode_project_needs_no_provider_blocks(project):
@@ -402,12 +394,8 @@ def test_changing_settings_then_syncing_updates_every_generated_value(project):
         "rai", "--project", ".", "serve",
     ]  # fmt: skip
     agents = project.root / ".opencode" / "agents"
-    assert 'model: "opencode-go/research-model"' in (
-        agents / "peer.md"
-    ).read_text()
-    assert 'model: "opencode-go/sparring-model"' in (
-        agents / "critic.md"
-    ).read_text()
+    assert 'model: "opencode-go/research-model"' in (agents / "peer.md").read_text()
+    assert 'model: "opencode-go/sparring-model"' in (agents / "critic.md").read_text()
     assert "RAI='rai'" in (project.root / ".githooks" / "post-commit").read_text()
     # only the model line of an agent changes; its instructions stay as they were
     assert "You are the Peer" in (agents / "peer.md").read_text()
@@ -456,9 +444,7 @@ def test_doctor_flags_project_files_that_lag_the_settings(
     project, monkeypatch, fake_http
 ):
     fake_http["/api/tags"] = {"models": [{"name": "qwen3-embedding:0.6b"}]}
-    fake_http["/v1/models"] = {
-        "data": [{"id": "test-chat"}, {"id": "qwen3.6:27b"}]
-    }
+    fake_http["/v1/models"] = {"data": [{"id": "test-chat"}, {"id": "qwen3.6:27b"}]}
     monkeypatch.setenv("OPENCODE_API_KEY", "test-key")
     add_to_rai_toml(project, '[models]\nresearch = "opencode-go/qwen3.6:27b"\n')
     out = cli(project, "doctor").output
@@ -588,7 +574,8 @@ def _older_opencode_jsonc(project):
     path = project.root / "opencode.jsonc"
     drop = ("timeout", "Long tools", "seconds. Milliseconds")
     older = "\n".join(
-        line for line in path.read_text().splitlines()
+        line
+        for line in path.read_text().splitlines()
         if not any(word in line for word in drop)
     ).replace('"codemode": false,\n', '"codemode": false\n', 1)
     path.write_text(older)

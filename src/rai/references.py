@@ -79,7 +79,7 @@ def _norm_doi(value: str) -> str:
 
 def parse_entry(raw: str) -> tuple[str, str, str]:
     """(year, doi, title fragment) of one reference."""
-    year = (m.group(1) if (m := YEAR.search(raw)) else "")
+    year = m.group(1) if (m := YEAR.search(raw)) else ""
     doi = _norm_doi(m.group(0)) if (m := DOI.search(raw)) else ""
     without_doi = DOI.sub(" ", raw)
     quoted = re.search(
@@ -315,9 +315,7 @@ def local_graph(
             # What is already in the library, then what is on the reading list,
             # then the rest; each in the order it appears in the book.
             backward.sort(
-                key=lambda b: (
-                    0 if b["in_library"] else 1 if b["candidate"] else 2,
-                )
+                key=lambda b: (0 if b["in_library"] else 1 if b["candidate"] else 2,)
             )
             backward, forward = backward[:limit], forward[:limit]
             unmatched = unmatched[:limit]

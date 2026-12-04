@@ -34,9 +34,18 @@ class FakeZotero:
     def items(self, **kwargs):
         return [
             ZoteroItem(
-                key="AAA", title="Riders", authors=["A. Writer"], year="2024",
-                kind="book", doi="", url="", tags=[], collections=[],
-                cite_key="writer2024", file=FakeZotero.path, attachment_key="ATT1",
+                key="AAA",
+                title="Riders",
+                authors=["A. Writer"],
+                year="2024",
+                kind="book",
+                doi="",
+                url="",
+                tags=[],
+                collections=[],
+                cite_key="writer2024",
+                file=FakeZotero.path,
+                attachment_key="ATT1",
             )
         ]
 
@@ -76,8 +85,9 @@ NOTE = {
 }
 
 
-def setup(project, monkeypatch, tmp_path, annotations=(HIGHLIGHT, MARGIN, INK),
-          notes=(NOTE,)):
+def setup(
+    project, monkeypatch, tmp_path, annotations=(HIGHLIGHT, MARGIN, INK), notes=(NOTE,)
+):
     book = tmp_path / "riders.md"
     book.write_text(SAMPLE)
     FakeZotero.path = book
@@ -167,8 +177,11 @@ def test_search_hits_note_the_writers_annotations(
 ):
     setup(project, monkeypatch, tmp_path)
     run(project)
-    hits = call(make_server(project), "search_passages",
-                query="flexibility largely illusory full-time riders")["data"]
+    hits = call(
+        make_server(project),
+        "search_passages",
+        query="flexibility largely illusory full-time riders",
+    )["data"]
     marked = [h for h in hits if h.get("writer_annotated")]
     assert marked and "Yes, but only for full-timers." in marked[0]["writer_comments"]
 
@@ -221,6 +234,7 @@ def test_unchanged_highlights_are_not_looked_up_again(
     monkeypatch.setattr(verify_module, "verify_quote", counting)
     run(project)
     assert calls == ["flexibility is largely illusory"]
+
     def located():
         return {
             r["zotero_key"]: (r["loc"], r["block_seq"])
@@ -238,8 +252,11 @@ def test_unchanged_highlights_are_not_looked_up_again(
     assert located() == first
 
     # An edited highlight is resolved again.
-    edited = {**HIGHLIGHT, "dateModified": "2026-11-09T10:00:00Z",
-              "annotationComment": "Changed my mind."}
+    edited = {
+        **HIGHLIGHT,
+        "dateModified": "2026-11-09T10:00:00Z",
+        "annotationComment": "Changed my mind.",
+    }
     FakeZotero.annotation_list = [edited, MARGIN]
     run(project)
     assert calls == ["flexibility is largely illusory"]

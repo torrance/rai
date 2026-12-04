@@ -68,7 +68,7 @@ def test_deep_read_library_verifies_quotes_and_drops_fabricated(
         question="Does dispatch constrain rider autonomy?",
     )
     assert seen["stage"] == "reading"
-    assert '<epistemic_boundary>' in seen["system"]
+    assert "<epistemic_boundary>" in seen["system"]
     assert 'origin="primary_source_excerpt"' in seen["user"]
     # The summary and claims are the reading model's words, not the source's.
     assert result.provenance.origin == Origin.PIPELINE_SUMMARY
@@ -389,15 +389,16 @@ class Reader:
 
     def __call__(self, proj, system, user, schema, *, stage="reading"):
         self.users.append(user)
-        number = next(
-            (k for k, (title, _) in CHAPTERS.items() if title in user), 0
-        )
+        number = next((k for k, (title, _) in CHAPTERS.items() if title in user), 0)
         quote = CHAPTERS.get(number, ("", ""))[1]
         return {
             "summary": f"Reading of chapter {number}.",
             "claims": [
-                {"claim": f"Claim {number} (invented place)", "evidence": "e",
-                 "location": "p. 999"},
+                {
+                    "claim": f"Claim {number} (invented place)",
+                    "evidence": "e",
+                    "location": "p. 999",
+                },
                 {"claim": f"Claim {number}", "evidence": "e", "location": "seq:1"},
             ],
             "passages": [

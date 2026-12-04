@@ -160,9 +160,7 @@ def test_card_drops_bad_locations_and_quotes(project, scripted):
     store = Store(project)
     source = store.source("writer2024")
     messages: list[str] = []
-    path = cards.build_card(
-        project, store, source, say=messages.append
-    )
+    path = cards.build_card(project, store, source, say=messages.append)
     text = path.read_text()
     assert "Platform work is less flexible" in text
     assert "this sentence is not in the source at all" not in text
@@ -182,9 +180,7 @@ def test_card_drops_bad_locations_and_quotes(project, scripted):
     assert "made up" not in unit
     note = cards.project_note_path(project, "writer2024").read_text()
     assert "central" in note
-    CommitmentsStore(project).set_reading_status(
-        "writer2024", "read", "chapter 2 only"
-    )
+    CommitmentsStore(project).set_reading_status("writer2024", "read", "chapter 2 only")
     shown = cards.read_card(project, "writer2024")
     assert "Writer's reading status: read (chapter 2 only)" in shown
     assert "Generated card: a model's summary" in shown
@@ -708,8 +704,7 @@ def test_reading_list_says_it_is_not_a_reading_record(project):
 def test_inventory_counts_kinds_and_years(project):
     store = Store(project)
     store.conn.executemany(
-        "INSERT INTO sources(key, title, cite_key, kind, year) "
-        "VALUES(?,?,?,?,?)",
+        "INSERT INTO sources(key, title, cite_key, kind, year) VALUES(?,?,?,?,?)",
         [
             ("a", "A", "a", "book", "2020"),
             ("b", "B", "b", "journalArticle", "2024"),
@@ -799,8 +794,7 @@ def test_project_note_staleness_tracks_draft_citations(project, scripted):
     )
     store = Store(project)
     store.conn.execute(
-        "INSERT INTO sources(key, title, cite_key) "
-        "VALUES('local:x', 'X', 'writer2024')"
+        "INSERT INTO sources(key, title, cite_key) VALUES('local:x', 'X', 'writer2024')"
     )
     store.conn.commit()
     source = store.source("writer2024")
@@ -1333,9 +1327,7 @@ def _build_with(built, text):
     built.project.project_md.write_text(text)
     manuscript.build_manuscript(built.project, say=lambda _: None)
     store = built.store
-    cards.build_project_note(
-        built.project, store, built.source, say=lambda _: None
-    )
+    cards.build_project_note(built.project, store, built.source, say=lambda _: None)
     corpus_map.build_map(built.project, say=lambda _: None)
 
 
@@ -1453,7 +1445,9 @@ def test_a_primary_source_is_read_with_the_primary_prompt(built, monkeypatch):
 def test_only_the_primary_prompt_stales_primary_cards(built):
     _set_role(built, "primary")
     cards.build_card(
-        built.project, built.store, built.store.source("writer2024"),
+        built.project,
+        built.store,
+        built.store.source("writer2024"),
         say=lambda _: None,
     )
     assert not _stale_everything(built)["cards"]
@@ -1464,7 +1458,9 @@ def test_only_the_primary_prompt_stales_primary_cards(built):
         (built.prompts / "card_unit_primary.md").read_text()
     )
     cards.build_card(
-        built.project, built.store, built.store.source("writer2024"),
+        built.project,
+        built.store,
+        built.store.source("writer2024"),
         say=lambda _: None,
     )
     assert not _stale_everything(built)["cards"]
@@ -1562,8 +1558,9 @@ def test_optional_card_fields_are_checked_and_rendered(built):
     assert "## Approach" in text and "Method: Close reading" in text
     assert "Framework: Foucauldian governmentality" in text
     assert "**Arbeit**: labour (para 2)" in text and "Ghost" not in text
-    plain = cards.render_card(source, {**checked, "method": "", "framework": "",
-                                       "original_terms": []})
+    plain = cards.render_card(
+        source, {**checked, "method": "", "framework": "", "original_terms": []}
+    )
     assert "Approach" not in plain and "original language" not in plain
 
 
@@ -1636,8 +1633,10 @@ def test_a_card_built_before_a_source_became_the_writers_own_notes_is_removed(
         cards.project_note_path(project, "writer2024"),
     ]
     assert all(p.exists() for p in card_files)
-    assert any(h["cite_key"] == "writer2024" for h in search(
-        store, "less flexible than claimed", kind="card", limit=5))
+    assert any(
+        h["cite_key"] == "writer2024"
+        for h in search(store, "less flexible than claimed", kind="card", limit=5)
+    )
     assert store.note(project.rel(card_files[0])) is not None
     store.close()
 
@@ -1650,19 +1649,22 @@ def test_a_card_built_before_a_source_became_the_writers_own_notes_is_removed(
     assert not any(p.exists() for p in card_files)
     assert not list(project.cards_dir.glob("writer2024*"))
     store = Store(project)
-    assert not [h for h in search(store, "less flexible than claimed", kind="card",
-                                  limit=5) if h["cite_key"] == "writer2024"]
+    assert not [
+        h
+        for h in search(store, "less flexible than claimed", kind="card", limit=5)
+        if h["cite_key"] == "writer2024"
+    ]
     assert store.note(project.rel(card_files[0])) is None
     assert store.note(project.rel(card_files[2])) is None
     # The writer's own text is still there to search, in their voice.
-    assert any(h["cite_key"] == "writer2024" for h in search(
-        store, "flexibility illusory", kind="text", limit=5))
+    assert any(
+        h["cite_key"] == "writer2024"
+        for h in search(store, "flexibility illusory", kind="text", limit=5)
+    )
     store.close()
 
     server = make_server(project)
-    reply = anyio.run(
-        lambda: server.call_tool("read_card", {"cite_key": "writer2024"})
-    )
+    reply = anyio.run(lambda: server.call_tool("read_card", {"cite_key": "writer2024"}))
     assert "the writer's own writing, so it gets no card" in reply.content[0].text
     hits = anyio.run(
         lambda: server.call_tool(

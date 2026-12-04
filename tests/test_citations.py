@@ -38,9 +38,7 @@ def _oa_work(
             "landing_page_url": oa_url or f"https://openalex.org/{oa_id}",
         },
         "open_access": {"is_oa": bool(oa_url), "oa_url": oa_url or None},
-        "best_oa_location": (
-            {"is_oa": True, "pdf_url": oa_url} if oa_url else {}
-        ),
+        "best_oa_location": ({"is_oa": True, "pdf_url": oa_url} if oa_url else {}),
         "referenced_works": referenced_works or [],
         "abstract_inverted_index": {"Labour": [0], "platforms": [1]},
     }

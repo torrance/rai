@@ -120,9 +120,11 @@ class ToolResult[T](BaseModel):
                 f"  <warning>{escape(w)}</warning>" for w in self.warnings
             )
             body_parts.append(f"<warnings>\n{warnings_xml}\n</warnings>")
-        payload_json = self.data.model_dump_json(indent=2) if isinstance(
-            self.data, BaseModel
-        ) else __import__("json").dumps(self.data, indent=2, ensure_ascii=False)
+        payload_json = (
+            self.data.model_dump_json(indent=2)
+            if isinstance(self.data, BaseModel)
+            else __import__("json").dumps(self.data, indent=2, ensure_ascii=False)
+        )
         body_parts.append(payload_json)
         return render_xml_block(tag, "\n".join(body_parts), **attrs)
 
@@ -145,9 +147,7 @@ def render_xml_block(
     for k, v in attrs.items():
         if v is not None and v != "":
             merged[k] = str(v)
-    attr_str = "".join(
-        f' {k}="{escape(v, quote=True)}"' for k, v in merged.items()
-    )
+    attr_str = "".join(f' {k}="{escape(v, quote=True)}"' for k, v in merged.items())
     inner = content.strip("\n")
     if not inner:
         return f"<{tag}{attr_str} />"

@@ -204,9 +204,7 @@ class Store:
             (key, value),
         )
 
-    def _set_embedding_meta(
-        self, ref: str, dims: int, doc_template: str
-    ) -> None:
+    def _set_embedding_meta(self, ref: str, dims: int, doc_template: str) -> None:
         parsed = parse_ref(ref, field="[models] embedding")
         self.set_meta("embed_ref", str(parsed))
         self.set_meta("embed_dims", str(dims))

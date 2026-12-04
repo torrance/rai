@@ -311,9 +311,7 @@ def read_note(project: Project, note_id: str, include_deleted: bool = False) -> 
             "include_deleted=True. Inactive nodes cannot be revised or reactivated."
         )
     marker = (
-        ""
-        if node.lifecycle == NodeLifecycle.ACTIVE
-        else f" [{node.lifecycle.value}]"
+        "" if node.lifecycle == NodeLifecycle.ACTIVE else f" [{node.lifecycle.value}]"
     )
     lines = [
         f"{node.id} ({node.kind.value}){marker}",

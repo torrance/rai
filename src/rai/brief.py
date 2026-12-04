@@ -373,9 +373,7 @@ class ContextCompiler:
             if abstracts and node.abstract:
                 text += f" — {_clip(node.abstract, 200)}"
             extra = (
-                {"added_to": ", ".join(node.contributors)}
-                if node.contributors
-                else {}
+                {"added_to": ", ".join(node.contributors)} if node.contributors else {}
             )
             lines.append(
                 render_xml_block(
@@ -459,7 +457,7 @@ class ContextCompiler:
             for o in items[:limit]
         ]
         if len(items) > limit:
-            lines.append(f"({len(items) - limit} more: read_notes(\"objections\").)")
+            lines.append(f'({len(items) - limit} more: read_notes("objections").)')
         return render_xml_block(
             "unresolved_objections",
             "\n".join(lines),

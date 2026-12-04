@@ -141,7 +141,6 @@ class TendPlan(BaseModel):
     provenance: Provenance = Field(default_factory=agent_memory_provenance)
 
 
-
 def load_tend_plan(project: Project) -> TendPlan | None:
     """The plan file as stored, which may hold no open operations."""
     path = project.pending_tend_path
@@ -430,7 +429,8 @@ def _merge_into_plan(
     hashes: dict[str, str],
 ) -> tuple[TendPlan, int]:
     plan = load_tend_plan(project) or TendPlan(
-        plan_id=f"TP-{utc_now()[:10]}", trigger=trigger  # type: ignore[arg-type]
+        plan_id=f"TP-{utc_now()[:10]}",
+        trigger=trigger,  # type: ignore[arg-type]
     )
     stamp = utc_now()
     for op in ops:
@@ -1035,9 +1035,7 @@ def format_tend_plan(
         return "No pending tending proposals."
     lines: list[str] = []
     if pending:
-        lines.append(
-            f"Pending tend plan {plan.plan_id} ({len(pending)} proposal(s)):"
-        )
+        lines.append(f"Pending tend plan {plan.plan_id} ({len(pending)} proposal(s)):")
         for op in pending:
             lines.extend(_format_op(op, verbose=verbose, ks=ks))
     if stale:

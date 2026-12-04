@@ -345,8 +345,15 @@ def test_remember_and_wrap_return_note_writing_to_the_conversational_agent():
     remember = COMMANDS / "remember.md"
     assert frontmatter(remember)["agent"] == "peer"
     text = remember.read_text()
-    for needed in ("search_notes", "save_notes", "revise_note", 'author="writer"',
-                   "writer_utterance", "(yours)", "(mine)"):
+    for needed in (
+        "search_notes",
+        "save_notes",
+        "revise_note",
+        'author="writer"',
+        "writer_utterance",
+        "(yours)",
+        "(mine)",
+    ):
         assert needed in text, needed
     allowed = {
         r["action"]
@@ -366,15 +373,31 @@ def test_remember_and_wrap_return_note_writing_to_the_conversational_agent():
 
 RECORDING_TOOLS = {
     "peer": [
-        "update_claim", "resolve_objection", "record_decision", "revoke_decision",
-        "set_reading_status", "save_candidate", "save_candidates", "decide_candidate",
-        "save_note", "save_notes", "revise_note", "set_note_status", "wrap_session",
+        "update_claim",
+        "resolve_objection",
+        "record_decision",
+        "revoke_decision",
+        "set_reading_status",
+        "save_candidate",
+        "save_candidates",
+        "decide_candidate",
+        "save_note",
+        "save_notes",
+        "revise_note",
+        "set_note_status",
+        "wrap_session",
         "tend_memory",
     ],
     "critic": [
-        "raise_objections", "resolve_objection", "record_decision",
-        "revoke_decision", "set_reading_status", "save_candidate", "save_candidates",
-        "decide_candidate", "wrap_session",
+        "raise_objections",
+        "resolve_objection",
+        "record_decision",
+        "revoke_decision",
+        "set_reading_status",
+        "save_candidate",
+        "save_candidates",
+        "decide_candidate",
+        "wrap_session",
     ],
 }
 

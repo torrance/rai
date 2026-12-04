@@ -101,10 +101,7 @@ def test_links_are_checked_against_existing_nodes(project):
     assert ks.node("K2").links == {"nodes": ["K1"], "decisions": ["D4"]}
     bad = note(project, title="Third", links={"nodes": ["K99"]})
     assert "No knowledge node" in bad["error"]
-    assert (
-        "No knowledge node"
-        in ks.revise_node("K1", links={"nodes": ["K1"]})["error"]
-    )
+    assert "No knowledge node" in ks.revise_node("K1", links={"nodes": ["K1"]})["error"]
 
 
 def test_an_episode_can_point_at_nodes(project):
@@ -523,9 +520,7 @@ def test_note_tools_round_trip_through_the_server(project, fake_ollama):
     )
     assert revised["data"]["id"] == "K1"
     assert "A revised gist." in str(call(server, "read_note", note_id="K1"))
-    archived = payload(
-        call(server, "set_note_status", note_id="K1", status="archived")
-    )
+    archived = payload(call(server, "set_note_status", note_id="K1", status="archived"))
     assert archived["data"]["lifecycle"] == "archived"
     assert "is archived" in str(call(server, "read_note", note_id="K1"))
     assert "Title:" in str(
@@ -661,10 +656,22 @@ def test_old_sessions_roll_up_by_month_without_losing_anything(project):
     from rai.notes import read_notes
 
     note(project, title="Concept A")
-    _episode(project, "Oct one", "2026-10-03", left_off="Left off alpha.",
-             understandings=["Insight one."], reports=["reports/a.md"])
-    _episode(project, "Oct two", "2026-10-20", left_off="Left off beta.",
-             understandings=["Insight two."], note_ids=["K1"])
+    _episode(
+        project,
+        "Oct one",
+        "2026-10-03",
+        left_off="Left off alpha.",
+        understandings=["Insight one."],
+        reports=["reports/a.md"],
+    )
+    _episode(
+        project,
+        "Oct two",
+        "2026-10-20",
+        left_off="Left off beta.",
+        understandings=["Insight two."],
+        note_ids=["K1"],
+    )
     _episode(project, "Oct three", "2026-10-28", left_off="Left off gamma.")
     _episode(project, "Sept lone", "2026-09-05", left_off="Left off delta.")
     _episode(project, "Recent one", "2026-11-28", left_off="Left off epsilon.")
@@ -678,8 +685,16 @@ def test_old_sessions_roll_up_by_month_without_losing_anything(project):
     new = ks.node(rolled[0]["id"])
     assert new.title == "Sessions in October 2026"
     assert new.supersedes == ["K2", "K3", "K4"]
-    for text in ("Left off alpha.", "Left off beta.", "Left off gamma.",
-                 "Insight one.", "Insight two.", "Oct one", "Oct two", "2026-10-03"):
+    for text in (
+        "Left off alpha.",
+        "Left off beta.",
+        "Left off gamma.",
+        "Insight one.",
+        "Insight two.",
+        "Oct one",
+        "Oct two",
+        "2026-10-03",
+    ):
         assert text in new.body, text
     assert new.links["nodes"] == ["K1"]
     # The lone September session, and recent ones, are untouched.
@@ -688,8 +703,9 @@ def test_old_sessions_roll_up_by_month_without_losing_anything(project):
     # The roll-up is never "the last session", and the originals stay readable.
     assert ks.episodes()[0]["id"] == "K7"
     assert ks.node("K2").lifecycle.value == "superseded"
-    assert "Left off alpha." in read_notes(project, "note", note_id="K2",
-                                           include_deleted=True)
+    assert "Left off alpha." in read_notes(
+        project, "note", note_id="K2", include_deleted=True
+    )
     assert "roll-up, 2026-10" in read_notes(project, "sessions", limit=10)
     # Nothing left to roll up; and a later straggler folds into the same month.
     assert ks.rollup_episodes(30, today=date(2026, 12, 1)) == []
@@ -869,7 +885,7 @@ def test_the_brief_says_its_long_warning_once_not_on_every_block(project):
     text = build_brief(project)
     assert text.count("Lossy machine orientation summary") == 0
     assert text.count("warning=") == 0
-    assert text.count("<how_to_read origin=\"harness\">") == 1
+    assert text.count('<how_to_read origin="harness">') == 1
 
 
 def test_rai_open_rebuilds_the_briefing_and_reports_what_changed(
@@ -959,8 +975,14 @@ def test_read_card_and_deep_read_mention_related_notes(
     from rai.cards import read_card
 
     _ingest(project)
-    note(project, title="Mine", sources=["writer2024"], author="writer",
-         writer_utterance="my idea", confirmed_by_writer=True)
+    note(
+        project,
+        title="Mine",
+        sources=["writer2024"],
+        author="writer",
+        writer_utterance="my idea",
+        confirmed_by_writer=True,
+    )
     note(project, title="Theirs", sources=["writer2024"])
     text = read_card(project, "writer2024")
     assert "Working notes that discuss this source: K2, K1 (yours)" in text
@@ -970,8 +992,13 @@ def test_read_card_and_deep_read_mention_related_notes(
     monkeypatch.setattr(
         dr,
         "chat_json",
-        lambda *a, **k: {"summary": "s", "claims": [], "passages": [],
-                         "caveats": [], "further_reading": []},
+        lambda *a, **k: {
+            "summary": "s",
+            "claims": [],
+            "passages": [],
+            "caveats": [],
+            "further_reading": [],
+        },
     )
     res = dr.deep_read(project, target="writer2024", question="Anything?")
     assert res.data.related_notes == ["K2", "K1"]
@@ -983,8 +1010,12 @@ def test_the_body_of_a_note_is_embedded_not_just_its_gist(project, fake_ollama):
     from rai.memory import EMBED_BODY_CHARS, _node_embed_text
     from tests.conftest import fake_vectors
 
-    note(project, title="Alpha", abstract="A short gist.",
-         body="quixotic detail " + "x" * 2000)
+    note(
+        project,
+        title="Alpha",
+        abstract="A short gist.",
+        body="quixotic detail " + "x" * 2000,
+    )
     node = KnowledgeStore(project).node("K1")
     embedded = _node_embed_text(node)
     assert "quixotic" in embedded and len(node.body) > EMBED_BODY_CHARS
@@ -1015,12 +1046,26 @@ def test_rolling_up_sessions_keeps_whose_idea_each_understanding_was(project):
     from datetime import date
 
     ks = KnowledgeStore(project)
-    _episode(project, "One", "2026-10-03", left_off="a",
-             understandings=[{"text": "Autonomy is rationed", "author": "writer"},
-                             {"text": "Deactivation is the stick", "author": "agent"}])
-    _episode(project, "Two", "2026-10-20", left_off="b",
-             understandings=[{"text": "Autonomy is rationed", "author": "writer"},
-                             "A plain string"])
+    _episode(
+        project,
+        "One",
+        "2026-10-03",
+        left_off="a",
+        understandings=[
+            {"text": "Autonomy is rationed", "author": "writer"},
+            {"text": "Deactivation is the stick", "author": "agent"},
+        ],
+    )
+    _episode(
+        project,
+        "Two",
+        "2026-10-20",
+        left_off="b",
+        understandings=[
+            {"text": "Autonomy is rationed", "author": "writer"},
+            "A plain string",
+        ],
+    )
     rolled = ks.rollup_episodes(30, today=date(2026, 12, 1))[0]
     ep = next(e for e in ks.episodes() if e["id"] == rolled["id"])
     assert [(u["text"], u["author"]) for u in ep["understandings_by"]] == [
@@ -1034,8 +1079,13 @@ def test_rolling_up_sessions_keeps_whose_idea_each_understanding_was(project):
     assert "- A plain string" in body
 
     # A late session joins the same month, and the attribution survives again.
-    _episode(project, "Three", "2026-10-30", left_off="c",
-             understandings=[{"text": "Ratings gate shifts", "author": "writer"}])
+    _episode(
+        project,
+        "Three",
+        "2026-10-30",
+        left_off="c",
+        understandings=[{"text": "Ratings gate shifts", "author": "writer"}],
+    )
     again = ks.rollup_episodes(30, today=date(2026, 12, 1))[0]
     ep = next(e for e in ks.episodes() if e["id"] == again["id"])
     assert [(u["text"], u["author"]) for u in ep["understandings_by"]] == [

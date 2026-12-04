@@ -634,9 +634,7 @@ def test_concurrent_writers_never_hand_out_the_same_id(project):
         ks = KnowledgeStore(project)
         barrier.wait()
         for k in range(10):
-            knowledge_ids.append(
-                ks.create_node(title=f"N{i}.{k}", abstract="a.")["id"]
-            )
+            knowledge_ids.append(ks.create_node(title=f"N{i}.{k}", abstract="a.")["id"])
 
     threads = [threading.Thread(target=make_note, args=(i,)) for i in range(n)]
     for t in threads:
@@ -674,9 +672,7 @@ def test_lock_files_stay_out_of_the_git_tracked_ledger(project):
         (".rai/locks/commitments.jsonl.lock", True),
         (".rai/ledger/commitments.jsonl", False),
     ):
-        result = subprocess.run(
-            ["git", "check-ignore", "-q", name], cwd=project.root
-        )
+        result = subprocess.run(["git", "check-ignore", "-q", name], cwd=project.root)
         assert (result.returncode == 0) is ignored, name
     assert "*.lock" not in (project.root / ".gitignore").read_text()
 
@@ -861,8 +857,10 @@ def _twenty_notes_and_twenty_sessions(project):
         )
     for i in range(20):
         ks.record_episode(
-            f"Deactivation of riders without appeal, session {i}.", [],
-            "Left off.", agent="peer",
+            f"Deactivation of riders without appeal, session {i}.",
+            [],
+            "Left off.",
+            agent="peer",
         )
 
 
@@ -934,9 +932,7 @@ def _decisions_around(project, texts, changed, monkeypatch):
     episode(project, left_off="Done.")
     monkeypatch.setattr(ContextCompiler, "_changed_drafts", lambda self, since: changed)
     compiler = ContextCompiler(project)
-    picked, _ = compiler._pick_decisions(
-        compiler.commitments.list_decisions(), 5
-    )
+    picked, _ = compiler._pick_decisions(compiler.commitments.list_decisions(), 5)
     return {d["text"] for d in picked}
 
 

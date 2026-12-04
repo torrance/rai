@@ -25,8 +25,7 @@ def write_events(path, events):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(
         "".join(
-            json.dumps({"ts": "2026-11-01T00:00:00+00:00", **e}) + "\n"
-            for e in events
+            json.dumps({"ts": "2026-11-01T00:00:00+00:00", **e}) + "\n" for e in events
         ),
         encoding="utf-8",
     )
@@ -64,17 +63,47 @@ def test_nothing_an_agent_authors_is_labelled_a_writer_record(project, fake_olla
         }
     )
     server = make_server(project)
-    call(server, "raise_objections", file="drafts/a.md",
-         objections=[{"paras": "1", "summary": "weak"}], agent="critic")
-    call(server, "update_claim", claim_id="a-c01", status="supported",
-         evidence=[{"citation": "[@x]", "note": "n"}], agent="peer")
+    call(
+        server,
+        "raise_objections",
+        file="drafts/a.md",
+        objections=[{"paras": "1", "summary": "weak"}],
+        agent="critic",
+    )
+    call(
+        server,
+        "update_claim",
+        claim_id="a-c01",
+        status="supported",
+        evidence=[{"citation": "[@x]", "note": "n"}],
+        agent="peer",
+    )
     call(server, "save_note", title="T", abstract="A.", agent="peer")
-    call(server, "save_candidate", title="W", url_or_doi="10.1/x", serves="Q1",
-         claim="c", evidence="e", standing="s", fit="f", read_depth="abstract",
-         access="open", verdict="skip: no", status="shortlisted",
-         writer_utterance="add it", agent="peer")
-    call(server, "wrap_session", discussed="d", understandings=["u"], left_off="l",
-         agent="critic")
+    call(
+        server,
+        "save_candidate",
+        title="W",
+        url_or_doi="10.1/x",
+        serves="Q1",
+        claim="c",
+        evidence="e",
+        standing="s",
+        fit="f",
+        read_depth="abstract",
+        access="open",
+        verdict="skip: no",
+        status="shortlisted",
+        writer_utterance="add it",
+        agent="peer",
+    )
+    call(
+        server,
+        "wrap_session",
+        discussed="d",
+        understandings=["u"],
+        left_off="l",
+        agent="critic",
+    )
 
     report = audit(project)
     # The candidate's assessment is the agent's, but its status is the writer's
@@ -97,12 +126,29 @@ def test_nothing_an_agent_authors_is_labelled_a_writer_record(project, fake_olla
     assert all(n.provenance.origin == "agent_memory" for n in nodes.values())
 
     # What the writer says, recorded through the tools, is theirs.
-    call(server, "record_decision", text="Keep Weber", writer_utterance="Keep Weber in",
-         agent="peer")
-    call(server, "resolve_objection", objection_id="O1", status="dismissed",
-         writer_utterance="fine, drop it", agent="critic")
-    call(server, "decide_candidate", candidate_id="C1", decision="shortlisted",
-         writer_utterance="C1 looks good", agent="peer")
+    call(
+        server,
+        "record_decision",
+        text="Keep Weber",
+        writer_utterance="Keep Weber in",
+        agent="peer",
+    )
+    call(
+        server,
+        "resolve_objection",
+        objection_id="O1",
+        status="dismissed",
+        writer_utterance="fine, drop it",
+        agent="critic",
+    )
+    call(
+        server,
+        "decide_candidate",
+        candidate_id="C1",
+        decision="shortlisted",
+        writer_utterance="C1 looks good",
+        agent="peer",
+    )
     report = audit(project)
     assert {(r.kind, r.id, r.author, r.recorded_by) for r in report.writer_records} == {
         ("decision", "D1", "writer", "peer"),
@@ -145,8 +191,13 @@ def test_record_decision_without_the_writers_words_warns_but_records(project):
     # A decision in the writer's name with none of their words fails the audit.
     assert [r.id for r in report.missing_utterance] == ["D1"] and not report.ok
 
-    ok = call(server, "record_decision", text="Keep chapter 5",
-              writer_utterance="Keep chapter 5, definitely", agent="peer")
+    ok = call(
+        server,
+        "record_decision",
+        text="Keep chapter 5",
+        writer_utterance="Keep chapter 5, definitely",
+        agent="peer",
+    )
     assert not ok.get("warnings")
     d2 = {d["id"]: d for d in CommitmentsStore(project).list_decisions()}["D2"]
     assert d2["writer_utterance"] == "Keep chapter 5, definitely"
@@ -155,8 +206,13 @@ def test_record_decision_without_the_writers_words_warns_but_records(project):
 
 def test_a_superseded_note_keeps_its_authors_voice(project, fake_ollama):
     ks = KnowledgeStore(project)
-    ks.create_node(title="One", abstract="1.", author="writer",
-                   writer_utterance="my idea", confirmed_by_writer=True)
+    ks.create_node(
+        title="One",
+        abstract="1.",
+        author="writer",
+        writer_utterance="my idea",
+        confirmed_by_writer=True,
+    )
     ks.create_node(title="Two", abstract="2.")
     # Merging a writer's note is the writer's act, not an agent's.
     merged = ks.consolidate_nodes(
@@ -204,12 +260,17 @@ def test_a_clean_project_passes_the_audit(project, fake_ollama):
 def test_a_writer_note_with_none_of_their_words_fails_the_audit(project, fake_ollama):
     ks = KnowledgeStore(project)
     ks.create_node(
-        title="Mine?", abstract="Said to be mine.", author="writer",
+        title="Mine?",
+        abstract="Said to be mine.",
+        author="writer",
         confirmed_by_writer=True,  # but no writer_utterance
     )
     ks.create_node(
-        title="Mine", abstract="Really mine.", author="writer",
-        confirmed_by_writer=True, writer_utterance="really mine",
+        title="Mine",
+        abstract="Really mine.",
+        author="writer",
+        confirmed_by_writer=True,
+        writer_utterance="really mine",
     )
     report = audit(project)
     assert [(r.kind, r.id) for r in report.missing_utterance] == [("note", "K1")]
@@ -225,29 +286,53 @@ def test_a_writers_note_changed_by_someone_else_fails_but_an_addition_does_not(
 ):
     ks = KnowledgeStore(project)
     ks.create_node(
-        title="Mine", abstract="My gist.", body="My thought.",
-        author="writer", writer_utterance="my thought", confirmed_by_writer=True,
+        title="Mine",
+        abstract="My gist.",
+        body="My thought.",
+        author="writer",
+        writer_utterance="my thought",
+        confirmed_by_writer=True,
     )
     ks.create_node(
-        title="Also mine", abstract="Other gist.", body="Other thought.",
-        author="writer", writer_utterance="other", confirmed_by_writer=True,
+        title="Also mine",
+        abstract="Other gist.",
+        body="Other thought.",
+        author="writer",
+        writer_utterance="other",
+        confirmed_by_writer=True,
     )
     # An open addition by an agent is allowed and is only listed.
-    ks.revise_node("K1", body="My thought.\n\nSource: smith2020.",
-                   author="peer", recorded_by="peer")
+    ks.revise_node(
+        "K1",
+        body="My thought.\n\nSource: smith2020.",
+        author="peer",
+        recorded_by="peer",
+    )
     report = audit(project)
     assert report.ok
     assert [(r.id, r.detail) for r in report.added_to] == [("K1", "added to by peer")]
 
     # What older versions allowed: an agent replacing the writer's whole body.
     with project.knowledge_path.open("a") as fh:
-        fh.write(json.dumps({
-            "event": "revise", "id": "K2", "kind": "concept_note",
-            "title": "Also mine", "abstract": "Other gist.",
-            "body": "Written entirely by the agent.", "source_keys": [],
-            "citations": [], "links": {}, "author": "peer", "recorded_by": "peer",
-            "confirmed_by_writer": False,
-        }) + "\n")
+        fh.write(
+            json.dumps(
+                {
+                    "event": "revise",
+                    "id": "K2",
+                    "kind": "concept_note",
+                    "title": "Also mine",
+                    "abstract": "Other gist.",
+                    "body": "Written entirely by the agent.",
+                    "source_keys": [],
+                    "citations": [],
+                    "links": {},
+                    "author": "peer",
+                    "recorded_by": "peer",
+                    "confirmed_by_writer": False,
+                }
+            )
+            + "\n"
+        )
     report = audit(project)
     assert not report.ok
     assert [(r.id, r.detail) for r in report.altered_writer_notes] == [
@@ -259,12 +344,25 @@ def test_a_writers_note_changed_by_someone_else_fails_but_an_addition_does_not(
 
     # A changed title or abstract is caught too.
     with project.knowledge_path.open("a") as fh:
-        fh.write(json.dumps({
-            "event": "revise", "id": "K1", "kind": "concept_note",
-            "title": "Mine", "abstract": "Reworded by the agent.",
-            "body": "My thought.", "source_keys": [], "citations": [], "links": {},
-            "author": "peer", "recorded_by": "peer", "confirmed_by_writer": False,
-        }) + "\n")
+        fh.write(
+            json.dumps(
+                {
+                    "event": "revise",
+                    "id": "K1",
+                    "kind": "concept_note",
+                    "title": "Mine",
+                    "abstract": "Reworded by the agent.",
+                    "body": "My thought.",
+                    "source_keys": [],
+                    "citations": [],
+                    "links": {},
+                    "author": "peer",
+                    "recorded_by": "peer",
+                    "confirmed_by_writer": False,
+                }
+            )
+            + "\n"
+        )
     changed = {r.id: r.detail for r in audit(project).altered_writer_notes}
     assert changed["K1"] == "title or abstract no longer as the writer left it"
 
@@ -295,10 +393,16 @@ def test_ideas_a_model_attributed_to_the_writer_are_listed_for_checking(
     project, fake_ollama
 ):
     ks = KnowledgeStore(project)
-    ks.record_episode("d", [{"text": "A thought", "author": "writer"}], "l",
-                      agent="peer")
-    ks.record_episode("d2", [{"text": "Recovered thought", "author": "writer"}], "l2",
-                      author="pipeline", recorded_by="wrap_recover")
+    ks.record_episode(
+        "d", [{"text": "A thought", "author": "writer"}], "l", agent="peer"
+    )
+    ks.record_episode(
+        "d2",
+        [{"text": "Recovered thought", "author": "writer"}],
+        "l2",
+        author="pipeline",
+        recorded_by="wrap_recover",
+    )
     report = audit(project)
     assert [(r.id, r.author) for r in report.model_attributed] == [("K2", "pipeline")]
     detail = report.model_attributed[0].detail
@@ -311,8 +415,13 @@ def test_an_objection_stays_the_critics_whatever_the_writer_does_with_it(
 ):
     (project.drafts_dir / "a.md").write_text("# A\n\nText.\n")
     server = make_server(project)
-    call(server, "raise_objections", file="drafts/a.md",
-         objections=[{"paras": "1", "summary": "weak"}], agent="critic")
+    call(
+        server,
+        "raise_objections",
+        file="drafts/a.md",
+        objections=[{"paras": "1", "summary": "weak"}],
+        agent="critic",
+    )
 
     def objection():
         return CommitmentsStore(project)._anchors_state()["O1"]
@@ -325,8 +434,14 @@ def test_an_objection_stays_the_critics_whatever_the_writer_does_with_it(
         ("dismissed", "O1 is fine, don't raise it again"),
     ]
     for status, said in steps:
-        call(server, "resolve_objection", objection_id="O1", status=status,
-             writer_utterance=said, agent="peer")
+        call(
+            server,
+            "resolve_objection",
+            objection_id="O1",
+            status=status,
+            writer_utterance=said,
+            agent="peer",
+        )
         o = objection()
         # Whatever the status, the objection is still the critic's point...
         assert (o.author, o.recorded_by) == ("critic", "critic")
