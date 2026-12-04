@@ -74,6 +74,16 @@ CANDIDATE_FIELDS = (
     "access",
     "verdict",
 )
+CANDIDATE_ASSESSMENT_FIELDS = (
+    "serves",
+    "claim",
+    "evidence",
+    "standing",
+    "fit",
+    "read_depth",
+    "access",
+    "verdict",
+)
 # Bibliographic metadata captured from the cached read_candidate result. These
 # are not supplied by the agent; they come from OpenAlex or the source itself.
 CANDIDATE_BIB_FIELDS = (
@@ -1370,6 +1380,19 @@ class CommitmentsStore:
                     ).model_dump(mode="json"),
                     "decision_provenance": None,
                 }
+            elif e.get("event") == "reassess" and cid in state:
+                auth = _authorship(e)
+                state[cid].update(
+                    {
+                        key: str(e.get(key, "")).strip()
+                        for key in CANDIDATE_ASSESSMENT_FIELDS
+                        if key in e
+                    },
+                    assessed_by=auth["recorded_by"] or auth["author"],
+                    assessment_provenance=agent_memory_provenance(
+                        warning="The agent's reassessment of an external work."
+                    ).model_dump(mode="json"),
+                )
             elif e.get("event") == "decide" and cid in state:
                 auth = _authorship(e)
                 state[cid].update(
@@ -1435,32 +1458,59 @@ class CommitmentsStore:
         with ledger_lock(self.path):
             existing = self.find_candidate(ref, aliases=aliases)
             if existing:
-                if existing["status"] == status:
-                    return {
-                        "ok": False,
-                        "duplicate": True,
-                        "id": existing["id"],
-                        "status": existing["status"],
-                        "message": (
-                            f"{existing['id']} is already on the list "
-                            f"({existing['status']}); not added again."
-                        ),
-                    }
-                self._append(
-                    _decide_event(
-                        existing["id"],
-                        status,
-                        note or existing.get("note", ""),
-                        writer_utterance,
-                        agent,
-                        session,
+                changed = {
+                    key: value
+                    for key in CANDIDATE_ASSESSMENT_FIELDS
+                    if (value := str(entry.get(key, "")).strip())
+                    and value != str(existing.get(key, "")).strip()
+                }
+                status_changed = existing["status"] != status
+                events: list[dict[str, Any]] = []
+                if changed:
+                    events.append(
+                        {
+                            "entity": "candidate",
+                            "event": "reassess",
+                            "id": existing["id"],
+                            **changed,
+                            **_stamp(
+                                agent_author(agent),
+                                recorded_by=agent,
+                                session=session,
+                            ),
+                        }
                     )
-                )
+                if status_changed:
+                    events.append(
+                        _decide_event(
+                            existing["id"],
+                            status,
+                            note or existing.get("note", ""),
+                            writer_utterance,
+                            agent,
+                            session,
+                        )
+                    )
+                if events:
+                    _append_jsonl_many(self.path, events)
+                    return {
+                        "ok": True,
+                        "id": existing["id"],
+                        "status": status,
+                        "updated": status_changed,
+                        "reassessed": bool(changed),
+                    }
                 return {
-                    "ok": True,
+                    "ok": False,
+                    "duplicate": True,
                     "id": existing["id"],
-                    "status": status,
-                    "updated": True,
+                    "status": existing["status"],
+                    "updated": False,
+                    "reassessed": False,
+                    "message": (
+                        f"{existing['id']} is already on the list "
+                        f"({existing['status']}); not added again."
+                    ),
                 }
             invalid = self.find_candidate(ref, include_invalid=True, aliases=aliases)
             if invalid is not None:
@@ -1502,7 +1552,13 @@ class CommitmentsStore:
                     _decide_event(cid, status, note, writer_utterance, agent, session),
                 ],
             )
-            return {"ok": True, "id": cid, "status": status}
+            return {
+                "ok": True,
+                "id": cid,
+                "status": status,
+                "updated": False,
+                "reassessed": False,
+            }
 
     def decide_candidate(
         self,

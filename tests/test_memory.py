@@ -100,6 +100,105 @@ def test_decisions_can_be_recorded_and_revoked(project):
     assert cs.record_decision("Another")["id"] == "D3"
 
 
+def test_reassessment_updates_changed_fields_and_provenance(project):
+    cs = CommitmentsStore(project)
+    entry = {
+        "title": "T",
+        "url_or_doi": "10.1/t",
+        "serves": "old",
+        "claim": "c",
+        "evidence": "e",
+        "standing": "s",
+        "fit": "f",
+        "read_depth": "abstract",
+        "access": "closed",
+        "verdict": "skip",
+    }
+    first = cs.add_candidate(entry, status="shortlisted", agent="peer")
+    result = cs.add_candidate(
+        {**entry, "serves": "new", "verdict": "read ch. 2"},
+        status="shortlisted",
+        agent="critic",
+    )
+    assert result["ok"] and result["reassessed"] and not result["updated"]
+    candidate = cs.find_candidate("10.1/t")
+    assert candidate["serves"] == "new"
+    assert candidate["verdict"] == "read ch. 2"
+    assert candidate["assessed_by"] == "critic"
+    assert candidate["assessment_provenance"]["origin"] == Origin.AGENT_MEMORY.value
+    reassess = [e for e in cs._events() if e.get("event") == "reassess"]
+    assert len(reassess) == 1
+    assert reassess[0]["id"] == first["id"]
+    assert reassess[0]["serves"] == "new"
+    assert "title" not in reassess[0]
+    assert reassess[0]["recorded_by"] == "critic"
+
+
+def test_reassessment_and_status_change_return_both_flags(project):
+    cs = CommitmentsStore(project)
+    entry = {
+        "title": "T",
+        "url_or_doi": "10.1/t",
+        "serves": "old",
+        "claim": "c",
+        "evidence": "e",
+        "standing": "s",
+        "fit": "f",
+        "read_depth": "abstract",
+        "access": "closed",
+        "verdict": "skip",
+    }
+    cs.add_candidate(entry, status="shortlisted")
+    result = cs.add_candidate({**entry, "verdict": "read ch. 2"}, status="maybe")
+    assert result["ok"] and result["updated"] and result["reassessed"]
+    assert cs.find_candidate("10.1/t")["status"] == "maybe"
+    assert cs.find_candidate("10.1/t")["verdict"] == "read ch. 2"
+
+
+def test_empty_or_missing_assessment_fields_leave_the_record_alone(project):
+    cs = CommitmentsStore(project)
+    entry = {
+        "title": "T",
+        "url_or_doi": "10.1/t",
+        "serves": "old",
+        "claim": "c",
+        "evidence": "e",
+        "standing": "s",
+        "fit": "f",
+        "read_depth": "abstract",
+        "access": "closed",
+        "verdict": "skip",
+    }
+    cs.add_candidate(entry, status="shortlisted")
+    result = cs.add_candidate(
+        {
+            "title": "A different title",
+            "url_or_doi": "10.1/t",
+            "serves": "",
+            "claim": "",
+            "evidence": "",
+            "standing": "",
+            "fit": "",
+            "read_depth": "",
+            "access": "",
+            "verdict": "",
+        },
+        status="shortlisted",
+    )
+    assert result["duplicate"] and not result["ok"]
+    title_only = cs.add_candidate(
+        {"title": "Another title", "url_or_doi": "10.1/t"}, status="shortlisted"
+    )
+    assert title_only["duplicate"] and not title_only["ok"]
+    missing = cs.add_candidate({"url_or_doi": "10.1/t"}, status="shortlisted")
+    assert missing["duplicate"] and not missing["ok"]
+    candidate = cs.find_candidate("10.1/t")
+    assert candidate["title"] == "T"
+    assert candidate["serves"] == "old"
+    assert candidate["verdict"] == "skip"
+    assert not [e for e in cs._events() if e.get("event") == "reassess"]
+
+
 def test_reading_status_latest_wins_and_is_validated(project):
     cs = CommitmentsStore(project)
     cs.set_reading_status("arendt1958", "skimmed")
@@ -216,7 +315,8 @@ def test_candidate_statuses_are_validated_and_duplicates_update(project):
     after = sum(1 for e in cs._events() if e.get("event") == "decide")
     assert after == before
     moved = cs.add_candidate(entry, status="shortlisted")
-    assert moved["ok"] and moved["updated"] and moved["id"] == first["id"]
+    assert moved["ok"] and moved["updated"] and not moved["reassessed"]
+    assert moved["id"] == first["id"]
     assert cs.find_candidate("10.1/abc")["status"] == "shortlisted"
     assert cs.find_candidate("10.1/abc")["note"] == "keep this note"
     dismissed = cs.add_candidate(entry, status="dismissed", note="about Germany")

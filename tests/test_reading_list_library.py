@@ -1845,13 +1845,18 @@ def test_saving_a_library_source_reuses_its_definite_match(project):
         title="Lafont Work",
         authors=["C. Lafont"],
     )
-    result = candidates.save_candidate(
+    filled = candidates.save_candidate(
         project, save_entry("lafont2015", "Lafont Work"), status="shortlisted"
     )
-    assert result["ok"] and result["duplicate"] and result["id"] == "C1"
+    assert filled["ok"] and filled["reassessed"] and filled["id"] == "C1"
     candidates_now = CommitmentsStore(project).candidates()
     assert len(candidates_now) == 1
     assert candidates_now[0]["ref"] == "10.1/lafont"
+
+    again = candidates.save_candidate(
+        project, save_entry("lafont2015", "Lafont Work"), status="shortlisted"
+    )
+    assert again["ok"] and again["duplicate"] and again["id"] == "C1"
 
     moved = candidates.save_candidate(
         project, save_entry("lafont2015", "Lafont Work"), status="maybe"
@@ -1995,3 +2000,85 @@ def test_several_definite_matches_warn_and_reuse_the_lowest(project):
     assert result["ok"] and result["id"] == "C1"
     assert result["warnings"] == ["Also matched C2; reusing C1."]
     assert len(CommitmentsStore(project).candidates()) == 2
+
+
+def test_reassessment_keeps_a_read_work_in_read(project):
+    add_source(
+        project,
+        key="zotero:L1",
+        cite_key="lafont2015",
+        title="Lafont Work",
+        authors=["C. Lafont"],
+        doi="10.1/lafont",
+    )
+    add_candidate(
+        project,
+        ref="10.1/lafont",
+        title="Lafont Work",
+        authors=["C. Lafont"],
+    )
+    CommitmentsStore(project).set_reading_status(
+        "lafont2015", "read", scope="recommended"
+    )
+    result = candidates.save_candidate(
+        project,
+        save_entry("10.1/lafont", "Lafont Work", verdict="read chapter 3 instead"),
+        status="shortlisted",
+    )
+    assert result["ok"] and result["reassessed"] and not result["updated"]
+    text = project.reading_list.read_text()
+    assert "## Read (1)" in text
+    assert "**Recommended:** read chapter 3 instead" in text
+
+
+def test_reassessment_of_a_source_entry_keeps_the_source_reference(project):
+    add_source(
+        project,
+        key="zotero:L1",
+        cite_key="lafont2015",
+        title="Lafont Work",
+        authors=["C. Lafont"],
+    )
+    first = candidates.save_candidate(
+        project, save_entry("lafont2015", "Lafont Work"), status="shortlisted"
+    )
+    second = candidates.save_candidate(
+        project,
+        save_entry("lafont2015", "Lafont Work", verdict="read chapter 3"),
+        status="shortlisted",
+    )
+    assert second["ok"] and second["reassessed"] and second["id"] == first["id"]
+    candidates_now = CommitmentsStore(project).candidates()
+    assert len(candidates_now) == 1
+    assert candidates_now[0]["ref"] == "source:zotero:L1"
+    assert candidates_now[0]["verdict"] == "read chapter 3"
+
+
+def test_save_candidates_counts_a_reassessment_as_saved(project):
+    add_source(
+        project,
+        key="zotero:L1",
+        cite_key="lafont2015",
+        title="Lafont Work",
+        authors=["C. Lafont"],
+        doi="10.1/lafont",
+    )
+    add_candidate(
+        project,
+        ref="10.1/lafont",
+        title="Lafont Work",
+        authors=["C. Lafont"],
+    )
+    result = candidates.save_candidates(
+        project,
+        [
+            save_entry(
+                "10.1/lafont",
+                "Lafont Work",
+                verdict="read chapter 3",
+                status="shortlisted",
+            )
+        ],
+    )
+    assert result["saved"] == 1 and result["duplicates"] == 0
+    assert CommitmentsStore(project).candidates()[0]["verdict"] == "read chapter 3"
