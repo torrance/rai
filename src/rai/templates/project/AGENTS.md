@@ -113,6 +113,8 @@ Briefings and tool results label what they hold with `origin`, `epistemic_status
 - Reading status belongs to the writer only. Never call `set_reading_status` for your
   own reading, and never infer the writer has read a source unless
   `read_notes("reading")` records it.
+- The reading list holds the works recommended to the writer, in the library or not;
+  being in the library says nothing about whether the writer has read a work or should.
 - A source marked "held without text" is a work the writer holds (often in print)
   with only its bibliographic record in rai. You can see its details, the writer's
   Zotero notes on it and their reading status, but not its contents: never quote

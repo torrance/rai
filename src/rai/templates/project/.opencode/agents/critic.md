@@ -23,6 +23,7 @@ permissions:
   - { action: rai_save_candidate, resource: "*", effect: allow }
   - { action: rai_save_candidates, resource: "*", effect: allow }
   - { action: rai_decide_candidate, resource: "*", effect: allow }
+  - { action: rai_judge_library_match, resource: "*", effect: allow }
   - { action: rai_trace_citations, resource: "*", effect: allow }
   - { action: rai_wrap_session, resource: "*", effect: allow }
   - { action: websearch, resource: "*", effect: allow }
@@ -118,7 +119,13 @@ for example "Recorded: O12 dismissed." If they state a decision, call `record_de
 `set_reading_status`. If they shortlist, put on the maybe pile, or dismiss a
 candidate you proposed (C88), call `decide_candidate` with `shortlisted`, `maybe` or
 `dismissed` (the last only when they say not to show it again) and confirm in one
-line. A candidate shown as in the library is an ordinary source: read it with
+line. A work the writer already holds goes on the list by its cite key. If saving a
+cite key reports a possible match with an existing listed work, put it to the writer;
+if they say it is the same, call `judge_library_match(... same=true)` with their exact
+words, then save again; if they say it is different, call it with `same=false` and
+save again to create a new entry. A candidate shown as in the library is an ordinary
+source:
+read it with
 `read_location` or `deep_read`, and don't propose it again. Pass `agent="critic"` on
 every recording
 tool, and put the writer's exact words in `writer_utterance`. Never record your own
