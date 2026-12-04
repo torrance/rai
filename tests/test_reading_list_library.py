@@ -29,6 +29,7 @@ def add_source(
     doi: str = "",
     url: str = "",
     year: str = "1963",
+    role: str = "",
     status: str = "ok",
 ) -> None:
     store = Store(project)
@@ -48,6 +49,9 @@ def add_source(
         [],
         np.zeros((0, project.models.embedding_dims), dtype=np.float32),
     )
+    if role:
+        store.set_source_role(key, role)
+        store.conn.commit()
     store.close()
 
 
@@ -662,6 +666,69 @@ def test_library_trailing_parentheticals_are_not_ignored(project):
     )
     assert items[0]["in_library"] is None
     assert items[0]["possible_matches"] == []
+
+
+def test_writer_notes_are_not_offered_as_library_matches(project):
+    add_source(
+        project,
+        key="local:notes",
+        cite_key="notes2024",
+        title="Democratic Confederalism",
+        authors=[],
+        role="writer_notes",
+    )
+    add_candidate(
+        project,
+        ref="https://example.org/ocalan",
+        title="Democratic Confederalism",
+        authors=[],
+    )
+    items = candidates.with_library_status(
+        project, CommitmentsStore(project).candidates()
+    )
+    assert items[0]["possible_matches"] == []
+
+    add_source(
+        project,
+        key="zotero:O1",
+        cite_key="ocalan2011",
+        title="Democratic Confederalism",
+        authors=["Abdullah Öcalan"],
+        year="2011",
+    )
+    items = candidates.with_library_status(
+        project, CommitmentsStore(project).candidates()
+    )
+    assert [m["cite_key"] for m in items[0]["possible_matches"]] == ["ocalan2011"]
+
+
+def test_writer_notes_are_excluded_from_all_library_indexes(project):
+    add_source(
+        project,
+        key="local:notes",
+        cite_key="notes2024",
+        title="Democratic Confederalism",
+        authors=[],
+        doi="10.1/notes",
+        role="writer_notes",
+    )
+    add_candidate(
+        project,
+        ref="10.1/notes",
+        title="Democratic Confederalism",
+        authors=[],
+    )
+    items = candidates.with_library_status(
+        project, CommitmentsStore(project).candidates()
+    )
+    assert items[0]["in_library"] is None
+    CommitmentsStore(project).judge_library_match(
+        "C1", "local:notes", "same", writer_utterance="yes"
+    )
+    items = candidates.with_library_status(
+        project, CommitmentsStore(project).candidates()
+    )
+    assert items[0]["in_library"] is None
 
 
 def test_a_title_that_is_only_a_parenthetical_keeps_its_text(project):

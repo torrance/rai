@@ -233,12 +233,14 @@ class LibraryIndex:
 
 
 def library_index(store: Store) -> LibraryIndex:
-    """Every library source by identifier, title+authors, and immutable key."""
+    """Matchable library sources by identifier, title+authors, and immutable key."""
     by_key: dict[str, Any] = {}
     by_source_key: dict[str, Any] = {}
     titled = []
     idents = store.source_identifiers()
     for row in store.sources():
+        if str(row["role"] or "") == "writer_notes":
+            continue
         source_key = str(row["key"] or "")
         if source_key:
             by_source_key.setdefault(source_key, row)
