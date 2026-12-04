@@ -374,6 +374,13 @@ estimated: a gap of more than 30 minutes in the log starts a new one, and the ou
 says "sessions estimated from gaps in activity". Because it asks OpenCode, the summary
 runs only in `rai status`.
 
+CLI runs log to `.rai/logs/rai.log`, the MCP server to `server.log`, and the
+post-commit hook's Python logs to `hook.log`; each rotates at 5 MB with three
+backups. The hook's command output goes to `hook.out`, kept separate from the
+rotating handler and not rotated. `RAI_LOG_NAME` overrides the file name, and the hook sets it
+inline for its own commands. Overlapping hook runs can still contend for
+`hook.log`; runs are rare, and the two commands inside one hook run sequentially.
+
 ---
 
 ## MCP timeouts

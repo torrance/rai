@@ -176,7 +176,7 @@ rai --project /path/to/my-essay selftest --slow --agents    # also runs a real p
 
 rai has built-in defaults. Each project has one `rai.toml`; a setting left out of it uses the built-in default, so you only write what differs. Run `rai config` to see every setting in force, including the built-in defaults and the values `rai.toml` overrides.
 
-Secrets never go in `rai.toml`. They live in two files: a project's `.env` and the user-level `env` file. They are found with this priority: your shell's environment, then the project's `.env`, then `${XDG_CONFIG_HOME:-$HOME/.config}/rai/env`. rai does not read `.env` files from a project's parent folder or from the rai installation. `RAI_OLLAMA_HOST` is the one non-secret environment override: it changes the Ollama embedding host for one shell or session.
+Secrets never go in `rai.toml`. They live in two files: a project's `.env` and the user-level `env` file. They are found with this priority: your shell's environment, then the project's `.env`, then `${XDG_CONFIG_HOME:-$HOME/.config}/rai/env`. rai does not read `.env` files from a project's parent folder or from the rai installation. Two non-secret environment overrides exist: `RAI_OLLAMA_HOST` changes the Ollama embedding host, and `RAI_LOG_NAME` changes the log file name (the post-commit hook uses it for `hook.log`).
 
 ### The models
 
@@ -532,6 +532,7 @@ You will use a handful of these constantly and the rest rarely. Commands that ru
 - **Run `rai doctor` first.** It checks the OpenCode Go key and models, Ollama embeddings, Pandoc, OpenCode and, when run in a project, Zotero and whether the project files are up to date, and says what to fix.
 - **A source is flagged "needs OCR" / "low text".** The PDF has no readable text. Run `ocrmypdf in.pdf out.pdf`, re-attach the result in Zotero, and run `rai ingest`.
 - **`rai status` says notes are stale.** Run `rai refresh`. Use `rai refresh --dry-run` first if you want to see the cost.
+- **A commit's background refresh seems not to have run.** Check `.rai/logs/hook.log` for Python logs and `.rai/logs/hook.out` for command output; run `rai sync` if the hook is out of date.
 - **Search results look wrong after changing the embedding model.** Run `rai ingest --reembed`.
 - **OpenCode rejects the project's configuration ("V2 permissions...").** You have OpenCode 1 on your path. Uninstall it and install version 2.
 - **The first command in OpenCode says "No MCP servers configured".** ("MCP servers" is OpenCode's name for the connections to rai and the search tools.) OpenCode starts a background service on first use, and the connections come up about twenty seconds later. Wait and try again.

@@ -19,8 +19,8 @@ def git(root, *args):
 
 
 def log_text(root):
-    path = root / ".rai" / "logs" / "hook.log"
-    return path.read_text() if path.exists() else ""
+    paths = [root / ".rai" / "logs" / name for name in ("hook.out", "hook.log")]
+    return "\n".join(path.read_text() for path in paths if path.exists())
 
 
 def wait_for_log(root, fragment, seconds=15):
@@ -39,6 +39,8 @@ def test_hook_runs_rai_only_after_commits_that_touch_drafts(tmp_path):
     toml = root / "rai.toml"
     toml.write_text(toml.read_text() + '\n[opencode]\nrai_command = ["echo", "ran"]\n')
     assert runner.invoke(app, ["--project", str(root), "sync"]).exit_code == 0
+    hook = (root / ".githooks" / "post-commit").read_text()
+    assert hook.count("RAI_LOG_NAME=hook.log") == 2
 
     git(root, "add", "-A")
     git(root, "commit", "-m", "first commit, which includes drafts/")

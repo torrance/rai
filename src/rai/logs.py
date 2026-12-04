@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import logging
+import os
 from logging.handlers import RotatingFileHandler
+from pathlib import Path
 
 from .config import Project
 
@@ -12,6 +14,10 @@ BACKUPS = 3
 
 
 def setup_logging(project: Project, name: str) -> None:
+    override = os.environ.get("RAI_LOG_NAME", "").strip()
+    safe = Path(override).name if override else ""
+    if safe and safe != "..":
+        name = safe
     project.logs_dir.mkdir(parents=True, exist_ok=True)
     handler = RotatingFileHandler(
         project.logs_dir / name,
