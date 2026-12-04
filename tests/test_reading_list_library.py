@@ -92,6 +92,7 @@ def test_a_read_doi_candidate_appears_under_read_with_a_library_marker(project):
     assert "## Shortlisted" not in text
     assert "No works added yet." not in text
     assert "**In your library:** `lundstrom2024`" in text
+    assert "**You read:** the whole work — read," in text
     assert "may already be in your library" not in build_brief(project)
     assert project.commitments_path.read_text().count("\n") == before
 
@@ -1338,7 +1339,7 @@ def test_a_dismissed_work_still_shows_the_original_recommendation(project):
         "Standing: Peer-reviewed book.",
         "Fit: Relevant to chapter 3.",
         "Access: library",
-        "Your note: keep for later",
+        "Your decision note: keep for later",
     ):
         assert label in text
     notes = read_notes(project, "candidates", status="dismissed")
@@ -1479,7 +1480,7 @@ def test_briefing_counts_effective_library_records_and_outside_listed_works(proj
     )
     cs = CommitmentsStore(project)
     cs.set_reading_status("C1", "read", source_key="candidate:C1")
-    cs.set_reading_status("C2", "read", source_key="candidate:C2")
+    cs.set_reading_status("C2", "read", scope="ch. 2", source_key="candidate:C2")
     cs.set_reading_status("C3", "studied", source_key="candidate:C3")
     cs.set_reading_status("C4", "skimmed", source_key="candidate:C4")
     brief = build_brief(project)
@@ -1542,3 +1543,192 @@ def test_a_direct_candidate_record_is_not_also_counted_as_a_library_record(proje
     brief = build_brief(project)
     assert "none recorded" in brief
     assert "(+ 1 listed work read outside the library)" in brief
+
+
+def test_a_partial_read_stays_on_the_shortlist_and_shows_what_was_read(
+    project, monkeypatch
+):
+    import rai.memory as memory
+
+    add_source(
+        project,
+        key="zotero:L",
+        cite_key="lafont2015",
+        title="Lafont Work",
+        authors=["C. Lafont"],
+        doi="10.1/lafont",
+    )
+    add_candidate(
+        project, ref="10.1/lafont", title="Lafont Work", authors=["C. Lafont"]
+    )
+    monkeypatch.setattr(memory, "now", lambda: "2026-12-03T00:00:00+00:00")
+    cs = CommitmentsStore(project)
+    cs.set_reading_status("lafont2015", "read", scope="ch. 2")
+    text = candidates.render_reading_list(project).read_text()
+    assert "## Shortlisted (1)" in text
+    assert "**Your reading:** read so far: ch. 2 (3 Dec 2026)" in text
+    assert "## Read" not in text
+    assert "lafont2015: read, ch. 2 (2026-12-03)" in read_notes(project, "reading")
+    assert "C1 [read]" not in read_notes(project, "candidates", status="read")
+    assert "C1 [shortlisted]" in read_notes(project, "candidates", status="shortlisted")
+
+
+def test_an_existing_record_without_scope_counts_as_the_whole_work(project):
+    add_source(
+        project,
+        key="zotero:L",
+        cite_key="legacy2020",
+        title="Legacy Work",
+        authors=["L. Author"],
+        doi="10.1/legacy",
+    )
+    add_candidate(
+        project,
+        ref="10.1/legacy",
+        title="Legacy Work",
+        authors=["L. Author"],
+    )
+    event = {
+        "entity": "reading",
+        "event": "set",
+        "source_key": "zotero:L",
+        "cite_key": "legacy2020",
+        "status": "read",
+        "author": "writer",
+        "confirmed_by_writer": True,
+        "ts": "2026-12-03T00:00:00+00:00",
+    }
+    with project.commitments_path.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(event) + "\n")
+    record = CommitmentsStore(project).reading_statuses()["legacy2020"]
+    assert record["scope"] == ""
+    text = candidates.render_reading_list(project).read_text()
+    assert "## Read (1)" in text
+    assert "**You read:** the whole work — read, 3 Dec 2026" in text
+
+
+def test_studied_and_skimmed_named_scopes_are_shown(project, monkeypatch):
+    import rai.memory as memory
+
+    for key, cite, title, doi in (
+        ("zotero:A", "first2020", "First Work", "10.1/first"),
+        ("zotero:B", "second2020", "Second Work", "10.1/second"),
+    ):
+        add_source(
+            project,
+            key=key,
+            cite_key=cite,
+            title=title,
+            authors=["A. Author"],
+            doi=doi,
+        )
+    add_candidate(
+        project,
+        ref="10.1/first",
+        title="First Work",
+        authors=["A. Author"],
+    )
+    add_candidate(
+        project,
+        ref="10.1/second",
+        title="Second Work",
+        authors=["A. Author"],
+    )
+    monkeypatch.setattr(memory, "now", lambda: "2026-12-03T00:00:00+00:00")
+    cs = CommitmentsStore(project)
+    cs.set_reading_status("first2020", "studied", scope="ch. 2")
+    cs.set_reading_status("second2020", "skimmed", scope="pp. 40-80")
+    text = candidates.render_reading_list(project).read_text()
+    assert "## Shortlisted (2)" in text
+    assert "**Your reading:** studied: ch. 2 (3 Dec 2026)" in text
+    assert "**Your reading:** skimmed: pp. 40-80 (3 Dec 2026)" in text
+
+
+def test_reading_the_recommended_part_moves_the_work_to_read(project, monkeypatch):
+    import rai.memory as memory
+
+    add_source(
+        project,
+        key="zotero:L",
+        cite_key="lafont2015",
+        title="Lafont Work",
+        authors=["C. Lafont"],
+        doi="10.1/lafont",
+    )
+    add_candidate(
+        project, ref="10.1/lafont", title="Lafont Work", authors=["C. Lafont"]
+    )
+    monkeypatch.setattr(memory, "now", lambda: "2026-12-03T00:00:00+00:00")
+    cs = CommitmentsStore(project)
+    cs.set_reading_status(
+        "lafont2015",
+        "read",
+        note="chapter 2 was the key part",
+        scope="recommended",
+    )
+    text = candidates.render_reading_list(project).read_text()
+    assert "## Read (1)" in text
+    assert "**You read:** the recommended part — read, 3 Dec 2026" in text
+    assert "**Your note:** chapter 2 was the key part" in text
+    assert "**Recommended:** -" in text
+    view = read_notes(project, "reading")
+    assert "lafont2015: read, the recommended part (2026-12-03)" in view
+
+
+def test_reading_the_whole_work_moves_to_read(project, monkeypatch):
+    import rai.memory as memory
+
+    add_source(
+        project,
+        key="zotero:L",
+        cite_key="lafont2015",
+        title="Lafont Work",
+        authors=["C. Lafont"],
+        doi="10.1/lafont",
+    )
+    add_candidate(
+        project, ref="10.1/lafont", title="Lafont Work", authors=["C. Lafont"]
+    )
+    monkeypatch.setattr(memory, "now", lambda: "2026-12-03T00:00:00+00:00")
+    CommitmentsStore(project).set_reading_status("lafont2015", "studied")
+    text = candidates.render_reading_list(project).read_text()
+    assert "## Read (1)" in text
+    assert "**You read:** the whole work — studied, 3 Dec 2026" in text
+
+
+def test_a_skimmed_work_stays_on_the_shortlist(project, monkeypatch):
+    import rai.memory as memory
+
+    add_source(
+        project,
+        key="zotero:L",
+        cite_key="lafont2015",
+        title="Lafont Work",
+        authors=["C. Lafont"],
+        doi="10.1/lafont",
+    )
+    add_candidate(
+        project, ref="10.1/lafont", title="Lafont Work", authors=["C. Lafont"]
+    )
+    monkeypatch.setattr(memory, "now", lambda: "2026-12-03T00:00:00+00:00")
+    CommitmentsStore(project).set_reading_status("lafont2015", "skimmed")
+    text = candidates.render_reading_list(project).read_text()
+    assert "## Shortlisted (1)" in text
+    assert "**Your reading:** skimmed (3 Dec 2026)" in text
+
+
+def test_a_dismissed_work_keeps_its_reading_line(project, monkeypatch):
+    import rai.memory as memory
+
+    add_candidate(
+        project,
+        ref="https://example.org/dismissed",
+        title="Dismissed Work",
+        authors=["D. Author"],
+        status="dismissed",
+    )
+    monkeypatch.setattr(memory, "now", lambda: "2026-12-03T00:00:00+00:00")
+    CommitmentsStore(project).set_reading_status("C1", "read", scope="ch. 2")
+    text = candidates.render_reading_list(project).read_text()
+    assert "## Not shown again (1)" in text
+    assert "**Your reading:** read so far: ch. 2 (3 Dec 2026)" in text

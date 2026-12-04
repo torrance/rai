@@ -87,6 +87,12 @@ CANDIDATE_BIB_FIELDS = (
 )
 
 
+def normalise_scope(value: str) -> str:
+    """Canonical reading scope; ``recommended`` is the only reserved word."""
+    scope = str(value or "").strip()
+    return "recommended" if scope.lower() == "recommended" else scope
+
+
 def normalise_bib(
     meta: dict[str, Any], *, type_key: str = "work_type"
 ) -> dict[str, Any]:
@@ -177,6 +183,7 @@ class WriterReadingRecord(Authorship):
     cite_key: str
     status: Literal["not read", "skimmed", "read", "studied"]
     note: str = ""
+    scope: str = ""
     date: str = ""
     ts: str = ""
     provenance: Provenance = Field(
@@ -738,6 +745,7 @@ class CommitmentsStore:
         status: str,
         note: str = "",
         *,
+        scope: str = "",
         source_key: str = "",
         writer_utterance: str = "",
         agent: str = "",
@@ -746,6 +754,7 @@ class CommitmentsStore:
         if status not in READING_STATUSES:
             return {"error": f"status must be one of {', '.join(READING_STATUSES)}"}
         cite_key = str(cite_key or "").strip()
+        scope = normalise_scope(scope)
         resolved_source_key = str(source_key or "").strip()
         if not resolved_source_key and self.project.db_path.exists():
             store = Store(self.project)
@@ -773,6 +782,7 @@ class CommitmentsStore:
                 "cite_key": cite_key,
                 "status": status,
                 "note": str(note or "").strip(),
+                "scope": scope,
                 **_stamp(
                     Author.WRITER.value,
                     recorded_by=agent,
@@ -787,6 +797,7 @@ class CommitmentsStore:
             "source_key": resolved_source_key,
             "cite_key": cite_key,
             "status": status,
+            "scope": scope,
         }
 
     def reading_records(self, store: Store | None = None) -> list[WriterReadingRecord]:
@@ -819,6 +830,7 @@ class CommitmentsStore:
                 cite_key=current_ckey,
                 status=status,  # type: ignore[arg-type]
                 note=str(e.get("note", "")),
+                scope=str(e.get("scope") or ""),
                 date=ts[:10],
                 ts=ts,
                 provenance=provenance_for(
@@ -838,6 +850,7 @@ class CommitmentsStore:
                 "cite_key": rec.cite_key,
                 "status": rec.status,
                 "note": rec.note,
+                "scope": rec.scope,
                 "date": rec.date,
                 "ts": rec.ts,
                 "provenance": rec.provenance.model_dump(mode="json"),

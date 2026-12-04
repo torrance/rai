@@ -13,6 +13,7 @@ import json
 import os
 import re
 from dataclasses import dataclass
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -877,10 +878,66 @@ def _possible_library_line(match: dict[str, Any]) -> str:
     )
 
 
+_MONTHS = (
+    "Jan",
+    "Feb",
+    "Mar",
+    "Apr",
+    "May",
+    "Jun",
+    "Jul",
+    "Aug",
+    "Sep",
+    "Oct",
+    "Nov",
+    "Dec",
+)
+
+
+def _reading_date(value: str) -> str:
+    try:
+        day = date.fromisoformat(str(value or "")[:10])
+    except ValueError:
+        return str(value or "")
+    return f"{day.day} {_MONTHS[day.month - 1]} {day.year}"
+
+
+def _reading_lines(reading: dict[str, Any], section: str) -> list[str]:
+    """The writer's reading record, worded for its section."""
+    status = str(reading.get("status") or "")
+    scope = str(reading.get("scope") or "")
+    when = _reading_date(str(reading.get("date") or ""))
+    if section == "read":
+        what = "the recommended part" if scope == "recommended" else "the whole work"
+        line = f"**You read:** {what} — {status}"
+        if when:
+            line += f", {when}"
+        lines = [line]
+        note = str(reading.get("note") or "").strip()
+        if note:
+            lines.append(f"**Your note:** {note}")
+        return lines
+    if status == "not read":
+        word = status
+    elif status == "read" and scope and scope != "recommended":
+        word = f"read so far: {scope}"
+    elif scope == "recommended":
+        word = f"{status}: the recommended part"
+    elif scope:
+        word = f"{status}: {scope}"
+    else:
+        word = status
+    line = f"**Your reading:** {word}"
+    if when:
+        line += f" ({when})"
+    return [line]
+
+
 def _candidate_entry_lines(
     candidate: dict[str, Any], meta: dict[str, Any]
 ) -> list[str]:
     """One full reading-list entry, held or not."""
+    section = candidate_section(candidate)
     authors = authors_label(candidate["library_authors"] or meta["authors"])
     year = year_label(candidate["library_year"] or meta["year"])
     title = (
@@ -920,12 +977,14 @@ def _candidate_entry_lines(
         f"**Recommended:** {candidate['verdict'] or '-'} · "
         f"**Assessment basis:** {candidate['read_depth'] or '-'}"
     )
+    if candidate.get("reading"):
+        lines += _reading_lines(candidate["reading"], section)
     lines += [
         f"- {label}: {str(candidate.get(key, '')).strip() or '-'}"
         for label, key in READING_LIST_FIELDS
     ]
     if candidate["note"]:
-        lines.append(f"- Your note: {candidate['note']}")
+        lines.append(f"- Your decision note: {candidate['note']}")
     lines.append("")
     return lines
 

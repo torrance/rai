@@ -25,6 +25,7 @@ from .memory import (
     KnowledgeStore,
     agent_author,
     draft_rel,
+    normalise_scope,
     notes_by_source,
     search_knowledge,
     sync_knowledge_index,
@@ -966,6 +967,7 @@ def make_server(project: Project) -> FastMCP:
         work: str,
         status: str,
         note: str = "",
+        scope: str = "",
         writer_utterance: str = "",
         agent: str = "",
     ) -> dict[str, Any]:
@@ -975,14 +977,21 @@ def make_server(project: Project) -> FastMCP:
         reading here; neither peer nor critic has a reading status.
 
         work: a library cite key or key, or a listed work's id (C12).
+        scope: What was read: empty for the whole work; `recommended` when the
+        writer has read the part(s) the reading list recommends (compare their
+        words with the work's Recommended line); otherwise the part they read,
+        in their words ('ch. 2'). If they've read only some of the recommended
+        parts, give those parts, not `recommended`.
         status: not read | skimmed | read | studied. writer_utterance: the
         writer's exact words. agent: your own name ("peer" or "critic").
         """
         work = str(work or "").strip()
+        scope = normalise_scope(scope)
         candidate_id = work.upper()
         candidate = None
         if candidate_id.startswith("C") and candidate_id[1:].isdigit():
             candidate = commitments().find_candidate(candidate_id)
+        listed = candidate is not None
         if candidate is not None:
             candidate_id = str(candidate["id"]).strip().upper()
             annotated = cand.with_library_status(project, [candidate])[0]
@@ -1016,10 +1025,28 @@ def make_server(project: Project) -> FastMCP:
                 )
             source_key = str(source["key"] or "")
             resolved_cite_key = str(source["cite_key"] or work)
+            listed = any(
+                candidate_match["in_library"]
+                in {resolved_cite_key, str(source["key"] or "")}
+                for candidate_match in cand.with_library_status(
+                    project, commitments().candidates()
+                )
+            )
+        if scope == "recommended" and not listed:
+            err = (
+                "'recommended' is only for a listed work; "
+                f"{resolved_cite_key!r} is not on the reading list."
+            )
+            return _wrap_result(
+                writer_record_provenance(),
+                {"error": err},
+                warnings=[err],
+            )
         res = commitments().set_reading_status(
             resolved_cite_key,
             status,
             note,
+            scope=scope,
             source_key=source_key,
             writer_utterance=writer_utterance,
             agent=agent,

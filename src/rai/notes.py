@@ -491,13 +491,22 @@ def read_notes(
     if key == "reading":
         from .candidates import with_library_status
 
+        def status_label(record: dict) -> str:
+            status = str(record.get("status") or "")
+            scope = str(record.get("scope") or "")
+            if status == "not read" or not scope:
+                return status
+            if scope == "recommended":
+                return f"{status}, the recommended part"
+            return f"{status}, {scope}"
+
         items = commitments.reading_statuses()
         candidates = with_library_status(project, commitments.candidates())
         lines: dict[str, str] = {}
         for key, record in items.items():
             if str(record.get("source_key") or "").startswith("candidate:"):
                 continue
-            text = f"{key}: {record['status']} ({record['date']})"
+            text = f"{key}: {status_label(record)} ({record['date']})"
             if record["note"]:
                 text += f" - {record['note']}"
             lines[key] = text
@@ -513,14 +522,14 @@ def read_notes(
                     label += (
                         f" (recorded as {candidate_id} before it was in your library)"
                     )
-                text = f"{label}: {record['status']} ({record['date']})"
+                text = f"{label}: {status_label(record)} ({record['date']})"
                 lines[key] = text
             else:
                 title = candidate["library_title"] or candidate["title"] or "Untitled"
                 key = f"candidate:{candidate_id}"
                 lines[key] = (
                     f"{candidate_id} (not in your library: {title}): "
-                    f"{record['status']} ({record['date']})"
+                    f"{status_label(record)} ({record['date']})"
                 )
             if record["note"]:
                 lines[key] += f" - {record['note']}"

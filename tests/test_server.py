@@ -234,6 +234,7 @@ def test_set_reading_status_accepts_an_unheld_candidate_id(project):
             "set_reading_status",
             work="C1",
             status="read",
+            scope="recommended",
             writer_utterance="I've read it",
         )
     )
@@ -241,6 +242,7 @@ def test_set_reading_status_accepts_an_unheld_candidate_id(project):
     record = CommitmentsStore(project).reading_statuses()["C1"]
     assert record["source_key"] == "candidate:C1"
     assert record["status"] == "read"
+    assert record["scope"] == "recommended"
     assert "## Read (1)" in project.reading_list.read_text()
 
     missing = payload(call(server, "set_reading_status", work="C99", status="read"))
@@ -279,15 +281,70 @@ def test_set_reading_status_uses_the_library_source_for_a_held_candidate(project
             server,
             "set_reading_status",
             work="C1",
-            status="skimmed",
-            writer_utterance="I've skimmed it",
+            status="read",
+            scope="recommended",
+            writer_utterance="I've read what you recommended",
         )
     )
     assert "error" not in env["data"]
     statuses = CommitmentsStore(project).reading_statuses()
     assert statuses["held2020"]["source_key"] == "zotero:H1"
-    assert statuses["held2020"]["status"] == "skimmed"
+    assert statuses["held2020"]["status"] == "read"
+    assert statuses["held2020"]["scope"] == "recommended"
     assert "C1" not in statuses
+
+
+def test_recommended_scope_requires_a_listed_work(project):
+    import numpy as np
+
+    from rai.memory import CommitmentsStore
+    from rai.store import Store
+
+    store = Store(project)
+    store.write_source(
+        {
+            "key": "zotero:H1",
+            "title": "Held Work",
+            "authors": ["H. Author"],
+            "year": "2020",
+            "kind": "book",
+            "cite_key": "held2020",
+            "doi": "10.1/held",
+            "status": "ok",
+        },
+        [],
+        [],
+        np.zeros((0, project.models.embedding_dims), dtype=np.float32),
+    )
+    store.close()
+    server = make_server(project)
+    env = payload(
+        call(
+            server,
+            "set_reading_status",
+            work="held2020",
+            status="read",
+            scope="recommended",
+        )
+    )
+    assert "'recommended' is only for a listed work" in str(env["data"])
+    assert CommitmentsStore(project).reading_statuses() == {}
+
+    CommitmentsStore(project).add_candidate(
+        {"title": "Held Work", "url_or_doi": "10.1/held"}, status="dismissed"
+    )
+    env = payload(
+        call(
+            server,
+            "set_reading_status",
+            work="held2020",
+            status="read",
+            scope="recommended",
+        )
+    )
+    assert "error" not in env["data"]
+    record = CommitmentsStore(project).reading_statuses()["held2020"]
+    assert record["scope"] == "recommended"
 
 
 def test_save_candidate_builds_the_reading_list(project):
