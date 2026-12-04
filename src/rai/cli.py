@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import difflib
-import logging
 import os
 import re
 import shutil
@@ -32,6 +31,7 @@ from .config import (
     opencode_go_key,
     parse_ref,
 )
+from .logs import setup_logging
 from .notes import read_notes
 from .render import render, sync_project, template_values
 
@@ -64,11 +64,7 @@ def _project() -> Project:
         typer.secho(str(exc), fg="red")
         raise typer.Exit(1) from exc
     project.ensure_dirs()
-    logging.basicConfig(
-        filename=project.logs_dir / "rai.log",
-        level=logging.INFO,
-        format="%(asctime)s %(name)s %(levelname)s %(message)s",
-    )
+    setup_logging(project, "rai.log")
     return project
 
 

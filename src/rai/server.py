@@ -18,6 +18,7 @@ from .cards import build_card, has_card, no_card_message
 from .cards import read_card as _read_card
 from .config import Project, load_project
 from .deep_read import deep_read as _deep_read
+from .logs import setup_logging
 from .manuscript import DRAFT_SUFFIXES, build_manuscript
 from .memory import (
     CommitmentsStore,
@@ -1303,9 +1304,5 @@ def make_server(project: Project) -> FastMCP:
 def serve(project_path: Path | None = None) -> None:
     project = load_project(project_path)
     project.ensure_dirs()
-    logging.basicConfig(
-        filename=project.logs_dir / "server.log",
-        level=logging.INFO,
-        format="%(asctime)s %(name)s %(levelname)s %(message)s",
-    )
+    setup_logging(project, "server.log")
     make_server(project).run()
