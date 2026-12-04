@@ -100,7 +100,7 @@ def test_post_logs_status_and_transport_failure(project, monkeypatch, caplog):
     class Failing(Client):
         def post(self, url, json, headers):
             attempts.append(1)
-            raise httpx.ReadTimeout("slow")
+            raise httpx.ConnectError("down")
 
     monkeypatch.setattr("rai.llm.httpx.Client", Failing)
     with caplog.at_level(logging.INFO, logger="rai.llm"):
@@ -108,6 +108,112 @@ def test_post_logs_status_and_transport_failure(project, monkeypatch, caplog):
             llm._post(project, {"messages": []}, "reading")
     assert len(attempts) == llm.MAX_ATTEMPTS
     assert "request failed after" in caplog.text
+
+
+def test_a_read_timeout_is_not_retried(project, monkeypatch, caplog):
+    project.models.reading = "opencode-go/model"
+    monkeypatch.setenv("OPENCODE_API_KEY", "test-key")
+    calls: list[int] = []
+    sleeps: list[float] = []
+
+    class Client:
+        def __init__(self, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def post(self, url, json, headers):
+            calls.append(1)
+            raise httpx.ReadTimeout("slow")
+
+    monkeypatch.setattr("rai.llm.httpx.Client", Client)
+    monkeypatch.setattr(llm.time, "sleep", sleeps.append)
+    with caplog.at_level(logging.INFO, logger="rai.llm"):
+        with pytest.raises(llm.LLMError, match="took longer than 300 s to reply"):
+            llm.chat(project, "s", "u", stage="reading")
+    assert len(calls) == 1
+    assert sleeps == []
+    assert "not retried" in caplog.text
+
+
+def test_chat_stops_when_the_next_retry_would_pass_the_deadline(
+    project, monkeypatch, caplog
+):
+    project.models.reading = "opencode-go/model"
+    monkeypatch.setenv("OPENCODE_API_KEY", "test-key")
+    calls: list[int] = []
+    sleeps: list[float] = []
+    clock = {"now": 0.0}
+
+    class Client:
+        def __init__(self, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def post(self, url, json, headers):
+            calls.append(1)
+            return Response(429, {"error": "slow down"})
+
+    def delay(response, attempt):
+        clock["now"] = 700.0
+        return 10.0
+
+    monkeypatch.setattr("rai.llm.httpx.Client", Client)
+    monkeypatch.setattr(llm.time, "monotonic", lambda: clock["now"])
+    monkeypatch.setattr(llm, "_retry_delay", delay)
+    monkeypatch.setattr(llm.time, "sleep", sleeps.append)
+    with caplog.at_level(logging.INFO, logger="rai.llm"):
+        with pytest.raises(llm.LLMError, match="429"):
+            llm.chat(project, "s", "u", stage="reading")
+    assert len(calls) == 1
+    assert sleeps == []
+    assert "not retried, the next attempt would pass" in caplog.text
+
+
+def test_chat_stops_a_network_retry_at_the_deadline(project, monkeypatch, caplog):
+    project.models.reading = "opencode-go/model"
+    monkeypatch.setenv("OPENCODE_API_KEY", "test-key")
+    calls: list[int] = []
+    sleeps: list[float] = []
+    clock = {"now": 0.0}
+
+    class Client:
+        def __init__(self, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def post(self, url, json, headers):
+            calls.append(1)
+            raise httpx.ConnectError("down")
+
+    def delay(response, attempt):
+        clock["now"] = 700.0
+        return 10.0
+
+    monkeypatch.setattr("rai.llm.httpx.Client", Client)
+    monkeypatch.setattr(llm.time, "monotonic", lambda: clock["now"])
+    monkeypatch.setattr(llm, "_retry_delay", delay)
+    monkeypatch.setattr(llm.time, "sleep", sleeps.append)
+    with caplog.at_level(logging.INFO, logger="rai.llm"):
+        with pytest.raises(llm.LLMError, match="Could not reach"):
+            llm.chat(project, "s", "u", stage="reading")
+    assert len(calls) == 1
+    assert sleeps == []
+    assert "not retried, the next attempt would pass" in caplog.text
 
 
 def _sequence_client(monkeypatch, responses):

@@ -51,7 +51,7 @@ The harness checkout and writer projects are independent: rai can be installed a
 | **Hybrid retrieval** | `search_passages` & `search_knowledge` | SQLite FTS5 + sqlite-vec/NumPy fused with Reciprocal Rank Fusion (`1 / (60 + rank + 1)` for 1-based ranks) |
 | **`verify_quote`** | Exact, elided, & RapidFuzz quote check | Normalizes NFKC/hyphens/dashes; returns `exact | near | elsewhere | not_found` |
 | **Typed `Provenance`** | `provenance.py` (`Origin`, `EpistemicStatus`, `VoiceOwner`) | Separates writer prose and records, project specs, primary excerpts, pipeline orientation, agent synthesis, external candidates and harness text |
-| **Hardened `llm.py`** | Structured JSON extraction/synthesis | Defensive JSON cleanup + invalid-JSON retry; transient transport errors and HTTP 408/409/425/429/500/502/503/504 retried with backoff and a 10 s connect timeout; a model that rejects response_format is remembered and later calls ask for JSON in the prompt; Pydantic validation, where present, is done by the caller |
+| **Hardened `llm.py`** | Structured JSON extraction/synthesis | Defensive JSON cleanup + invalid-JSON retry; transient transport errors and HTTP 408/409/425/429/500/502/503/504 retried with backoff and a 10 s connect timeout; one `_post` stops scheduling retries after its 600 s deadline and reports a read timeout rather than retrying it; a model that rejects response_format is remembered and later calls ask for JSON in the prompt; Pydantic validation, where present, is done by the caller |
 
 All chat stages (`reading`, `summarising`, `research`, `sparring`) run on OpenCode Go. Only `embedding` runs on Ollama.
 
@@ -175,7 +175,7 @@ Four focused OpenCode commands ship in `.opencode/commands/`:
 | `refs.py` | Canonical DOI/OpenAlex/URL reference keys shared by candidates and memory |
 | `logs.py` | Rotating project log files and quiet HTTP client logging |
 | `provenance.py` | `Origin`, `EpistemicStatus`, `VoiceOwner`, `Provenance`, `ToolResult[T]`, XML helpers |
-| `llm.py` | OpenCode Go HTTP client, transient-failure retries with backoff, per-model response_format memoization, defensive JSON extraction, invalid-JSON retry |
+| `llm.py` | OpenCode Go HTTP client, transient-failure retries with backoff and a 600 s per-call deadline, read timeouts reported rather than retried, per-model response_format memoization, defensive JSON extraction, invalid-JSON retry |
 | `cli.py` | Typer CLI (`new`, `doctor`, `config`, `sync`, `ingest`, `cards`, `map`, `manuscript`, `brief`, `refresh`, `tend`, `status`, `check`, `show`, `inspect`, `note`, `wrap`, `refs`, `audit`, `open`, `selftest`, `serve`) |
 | `server.py` | FastMCP stdio server exposing reading, search, memory and candidate tools; structured results use `ToolResult` envelopes |
 | `deep_read.py` | Internal `[models].reading` synthesis engine for library sources and long external candidates |

@@ -37,7 +37,9 @@ log = logging.getLogger("rai.llm")
 RETRY_STATUSES = {408, 409, 425, 429, 500, 502, 503, 504}
 MAX_ATTEMPTS = 4  # 1 try + 3 retries
 BACKOFF_BASE = 2.0  # seconds: 2, 4, 8 (plus jitter)
-CHAT_TIMEOUT = httpx.Timeout(300, connect=10)
+CHAT_READ_TIMEOUT = 300.0
+CHAT_TIMEOUT = httpx.Timeout(CHAT_READ_TIMEOUT, connect=10)
+CHAT_DEADLINE = 600.0  # seconds for one _post, all attempts included
 _NO_SCHEMA: set[str] = set()
 _NO_SCHEMA_LOCK = threading.Lock()
 
@@ -141,25 +143,44 @@ def _post(project: Project, payload: dict[str, Any], stage: str) -> httpx.Respon
     ref = stage_ref(project, stage)
     url = OPENCODE_CHAT_URLS[ref.provider]
     headers = _headers(project, stage)
+    deadline = time.monotonic() + CHAT_DEADLINE
     for attempt in range(MAX_ATTEMPTS):
         started = time.monotonic()
         try:
             with httpx.Client(timeout=CHAT_TIMEOUT) as client:
                 response = client.post(url, json=payload, headers=headers)
         except httpx.HTTPError as exc:
-            if attempt + 1 < MAX_ATTEMPTS:
-                delay = _retry_delay(None, attempt)
-                log.warning(
-                    "chat %s %s: %s; retrying in %.1fs (%d/%d)",
-                    stage,
-                    ref,
-                    exc,
-                    delay,
-                    attempt + 1,
-                    MAX_ATTEMPTS - 1,
+            retryable = not isinstance(exc, httpx.ReadTimeout)
+            if retryable:
+                if attempt + 1 < MAX_ATTEMPTS:
+                    delay = _retry_delay(None, attempt)
+                    if time.monotonic() + delay + CHAT_READ_TIMEOUT < deadline:
+                        log.warning(
+                            "chat %s %s: %s; retrying in %.1fs (%d/%d)",
+                            stage,
+                            ref,
+                            exc,
+                            delay,
+                            attempt + 1,
+                            MAX_ATTEMPTS - 1,
+                        )
+                        time.sleep(delay)
+                        continue
+                    log.warning(
+                        "chat %s %s: %s; not retried, the next attempt would pass "
+                        "the %.0fs deadline for this call",
+                        stage,
+                        ref,
+                        exc,
+                        CHAT_DEADLINE,
+                    )
+            else:
+                message = (
+                    f"the {stage} model took longer than "
+                    f"{CHAT_READ_TIMEOUT:.0f} s to reply; not retried"
                 )
-                time.sleep(delay)
-                continue
+                log.warning("chat %s %s: %s", stage, ref, message)
+                raise LLMError(message) from exc
             log.warning(
                 "chat %s %s: request failed after %.1fs: %s",
                 stage,
@@ -172,17 +193,26 @@ def _post(project: Project, payload: dict[str, Any], stage: str) -> httpx.Respon
             ) from exc
         if response.status_code in RETRY_STATUSES and attempt + 1 < MAX_ATTEMPTS:
             delay = _retry_delay(response, attempt)
+            if time.monotonic() + delay + CHAT_READ_TIMEOUT < deadline:
+                log.warning(
+                    "chat %s %s: HTTP %s; retrying in %.1fs (%d/%d)",
+                    stage,
+                    ref,
+                    response.status_code,
+                    delay,
+                    attempt + 1,
+                    MAX_ATTEMPTS - 1,
+                )
+                time.sleep(delay)
+                continue
             log.warning(
-                "chat %s %s: HTTP %s; retrying in %.1fs (%d/%d)",
+                "chat %s %s: HTTP %s; not retried, the next attempt would pass "
+                "the %.0fs deadline for this call",
                 stage,
                 ref,
                 response.status_code,
-                delay,
-                attempt + 1,
-                MAX_ATTEMPTS - 1,
+                CHAT_DEADLINE,
             )
-            time.sleep(delay)
-            continue
         elapsed = time.monotonic() - started
         schema_rejected = (
             response.status_code in {400, 404, 422} and "response_format" in payload
