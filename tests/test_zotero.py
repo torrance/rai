@@ -1,7 +1,7 @@
 import httpx
 
 from rai.config import ZoteroSettings
-from rai.zotero import Zotero, make_cite_key
+from rai.zotero import NO_ATTACHMENT, Zotero, make_cite_key
 
 ITEMS = [
     {
@@ -229,3 +229,33 @@ def test_the_attachment_is_found_even_after_many_other_children(tmp_path):
     z = _paging_client(tmp_path, {"AAA": [*notes, pdf]})
     path, note, key = z._best_file("AAA")
     assert path == storage / "book.pdf" and note == "" and key == "PDFKEY"
+
+
+def test_linked_url_only_counts_as_no_attachment(tmp_path):
+    url = {
+        "key": "URL1",
+        "data": {
+            "itemType": "attachment",
+            "key": "URL1",
+            "linkMode": "linked_url",
+            "contentType": "text/html",
+            "url": "https://example.org/book",
+        },
+    }
+    z = _paging_client(tmp_path, {"AAA": [url]})
+    assert z._best_file("AAA") == (None, NO_ATTACHMENT, "")
+
+
+def test_a_missing_file_attachment_is_not_metadata_only(tmp_path):
+    missing = {
+        "key": "PDFKEY",
+        "data": {
+            "itemType": "attachment",
+            "key": "PDFKEY",
+            "linkMode": "imported_file",
+            "contentType": "application/pdf",
+            "filename": "gone.pdf",
+        },
+    }
+    z = _paging_client(tmp_path, {"AAA": [missing]})
+    assert z._best_file("AAA") == (None, "attachment file not found on disk", "")

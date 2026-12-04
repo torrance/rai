@@ -17,6 +17,7 @@ import httpx
 from .config import ZoteroSettings
 
 PAGE = 100
+NO_ATTACHMENT = "no attachment"
 PLACEHOLDER_KEY = re.compile(r"^(?:zotero-item|item)-\d+$", re.IGNORECASE)
 ATTACHMENT_PREFERENCE = [
     "application/pdf",
@@ -147,6 +148,7 @@ class Zotero:
         attachments = [
             c["data"] for c in children if c["data"].get("itemType") == "attachment"
         ]
+        files = [a for a in attachments if a.get("linkMode") != "linked_url"]
 
         def rank(att: dict) -> int:
             ctype = att.get("contentType", "")
@@ -154,14 +156,12 @@ class Zotero:
                 return ATTACHMENT_PREFERENCE.index(ctype)
             return len(ATTACHMENT_PREFERENCE)
 
-        for att in sorted(attachments, key=rank):
-            if att.get("linkMode") == "linked_url":
-                continue
+        for att in sorted(files, key=rank):
             path = self._attachment_path(att)
             if path and path.exists():
                 return path, "", str(att.get("key", ""))
-        if not attachments:
-            return None, "no attachment", ""
+        if not files:
+            return None, NO_ATTACHMENT, ""
         return None, "attachment file not found on disk", ""
 
     def _attachment_path(self, att: dict) -> Path | None:

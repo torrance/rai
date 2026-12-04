@@ -437,6 +437,8 @@ rai tend --dismiss               # throw the whole batch away
 
 **Zotero.** Whatever matches your project's collection and tags is ingested: PDFs, EPUBs, HTML and so on. PDFs without enough readable text are flagged ("needs OCR"; run `ocrmypdf in.pdf out.pdf`, re-attach it in Zotero, and run `rai ingest`). `rai inspect KEY` shows the text rai extracted from a source with its page locations, which is the place to look if a page number seems wrong.
 
+A Zotero item with no attachment, such as a book you read in print, is held as a bibliographic record ("held without text"). It can be cited, carries your reading status and your Zotero notes, and can be discussed, but rai cannot read or quote it. Attaching a PDF or EPUB in Zotero turns it into an ordinary source on the next `rai refresh`.
+
 **Local files.** Put anything not in Zotero (your own notes, interview transcripts, fieldwork) in `sources-local/` (`.pdf`, `.epub`, `.html`/`.htm`/`.xhtml`, `.md`/`.markdown`, `.txt`) and run `rai ingest --local` or `rai refresh`. An optional sidecar beside the file, named after it with `.yaml` added (`interview-03.pdf.yaml` for `interview-03.pdf`), gives the title, authors, year, a `cite_key` and a `role`:
 
 ```yaml

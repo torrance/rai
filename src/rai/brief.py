@@ -195,6 +195,19 @@ class ContextCompiler:
             f"{status.sources} source{'s' if status.sources != 1 else ''} indexed."
         )
         lines = [render_xml_block("inventory", _esc(inventory))]
+        if status.metadata_only:
+            n = status.metadata_only
+            lines.append(
+                render_xml_block(
+                    "held_without_text",
+                    _esc(
+                        f"{n} work{'s' if n != 1 else ''} held without text (no "
+                        "attachment in Zotero): bibliographic record, the writer's "
+                        "Zotero notes and reading status only."
+                    ),
+                    origin=Origin.HARNESS.value,
+                )
+            )
         assessment = str(corpus_json.get("overview") or "").strip()
         if assessment:
             lines.append(render_xml_block("coverage_assessment", _esc(assessment)))

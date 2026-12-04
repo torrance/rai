@@ -31,7 +31,7 @@ from .provenance import (
 )
 from .search import read_location as _read_location
 from .search import resolve_location, search
-from .store import Store
+from .store import Store, is_metadata_only, read_unavailable_message
 from .verify import verify_quote
 
 DEEP_READ_SCHEMA: dict[str, Any] = {
@@ -512,6 +512,23 @@ def _deep_read_library(
     cite_key = str(source["cite_key"] or target)
     source_key = str(source["key"] or "")
     title = str(source["title"] or cite_key)
+    if is_metadata_only(source):
+        message = read_unavailable_message(cite_key)
+        return ToolResult(
+            provenance=pipeline_summary_provenance(
+                stage="reading", source_key=source_key, warning=message
+            ),
+            data=DeepReadPayload(
+                target=target,
+                target_kind="library",
+                cite_key=cite_key,
+                source_key=source_key,
+                title=title,
+                read_depth="none",
+                error=message,
+            ),
+            warnings=[message],
+        )
 
     warnings: list[str] = []
     wanted = location_or_section.strip().lower()
@@ -665,7 +682,7 @@ def _deep_read_candidate(
         s = Store(project)
         try:
             src = s.source(str(profile["in_library"]))
-            if src is not None:
+            if src is not None and not is_metadata_only(src):
                 return _deep_read_library(
                     project, s, src, target, location_or_section, query, question
                 )

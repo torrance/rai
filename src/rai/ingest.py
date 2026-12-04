@@ -14,14 +14,15 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import yaml
 
 from .chunk import embedding_text, make_chunks
 from .config import Project, parse_ref
 from .embed import embed_texts
 from .extract import SUPPORTED, extract
-from .store import Store
-from .zotero import Zotero, ZoteroItem
+from .store import METADATA_ONLY, Store, is_metadata_only
+from .zotero import NO_ATTACHMENT, Zotero, ZoteroItem
 
 log = logging.getLogger("rai.ingest")
 
@@ -38,6 +39,7 @@ class IngestReport:
     renamed: list[tuple[str, str]] = field(default_factory=list)
     generated_keys: list[str] = field(default_factory=list)
     placeholder_keys: list[str] = field(default_factory=list)
+    metadata_only: list[str] = field(default_factory=list)
     annotations: int = 0  # the writer's Zotero highlights and notes read
     annotation_problems: list[str] = field(default_factory=list)
 
@@ -158,6 +160,49 @@ def _refresh_metadata(
         store.conn.commit()
 
 
+def _index_metadata_only(
+    project: Project,
+    store: Store,
+    meta: dict[str, Any],
+    report: IngestReport,
+) -> None:
+    """Hold a Zotero item with no attachment as a bibliographic record."""
+    existing = store.source_by_key(meta["key"])
+    if existing is not None and is_metadata_only(existing):
+        _refresh_metadata(project, store, existing, meta, report)
+        report.unchanged.append(meta["cite_key"])
+        report.metadata_only.append(meta["cite_key"])
+        return
+    old_key = existing["cite_key"] if existing else ""
+    meta["cite_key"] = _unique_cite_key(store, meta["cite_key"], meta["key"])
+    meta.update(
+        file_path="",
+        file_sha256="",
+        status=METADATA_ONLY,
+        status_detail="no attachment in Zotero",
+    )
+    dims = project.models.embedding_dims
+    store.write_source(meta, [], [], np.zeros((0, dims), dtype=np.float32))
+    if old_key and old_key != meta["cite_key"]:
+        from .cards import rename_source_notes
+
+        rename_source_notes(project, store, old_key, meta["cite_key"])
+        report.renamed.append((old_key, meta["cite_key"]))
+    if existing is not None:
+        # It had text before and its attachment was removed in Zotero.
+        report.flagged.append(
+            (
+                meta["cite_key"],
+                METADATA_ONLY,
+                "attachment removed in Zotero; text dropped",
+            )
+        )
+        report.updated.append(meta["cite_key"])
+    else:
+        report.added.append(meta["cite_key"])
+    report.metadata_only.append(meta["cite_key"])
+
+
 def _zotero_meta(item: ZoteroItem) -> dict[str, Any]:
     return {
         "key": f"zotero:{item.key}",
@@ -206,7 +251,12 @@ def ingest_zotero(
     items = zotero.items(collection=collection, tags=tags, tag_match=tag_match)
     if dry_run:
         for item in items:
-            status = item.file.suffix if item.file else f"skip: {item.file_note}"
+            if item.file:
+                status = item.file.suffix
+            elif item.file_note == NO_ATTACHMENT:
+                status = "metadata only"
+            else:
+                status = f"skip: {item.file_note}"
             report.planned.append(f"{item.cite_key}  {item.title[:60]}  [{status}]")
         return report
 
@@ -225,6 +275,19 @@ def ingest_zotero(
         elif item.key_source == "placeholder":
             report.placeholder_keys.append(item.cite_key)
         if item.file is None:
+            if item.file_note == NO_ATTACHMENT:
+                try:
+                    _index_metadata_only(project, store, meta, report)
+                    store.set_source_role(
+                        meta["key"], source_role(item.kind, item.tags, {})
+                    )
+                except Exception as exc:  # noqa: BLE001 - report and carry on
+                    log.exception("failed on %s", item.cite_key)
+                    report.skipped.append((item.cite_key, f"error: {exc}"))
+                    continue
+                if project.zotero.annotations:
+                    _ingest_annotations(store, zotero, item, meta["key"], report)
+                continue
             report.skipped.append((item.cite_key, item.file_note))
             continue
         try:

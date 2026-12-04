@@ -154,7 +154,8 @@ cites, with `deep_read` or `read_candidate` is not searching and is fine.
 - **Check claims** (`/check-claims`): for each claim, search, read the passages, then
   call `update_claim` with a status (supported, partly supported, contradicted,
   unsupported) and the evidence you read. A status reports what the library says, not
-  a verdict on the argument.
+  a verdict on the argument. If a claim's only source is held without text, leave it
+  unchecked and tell the writer; never mark it unsupported for that reason.
 
 ## Judging a source
 Base the recommendation on what you actually read and state the assessment basis

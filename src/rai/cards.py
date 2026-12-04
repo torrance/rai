@@ -44,7 +44,14 @@ from .provenance import (
     render_xml_block,
 )
 from .search import resolve_location, resolve_location_parts
-from .store import Store, authors_list, now, read_input_hashes
+from .store import (
+    Store,
+    authors_list,
+    held_without_text,
+    is_metadata_only,
+    now,
+    read_input_hashes,
+)
 from .verify import verify_quote
 
 UNIT_SCHEMA: dict[str, Any] = {
@@ -584,12 +591,19 @@ def has_card(source: Any) -> bool:
 
     The writer's own notes do not: they are not literature, and a card would
     summarise them with the secondary-literature prompt and count them towards
-    what the library covers. They stay searchable, in the writer's voice.
+    what the library covers. Metadata-only sources have no text to read, so they
+    get no card either.
     """
-    return raw_role(source) != "writer_notes"
+    return raw_role(source) != "writer_notes" and not is_metadata_only(source)
 
 
-def no_card_message(cite_key: str) -> str:
+def no_card_message(cite_key: str, source: Any = None) -> str:
+    if source is not None and is_metadata_only(source):
+        return (
+            f"{held_without_text(cite_key)}, so it has no card. Its bibliographic "
+            "record, the writer's Zotero notes and their reading status are "
+            "available; its contents are not."
+        )
     return (
         f"{cite_key} is the writer's own writing, so it gets no card; "
         "search_passages and read_location read it directly."
@@ -631,7 +645,7 @@ def remove_card(project: Project, store: Store, source: Any) -> bool:
 
 
 def remove_cards_without_a_card(project: Project, store: Store) -> list[str]:
-    """Clear out cards built before a source became the writer's own notes.
+    """Clear cards for sources that no longer qualify: writer notes, no text.
 
     A changed file is re-ingested and loses its card with it, but one that has
     not changed keeps its card, its search chunks and its build records.
@@ -776,6 +790,8 @@ def build_card(
     say: Callable[[str], None] = print,
     reuse_units: bool = True,
 ) -> Path:
+    if not has_card(source):
+        raise ValueError(no_card_message(str(source["cite_key"]), source))
     store.check_embedding_model(
         project.models.embedding,
         project.models.embedding_dims,
@@ -1007,6 +1023,8 @@ def build_project_note(
     card_record: dict[str, Any] | None = None,
     say: Callable[[str], None] = print,
 ) -> Path:
+    if not has_card(source):
+        raise ValueError(no_card_message(str(source["cite_key"]), source))
     md_path = project_note_path(project, source["cite_key"])
     json_file = project_note_json_path(project, source["cite_key"])
     card_record = card_record or read_card_data(project, source["cite_key"])

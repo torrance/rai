@@ -21,6 +21,28 @@ from .llm import prompt_current
 # sqlite-vec refuses a nearest-neighbour `k` above this ("k value in knn query too
 # large"), so every vec0 query clamps to it.
 VEC_K_MAX = 4096
+METADATA_ONLY = "metadata_only"
+
+
+def is_metadata_only(source: Any) -> bool:
+    """A source rai holds only as a bibliographic record, with no text."""
+    try:
+        return str(source["status"] or "") == METADATA_ONLY
+    except (KeyError, IndexError, TypeError):
+        return False
+
+
+def held_without_text(cite_key: str) -> str:
+    return f"{cite_key} is held without text (no attachment in Zotero)"
+
+
+def read_unavailable_message(cite_key: str) -> str:
+    return (
+        f"{held_without_text(cite_key)}. rai cannot read or quote it. Ask the writer, "
+        "use their Zotero notes (`read_annotations`), or suggest attaching a PDF or "
+        "EPUB in Zotero and running `rai refresh`."
+    )
+
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS sources (

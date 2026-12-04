@@ -25,7 +25,7 @@ from .memory import (
     citation_needs_verification,
     knowledge_index_problem,
 )
-from .store import Store
+from .store import Store, is_metadata_only
 from .tending import pending_tend_plan
 
 
@@ -66,6 +66,7 @@ def _question_warnings(project: Project, nodes: dict) -> list[str]:
 @dataclass
 class Status:
     sources: int = 0
+    metadata_only: int = 0
     flagged: list[tuple[str, str, str]] = field(default_factory=list)
     stale_cards: list[str] = field(default_factory=list)
     stale_project_notes: list[str] = field(default_factory=list)
@@ -130,10 +131,11 @@ def compute(project: Project) -> Status:
         s = Status()
         rows = store.sources()
         s.sources = len(rows)
+        s.metadata_only = sum(1 for r in rows if is_metadata_only(r))
         s.flagged = [
             (r["cite_key"], r["status"], r["status_detail"])
             for r in rows
-            if r["status"] != "ok"
+            if r["status"] != "ok" and not is_metadata_only(r)
         ]
         card_details = stale_card_details(project, store)
         s.stale_cards = [r["cite_key"] for r, _ in card_details]

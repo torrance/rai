@@ -47,6 +47,7 @@ The harness checkout and writer projects are independent: rai can be installed a
 | Layer / Component | Responsibility | Guarantee |
 | --- | --- | --- |
 | **PyMuPDF & CPU Docling** | PDF/EPUB/HTML block extraction | Printed page labels preserved; `needs_ocr` / `low_text` quality gates (no silent OCR guessing) |
+| **Metadata-only sources** | Zotero items with no file attachment | `status=metadata_only`: bibliographic record, reading status and the writer's Zotero notes only; no blocks, chunks or card. A file attachment that is missing on disk remains a skip, so text is never silently discarded. |
 | **Pandoc-based Markdown/Typst parser** | Draft AST & claim extraction | Exact paragraph indexing + cited key tracking into the claims ledger & `.rai/citations.json`; regex fallback when Pandoc is unavailable |
 | **Hybrid retrieval** | `search_passages` & `search_knowledge` | SQLite FTS5 + sqlite-vec/NumPy fused with Reciprocal Rank Fusion (`1 / (60 + rank + 1)` for 1-based ranks) |
 | **`verify_quote`** | Exact, elided, & RapidFuzz quote check | Normalizes NFKC/hyphens/dashes; returns `exact | near | elsewhere | not_found` |
@@ -155,7 +156,7 @@ Four focused OpenCode commands ship in `.opencode/commands/`:
 
 | Table | Purpose |
 | --- | --- |
-| `sources` | Item identity (`key` as `source_key`), bibliography metadata, cite key, DOI/URL, extraction status, source role |
+| `sources` | Item identity (`key` as `source_key`), bibliography metadata, cite key, DOI/URL, status (`ok`, extraction problems or `metadata_only`), source role |
 | `blocks` | Reading-order extracted blocks (`heading`, `paragraph`, `quote`, `table`, `footnote`) and locations |
 | `chunks`, `chunks_fts`, `chunks_vec` | Text retrieval chunks (~300–800 tokens), FTS5 index, and embedding vectors |
 | `writer_annotations`, `writer_annotations_fts` | The writer's Zotero highlights, margin comments and child notes, with resolved block locations |
@@ -183,14 +184,14 @@ Four focused OpenCode commands ship in `.opencode/commands/`:
 | `tending.py` | `TendEngine`, `TendPlan` staging in `.rai/pending_tend.json`, explicit approval execution |
 | `brief.py` | Deterministic XML `ContextCompiler` writing `.rai/brief.md` |
 | `zotero.py` | Read-only Zotero local desktop API & Better BibTeX key resolution |
-| `ingest.py` | Zotero and `sources-local/` ingestion, source-role detection, Zotero annotation capture, re-embedding |
+| `ingest.py` | Zotero and `sources-local/` ingestion, metadata-only records for Zotero items without attachments, source-role detection, Zotero annotation capture, re-embedding |
 | `extract.py` | CPU Docling / PyMuPDF / ebooklib / trafilatura extractors |
 | `chunk.py` | Chunking for vector retrieval & larger units for reading pipelines |
 | `embed.py` | Ollama embedding client |
 | `store.py` | SQLite schema and queries for sources, blocks, chunks, annotations, references and notes |
 | `search.py` | Hybrid RRF search, location parser (`p.`, `ch. para`, headings, `toc`), `read_location` |
 | `verify.py` | Verbatim, elided, & RapidFuzz quote verifier |
-| `cards.py` | Canonical JSON card & project note builders + Markdown renderers |
+| `cards.py` | Canonical JSON card & project note builders + Markdown renderers; `has_card` excludes writer notes and metadata-only sources |
 | `corpus_map.py` | Single-pass or scikit-learn clustered corpus map builder (JSON + rendered view) |
 | `manuscript.py` | Pandoc-based Markdown/Typst draft parser with regex fallback, canonical JSON chapter/manuscript maps, claims sync |
 | `candidates.py` | OpenAlex/Unpaywall/arXiv candidate fetching, citation-graph snowballing (`trace_citations`), section extraction, bibliographic metadata capture, readable `reading-list.md` rendering |

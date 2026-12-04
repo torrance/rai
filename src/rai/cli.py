@@ -502,6 +502,13 @@ def _print_report(report, dry_run: bool) -> None:  # noqa: ANN001
         typer.secho(f"skipped {key}: {why}", fg="yellow")
     for key, status, detail in report.flagged:
         typer.secho(f"flagged {key} [{status}]: {detail}", fg="yellow")
+    if report.metadata_only:
+        keys = report.metadata_only[:10]
+        more = ", …" if len(report.metadata_only) > len(keys) else ""
+        say(
+            f"{len(report.metadata_only)} held without text (no attachment in "
+            f"Zotero): {', '.join(keys)}{more}"
+        )
 
 
 # inspect / status / check ----------------------------------------------------
@@ -511,7 +518,7 @@ def inspect(
     limit: Annotated[int, typer.Option(help="Blocks to show (0 = all)")] = 60,
 ) -> None:
     """Print a source's extracted blocks with their locations."""
-    from .store import Store, loc_label
+    from .store import Store, is_metadata_only, loc_label, read_unavailable_message
 
     project = _project()
     store = Store(project)
@@ -519,6 +526,10 @@ def inspect(
     if row is None:
         typer.secho(f"No source {source!r}.", fg="red")
         raise typer.Exit(1)
+    if is_metadata_only(row):
+        say(read_unavailable_message(str(row["cite_key"] or source)))
+        store.close()
+        return
     say(f"{row['cite_key']}: {row['title']} ({row['year']})  [{row['status']}]")
     if row["status_detail"]:
         say(f"  note: {row['status_detail']}")
@@ -539,7 +550,10 @@ def status() -> None:
 
     project = _project()
     s = compute(project)
-    say(f"{s.sources} sources indexed")
+    if s.metadata_only:
+        say(f"{s.sources} sources indexed ({s.metadata_only} held without text)")
+    else:
+        say(f"{s.sources} sources indexed")
     for key, st, detail in s.flagged:
         typer.secho(f"  flagged {key} [{st}]: {detail}", fg="yellow")
     if s.stale_notes:
@@ -748,6 +762,7 @@ def cards(
         build_project_note,
         card_diff,
         has_card,
+        no_card_message,
         stale_project_notes,
         stale_sources,
     )
@@ -773,7 +788,7 @@ def cards(
     else:
         targets = stale_sources(project, store)
     for source in [s for s in targets if not has_card(s)]:
-        say(f"{source['cite_key']}: your own notes get no card (skipped).")
+        say(no_card_message(str(source["cite_key"]), source))
     targets = [s for s in targets if has_card(s)]
     for n, source in enumerate(targets, start=1):
         say(f"[{n}/{len(targets)}] {source['cite_key']}")
@@ -851,7 +866,7 @@ def refresh(
     from .manuscript import build_manuscript
     from .memory import sync_knowledge_index
     from .status import compute
-    from .store import Store
+    from .store import Store, is_metadata_only
     from .tending import TendEngine
     from .zotero import ZoteroError
 
@@ -875,7 +890,13 @@ def refresh(
     build_manuscript(project, say=say)
     store = Store(project)
     for key in remove_cards_without_a_card(project, store):
-        say(f"{key}: removed the card (it is your own writing now)")
+        source = store.source(key)
+        reason = (
+            "held without text"
+            if source is not None and is_metadata_only(source)
+            else "it is your own writing now"
+        )
+        say(f"{key}: removed the card ({reason})")
     stale = stale_sources(project, store)
     updated_keys: list[str] = []
     for n, source in enumerate(stale, start=1):

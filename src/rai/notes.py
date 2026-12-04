@@ -21,7 +21,7 @@ from .memory import (
     citation_needs_verification,
     draft_rel,
 )
-from .store import Store, authors_list
+from .store import Store, authors_list, is_metadata_only
 from .tending import format_tend_plan, pending_tend_plan
 
 WHAT = {
@@ -140,13 +140,16 @@ def _sources(project: Project) -> str:
             "| --- | --- | --- | --- | --- | --- | --- | --- |",
         ]
         for source in rows:
-            counts = store.conn.execute(
-                "SELECT count(*) n, count(DISTINCT page_index) p FROM blocks "
-                "WHERE source_id=?",
-                (source["id"],),
-            ).fetchone()
-            pages = counts["p"] or 0
-            size = f"{counts['n']} / {pages or '-'}"
+            if is_metadata_only(source):
+                size = "no text"
+            else:
+                counts = store.conn.execute(
+                    "SELECT count(*) n, count(DISTINCT page_index) p FROM blocks "
+                    "WHERE source_id=?",
+                    (source["id"],),
+                ).fetchone()
+                pages = counts["p"] or 0
+                size = f"{counts['n']} / {pages or '-'}"
             authors = ", ".join(authors_list(source)) or "unknown author"
             year = source["year"] or "n.d."
             status = reading.get(source["cite_key"], {}).get("status", "not read")
@@ -163,12 +166,19 @@ def _sources(project: Project) -> str:
             lines.append(
                 "| " + " | ".join(value.replace("|", "/") for value in values) + " |"
             )
-        return (
+        text = (
             "Reading status is the writer's record only; the agents have no "
             "reading status.\n\n"
             f"{len(rows)} source{'s' if len(rows) != 1 else ''} indexed.\n\n"
             + "\n".join(lines)
         )
+        held = sum(1 for source in rows if is_metadata_only(source))
+        if held:
+            text += (
+                f"\n\n{held} held without text (no attachment in Zotero): "
+                "bibliographic record and reading status only."
+            )
+        return text
     finally:
         store.close()
 

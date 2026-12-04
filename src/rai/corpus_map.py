@@ -219,7 +219,7 @@ KIND_LABELS = {
 
 def _inventory(store: Store) -> str:
     """A factual inventory line, independent of any model assessment."""
-    rows = store.sources()
+    rows = [row for row in store.sources() if has_card(row)]
     if not rows:
         return "No sources indexed."
     kinds: dict[str, int] = {}

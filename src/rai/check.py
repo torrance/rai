@@ -9,7 +9,7 @@ from pathlib import Path
 from .cards import read_json
 from .config import Project
 from .memory import KnowledgeStore
-from .store import Store
+from .store import Store, is_metadata_only
 from .verify import verify_quote
 
 NOTE_QUOTE = re.compile(
@@ -29,6 +29,9 @@ class QuoteCheck:
 
 
 def _check(store: Store, file: str, key: str, loc: str, quote: str) -> QuoteCheck:
+    source = store.source(key)
+    if source is not None and is_metadata_only(source):
+        return QuoteCheck(file, key, loc, quote, "cannot check", "held without text")
     result = verify_quote(store, key, quote, loc or None)
     detail = ""
     if result["status"] in {"near", "elsewhere"}:

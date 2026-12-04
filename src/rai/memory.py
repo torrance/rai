@@ -49,7 +49,7 @@ from .provenance import (
 )
 from .refs import ref_key
 from .search import fts_query
-from .store import VEC_K_MAX, Store, now
+from .store import VEC_K_MAX, Store, is_metadata_only, now
 
 # Constants -------------------------------------------------------------------
 OBJECTION_STATUSES = ("open", "will_address", "answered", "dismissed")
@@ -1653,6 +1653,15 @@ def verify_citations_against_library(
                 warnings.append(
                     f"{entry.cite_key or lookup}: not in the library, "
                     "so the quotation is unverified."
+                )
+                continue
+            if is_metadata_only(src):
+                entry.match_note = "unverified"
+                entry.verified = False
+                warnings.append(
+                    f"{entry.cite_key or lookup}: held without text (no attachment "
+                    "in Zotero), so the quotation could not be checked; it was kept "
+                    "but marked unverified."
                 )
                 continue
             result = verify_quote(store, src["id"], entry.quote, entry.loc or None)

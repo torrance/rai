@@ -44,7 +44,11 @@ from .provenance import (
 )
 from .search import read_location as _read_location
 from .search import search_with_status
-from .store import Store
+from .store import (
+    Store,
+    is_metadata_only,
+    read_unavailable_message,
+)
 from .tending import (
     TendEngine,
     apply_tend_plan,
@@ -292,11 +296,19 @@ def make_server(project: Project) -> FastMCP:
                         voice=VoiceOwner.SOURCE_AUTHOR,
                         warning="mixed sources; see per-hit voice and origin",
                     )
-            return _wrap_result(
-                prov,
-                hits,
-                warnings=[SEARCH_DEGRADED_WARNING] if degraded else None,
-            )
+            warnings = [SEARCH_DEGRADED_WARNING] if degraded else []
+            if sources:
+                named = []
+                for ref in sources:
+                    src = s.source(ref)
+                    if src is None or not is_metadata_only(src):
+                        named = []
+                        break
+                    named.append(str(src["cite_key"] or ref))
+                warnings.extend(
+                    read_unavailable_message(key) for key in dict.fromkeys(named)
+                )
+            return _wrap_result(prov, hits, warnings=warnings or None)
         except (ValueError, RuntimeError) as exc:
             return _wrap_result(prov, [{"error": str(exc)}], warnings=[str(exc)])
         finally:
@@ -318,6 +330,13 @@ def make_server(project: Project) -> FastMCP:
         try:
             src = s.source(source)
             source_key = str(src["key"] or "") if src else None
+            if src is not None and is_metadata_only(src):
+                err = read_unavailable_message(str(src["cite_key"] or source))
+                return _wrap_result(
+                    primary_excerpt_provenance(source_key=source_key, verified=False),
+                    {"error": err},
+                    warnings=[err],
+                )
             res = _read_location(s, source, location, radius, max_tokens)
             err = res.get("error") if isinstance(res, dict) else None
             return _wrap_result(
@@ -344,6 +363,13 @@ def make_server(project: Project) -> FastMCP:
         try:
             src = s.source(source)
             source_key = str(src["key"] or "") if src else None
+            if src is not None and is_metadata_only(src):
+                err = read_unavailable_message(str(src["cite_key"] or source))
+                return _wrap_result(
+                    primary_excerpt_provenance(source_key=source_key, verified=False),
+                    {"error": err},
+                    warnings=[err],
+                )
             res = _verify_quote(s, source, quote, location or None)
             verified = res.get("status") in {"exact", "near", "elsewhere"}
             return _wrap_result(
@@ -431,7 +457,7 @@ def make_server(project: Project) -> FastMCP:
         finally:
             s.close()
         if source is not None and not has_card(source):
-            return no_card_message(str(source["cite_key"]))
+            return no_card_message(str(source["cite_key"]), source)
         return _read_card(project, cite_key, part)
 
     @mcp.tool()
@@ -443,7 +469,7 @@ def make_server(project: Project) -> FastMCP:
             if source is None:
                 return f"No source {cite_key!r}."
             if not has_card(source):
-                return no_card_message(cite_key)
+                return no_card_message(cite_key, source)
             path = build_card(project, s, source, say=log.info)
             return f"Rebuilt {project.rel(path)}."
         finally:

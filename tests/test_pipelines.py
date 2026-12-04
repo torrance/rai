@@ -1454,7 +1454,7 @@ def test_the_writers_own_notes_get_no_card_and_no_relevance_note(built):
     out = CliRunner().invoke(
         app, ["--project", str(built.project.root), "cards", "writer2024"]
     )
-    assert "your own notes get no card" in out.output
+    assert "is the writer's own writing, so it gets no card" in out.output
     assert "0 card(s) built" in out.output
     import anyio
 
