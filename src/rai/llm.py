@@ -465,7 +465,8 @@ def map_model_calls(
     ``(index, result)`` or ``(index, exception)`` as each finishes. Exceptions
     from ``func`` are yielded rather than raised. With
     ``cancel_pending_on_error``, queued futures are cancelled after the first
-    exception.
+    exception. Closing the iterator cancels queued calls; calls already running
+    still finish.
     """
     items = list(items)
     if not items:
@@ -474,17 +475,22 @@ def map_model_calls(
     cancelled = False
     with ThreadPoolExecutor(max_workers=max(1, limit)) as pool:
         futures = {pool.submit(func, item): index for index, item in enumerate(items)}
-        for future in as_completed(futures):
-            if future.cancelled():
-                continue
-            index = futures[future]
-            try:
-                result = future.result()
-            except Exception as exc:
-                if cancel_pending_on_error and not cancelled:
-                    cancelled = True
-                    for other in futures:
-                        other.cancel()
-                yield index, exc
-            else:
-                yield index, result
+        try:
+            for future in as_completed(futures):
+                if future.cancelled():
+                    continue
+                index = futures[future]
+                try:
+                    result = future.result()
+                except Exception as exc:
+                    if cancel_pending_on_error and not cancelled:
+                        cancelled = True
+                        for other in futures:
+                            other.cancel()
+                    yield index, exc
+                else:
+                    yield index, result
+        finally:
+            # A caller that stops early must not pay for queued calls.
+            for future in futures:
+                future.cancel()

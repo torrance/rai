@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import threading
+import time
 
 import httpx
 import pytest
@@ -322,6 +323,22 @@ def test_map_model_calls_bounds_concurrency(project):
     outcomes = dict(llm.map_model_calls(project, work, range(5)))
     assert sorted(outcomes) == list(range(5))
     assert peak == 2
+
+
+def test_map_model_calls_cancels_queued_work_when_stopped(project):
+    project.limits.unit_read_workers = 1
+    calls: list[int] = []
+
+    def work(index):
+        calls.append(index)
+        time.sleep(0.05)
+        return index
+
+    results = llm.map_model_calls(project, work, range(5))
+    first = next(results)
+    results.close()
+    assert first == (0, 0)
+    assert len(calls) <= 2
 
 
 def test_map_model_calls_can_cancel_pending_on_error(project, monkeypatch):

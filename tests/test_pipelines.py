@@ -240,6 +240,18 @@ def _three_units(blocks, *_limits):
     ]
 
 
+def _one_unit(blocks, *_limits):
+    return [
+        {
+            "first_block": blocks[0]["seq"],
+            "last_block": blocks[-1]["seq"],
+            "title": "Only",
+            "loc_label": "part 1",
+            "blocks": list(blocks),
+        }
+    ]
+
+
 def _unit_output(number):
     return {
         "summary": f"unit {number}",
@@ -448,6 +460,28 @@ def test_a_failed_unit_read_reports_which_unit_failed(project, scripted, monkeyp
 
     notes = getattr(err.value, "__notes__", [])
     assert any("while reading unit 1/3 (U1)" in note for note in notes)
+    store.close()
+
+
+def test_a_single_unit_failure_is_reported(project, fake_ollama, monkeypatch):
+    store, source = _three_unit_source(project)
+    project.limits.unit_read_workers = 1
+    monkeypatch.setattr(cards, "make_units", _one_unit)
+    monkeypatch.setattr(
+        cards, "check_unit", lambda store, source_id, unit, output: (output, 1, 0)
+    )
+    monkeypatch.setattr(cards, "_index_card", lambda *args, **kwargs: None)
+    monkeypatch.setattr(cards, "build_project_note", lambda *args, **kwargs: None)
+
+    def read_unit(project, system, user, schema, retries=1, *, stage=""):
+        raise RuntimeError("model failed")
+
+    monkeypatch.setattr(cards, "chat_json", read_unit)
+    with pytest.raises(RuntimeError, match="model failed") as err:
+        cards.build_card(project, store, source, say=lambda _: None)
+
+    notes = getattr(err.value, "__notes__", [])
+    assert any("while reading unit 1/1 (Only)" in note for note in notes)
     store.close()
 
 

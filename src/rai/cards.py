@@ -877,43 +877,33 @@ def build_card(
                 f"model {model_elapsed:.1f}s, check {check_elapsed:.2f}s)"
             )
 
-        if len(jobs) == 1:
-            n, unit, user = jobs[0]
-            output, model_elapsed = _read_unit(project, system_unit, user)
-            _store_unit(n, unit, output, model_elapsed)
-        else:
-            failure: BaseException | None = None
+        failure: BaseException | None = None
 
-            def remember_failure(exc: Exception) -> None:
-                nonlocal failure
+        def read_job(job: tuple[int, dict[str, Any], str]) -> Any:
+            return _read_unit(project, system_unit, job[2])
+
+        for index, outcome in map_model_calls(
+            project,
+            read_job,
+            jobs,
+            workers=workers,
+            cancel_pending_on_error=True,
+        ):
+            n, unit, _user = jobs[index]
+            if isinstance(outcome, Exception):
+                if failure is None:
+                    outcome.add_note(
+                        f"while reading unit {n + 1}/{len(units)} ({unit['title']})"
+                    )
+                    failure = outcome
+                continue
+            try:
+                _store_unit(n, unit, *outcome)
+            except Exception as exc:
                 if failure is None:
                     failure = exc
-
-            def read_job(job: tuple[int, dict[str, Any], str]) -> Any:
-                return _read_unit(project, system_unit, job[2])
-
-            for index, outcome in map_model_calls(
-                project,
-                read_job,
-                jobs,
-                workers=workers,
-                cancel_pending_on_error=True,
-            ):
-                n, unit, _user = jobs[index]
-                if isinstance(outcome, Exception):
-                    if failure is None:
-                        outcome.add_note(
-                            f"while reading unit {n + 1}/{len(units)} ({unit['title']})"
-                        )
-                    remember_failure(outcome)
-                    continue
-                output, model_elapsed = outcome
-                try:
-                    _store_unit(n, unit, output, model_elapsed)
-                except Exception as exc:
-                    remember_failure(exc)
-            if failure is not None:
-                raise failure
+        if failure is not None:
+            raise failure
 
     outputs = [outputs_by_unit[n] for n in range(len(units))]
     store.conn.execute(
