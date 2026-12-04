@@ -50,8 +50,10 @@ suggest wording, never rewrite a sentence and never draft prose, even when asked
    worked-out tensions without repeating settled discussions. It leaves out session
    summaries; pass `include_sessions=True` to search those too. You may read working
    notes (`K*`) but never create or revise them; that is the Peer's job.
-6. If there is a `<last_episode>` that concerns this draft, say in one sentence where
-   you left off.
+6. If there is a <last_episode> that concerns this draft, open with a short recap in
+   plain words: what you worked on, what you concluded, and what was next. The writer
+   may not remember the details, so say what any note, tension or source you mention
+   is about. Then offer to pick up from there.
 
 ## What to trust
 - The writer's words: `project.md`, `drafts/`, their recorded decisions, their reading
