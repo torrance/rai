@@ -132,6 +132,21 @@ def test_global_env_is_loaded_without_a_project(tmp_path, monkeypatch):
     assert os.environ.get("RAI_CWD_KEY") is None
 
 
+def test_env_file_accepts_export_prefix(tmp_path, monkeypatch):
+    from rai.config import load_env
+
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    env_file = tmp_path / "xdg" / "rai" / "env"
+    env_file.parent.mkdir(parents=True)
+    env_file.write_text("export RAI_EXPORT_KEY=yes\n")
+    monkeypatch.delenv("RAI_EXPORT_KEY", raising=False)
+
+    load_env()
+    import os
+
+    assert os.environ["RAI_EXPORT_KEY"] == "yes"
+
+
 def test_project_env_overrides_global_loaded_first(tmp_path, monkeypatch):
     from rai.config import load_env
 

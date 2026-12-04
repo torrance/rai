@@ -98,7 +98,7 @@ def _read_env_file(path: Path, level: int) -> None:
         if not line or line.startswith("#") or "=" not in line:
             continue
         key, value = line.split("=", 1)
-        key = key.strip()
+        key = key.strip().removeprefix("export ").strip()
         value = value.strip().strip('"').strip("'")
         if not value:
             continue

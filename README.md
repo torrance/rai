@@ -140,7 +140,7 @@ cp .env.example "$config_home/rai/env"
 chmod 600 "$config_home/rai/env"
 ```
 
-`XDG_CONFIG_HOME` must be absolute; if it is unset or relative, rai uses `~/.config`. Fill in that `env` file with the keys you use.
+`XDG_CONFIG_HOME` must be absolute; if it is unset or relative, rai uses `~/.config`. Fill in that `env` file with the keys you use. Lines may be written as `KEY=value` or `export KEY=value`, as in a shell profile.
 
 | Variable | What it is for |
 | --- | --- |
