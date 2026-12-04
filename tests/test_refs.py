@@ -13,6 +13,7 @@ def test_ref_key_normalises_doi_openalex_and_urls():
     assert ref_key("https://openalex.org/W1/") == "openalex:W1"
     assert ref_key("openalex:W1") == "openalex:W1"
     assert ref_key("https://example.org/work/") == "https://example.org/work"
+    assert ref_key("source:zotero:AbC") == "source:zotero:AbC"
     assert ref_key("  ") == ""
 
 

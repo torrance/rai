@@ -347,6 +347,70 @@ def test_recommended_scope_requires_a_listed_work(project):
     assert record["scope"] == "recommended"
 
 
+def test_save_candidate_surfaces_a_multiple_match_warning(project):
+    import numpy as np
+
+    from rai.memory import CommitmentsStore
+    from rai.store import Store
+
+    store = Store(project)
+    store.write_source(
+        {
+            "key": "zotero:L1",
+            "title": "Lafont Work",
+            "authors": ["C. Lafont"],
+            "year": "2015",
+            "kind": "book",
+            "cite_key": "lafont2015",
+            "doi": "10.1/lafont",
+            "status": "ok",
+        },
+        [],
+        [],
+        np.zeros((0, project.models.embedding_dims), dtype=np.float32),
+    )
+    store.close()
+    cs = CommitmentsStore(project)
+    cs.add_candidate(
+        {
+            "title": "Lafont Work",
+            "authors": ["C. Lafont"],
+            "url_or_doi": "10.1/lafont",
+        },
+        status="shortlisted",
+    )
+    cs.add_candidate(
+        {
+            "title": "Lafont Work",
+            "authors": ["C. Lafont"],
+            "url_or_doi": "https://example.org/lafont",
+        },
+        status="shortlisted",
+    )
+    server = make_server(project)
+    env = payload(
+        call(
+            server,
+            "save_candidate",
+            title="Lafont Work",
+            url_or_doi="lafont2015",
+            serves="q",
+            claim="c",
+            evidence="e",
+            standing="s",
+            fit="f",
+            read_depth="rd",
+            access="a",
+            verdict="read in full",
+            status="shortlisted",
+            writer_utterance="add it",
+            agent="peer",
+        )
+    )
+    assert env["data"]["id"] == "C1"
+    assert "Also matched C2; reusing C1." in env["warnings"]
+
+
 def test_save_candidate_builds_the_reading_list(project):
     from rai.candidates import save_candidate
 

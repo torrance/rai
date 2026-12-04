@@ -210,6 +210,38 @@ def test_deep_read_long_external_candidate_by_candidate_id(project, monkeypatch)
     assert any("Dropped unverified candidate quote" in w for w in res.warnings)
 
 
+def test_deep_read_candidate_source_ref_uses_the_library(
+    project, fake_ollama, monkeypatch
+):
+    _ingest_sample(project)
+    from rai import candidates as cand
+
+    cand.save_candidate(
+        project, {"title": "Riders", "url_or_doi": "writer2024"}, status="shortlisted"
+    )
+
+    def fake_chat_json(proj, system, user, schema, *, stage="reading"):
+        return {
+            "summary": "Grounded in library text.",
+            "claims": [],
+            "passages": [
+                {
+                    "location": "para 3",
+                    "quote": "flexibility is largely illusory",
+                    "relevance": "Exact match in library.",
+                }
+            ],
+            "caveats": [],
+            "further_reading": [],
+        }
+
+    monkeypatch.setattr(dr, "chat_json", fake_chat_json)
+    res = dr.deep_read(project, target="C1", question="Main argument?")
+    assert res.data.target_kind == "library"
+    assert res.data.cite_key == "writer2024"
+    assert not res.data.error
+
+
 def test_deep_read_candidate_delegates_to_library_when_in_library(
     project, fake_ollama, monkeypatch
 ):

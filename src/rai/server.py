@@ -1350,9 +1350,11 @@ def make_server(project: Project) -> FastMCP:
         the work may be offered again later. Put the writer's exact words in
         `writer_utterance`.
 
-        It gets an id (C1, C2...) on the list. Bibliographic details (authors,
-        year, venue, type, citation count, retraction) are filled from the cached
-        read_candidate metadata when available. read_depth: what you actually read.
+        It gets an id (C1, C2...) on the list. url_or_doi: an external DOI or URL,
+        or a library cite key when the writer wants a work they already hold on
+        the list. Bibliographic details (authors, year, venue, type, citation
+        count, retraction) are filled from the cached read_candidate metadata when
+        available. read_depth: what you actually read.
         verdict: your recommendation to the writer ("read in full", "read
         sections: ...", or "skip"), each with a one-line reason. Candidate
         assessment fields are a prior assessment, not memory: re-read the work
@@ -1381,7 +1383,9 @@ def make_server(project: Project) -> FastMCP:
         )
         if _recorded(res):
             _after_record(project)
-        return _wrap_result(candidate_provenance(), res)
+        return _wrap_result(
+            candidate_provenance(), res, warnings=list(res.get("warnings") or [])
+        )
 
     @mcp.tool()
     def save_candidates(
@@ -1402,10 +1406,12 @@ def make_server(project: Project) -> FastMCP:
         If the writer hasn't answered, don't call this: an unanswered offer
         records nothing. Each entry needs save_candidate's assessment fields
         (title, url_or_doi, serves, claim, evidence, standing, fit, read_depth,
-        access, verdict). Returns one result per entry in input order, plus saved,
-        duplicate and error counts. Record one work per entry; never bundle several
-        works into one id. Candidate assessment fields are prior assessments, not
-        memory: re-read before discussing their content.
+        access, verdict). An entry's url_or_doi may be a library cite key when the
+        writer wants a work they already hold on the list. Returns one result per
+        entry in input order, plus saved, duplicate and error counts. Record one
+        work per entry; never bundle several works into one id. Candidate
+        assessment fields are prior assessments, not memory: re-read before
+        discussing their content.
         """
         res = cand.save_candidates(
             project,
@@ -1417,7 +1423,12 @@ def make_server(project: Project) -> FastMCP:
         )
         if _recorded(res):
             _after_record(project)
-        return _wrap_result(candidate_provenance(), res)
+        warnings = [
+            warning
+            for result in res.get("results", [])
+            for warning in result.get("warnings", [])
+        ]
+        return _wrap_result(candidate_provenance(), res, warnings=warnings)
 
     @mcp.tool()
     def trace_citations(

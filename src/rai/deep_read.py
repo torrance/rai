@@ -860,6 +860,22 @@ def deep_read(
         target_clean, aliases=cand.candidate_aliases(project, target_clean)
     )
     ref = str(found_cand["ref"]) if found_cand else target_clean
+    if ref.startswith("source:"):
+        s = Store(project)
+        try:
+            source = s.source(ref.removeprefix("source:"))
+            if source is not None:
+                return _deep_read_library(
+                    project,
+                    s,
+                    source,
+                    target_clean,
+                    location_or_section,
+                    query,
+                    question,
+                )
+        finally:
+            s.close()
     return _deep_read_candidate(
         project, ref, target_clean, location_or_section, query, question
     )

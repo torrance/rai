@@ -69,6 +69,22 @@ def add_candidate(
     )
 
 
+def save_entry(ref: str, title: str = "Work", **overrides) -> dict:
+    return {
+        "title": title,
+        "url_or_doi": ref,
+        "serves": "q1",
+        "claim": "c",
+        "evidence": "e",
+        "standing": "s",
+        "fit": "f",
+        "read_depth": "full text",
+        "access": "library",
+        "verdict": "read in full",
+        **overrides,
+    }
+
+
 def test_a_read_doi_candidate_appears_under_read_with_a_library_marker(project):
     add_source(
         project,
@@ -1732,3 +1748,250 @@ def test_a_dismissed_work_keeps_its_reading_line(project, monkeypatch):
     text = candidates.render_reading_list(project).read_text()
     assert "## Not shown again (1)" in text
     assert "**Your reading:** read so far: ch. 2 (3 Dec 2026)" in text
+
+
+def test_saving_a_library_cite_key_creates_a_source_reference(project):
+    add_source(
+        project,
+        key="zotero:L1",
+        cite_key="lafont2015",
+        title="Deliberation, Participation, and Democratic Legitimacy",
+        authors=["Cristina Lafont"],
+        year="2015",
+    )
+    result = candidates.save_candidate(
+        project,
+        save_entry("lafont2015", "A stale candidate title"),
+        status="shortlisted",
+    )
+    assert result["ok"] and result["id"] == "C1"
+    saved = CommitmentsStore(project).candidates()[0]
+    assert saved["ref"] == "source:zotero:L1"
+    annotated = candidates.with_library_status(project, [saved])[0]
+    assert annotated["in_library"] == "lafont2015"
+    assert annotated["match_basis"] == "identifier"
+    text = project.reading_list.read_text()
+    assert "**In your library:** `lafont2015`" in text
+    assert "**Reference:** lafont2015" in text
+    assert "source:zotero" not in text
+    notes = read_notes(project, "candidates")
+    assert "<lafont2015>" in notes
+    assert "source:zotero" not in notes
+
+    store = Store(project)
+    store.conn.execute(
+        "UPDATE sources SET cite_key='lafont2015renamed' WHERE key='zotero:L1'"
+    )
+    store.conn.commit()
+    store.close()
+    annotated = candidates.with_library_status(
+        project, CommitmentsStore(project).candidates()
+    )[0]
+    assert annotated["in_library"] == "lafont2015renamed"
+    assert annotated["match_basis"] == "identifier"
+
+
+def test_saving_the_same_held_work_by_doi_reuses_the_source_entry(project):
+    add_source(
+        project,
+        key="zotero:L1",
+        cite_key="lafont2015",
+        title="Lafont Work",
+        authors=["C. Lafont"],
+        doi="10.1/lafont",
+    )
+    first = candidates.save_candidate(
+        project, save_entry("lafont2015", "Lafont Work"), status="shortlisted"
+    )
+    second = candidates.save_candidate(
+        project, save_entry("10.1/lafont", "Lafont Work"), status="shortlisted"
+    )
+    assert first["id"] == second["id"] == "C1"
+    assert second["ok"] and second["duplicate"]
+    assert len(CommitmentsStore(project).candidates()) == 1
+    assert CommitmentsStore(project).candidates()[0]["ref"] == "source:zotero:L1"
+
+
+def test_a_writer_notes_source_cannot_be_added_by_doi(project):
+    add_source(
+        project,
+        key="local:notes",
+        cite_key="notes2024",
+        title="My notes",
+        authors=[],
+        doi="10.9/notes",
+        role="writer_notes",
+    )
+    result = candidates.save_candidate(
+        project, save_entry("10.9/notes", "My notes"), status="shortlisted"
+    )
+    assert not result["ok"]
+    assert "writer's own notes" in result["error"]
+    assert CommitmentsStore(project).candidates() == []
+
+
+def test_saving_a_library_source_reuses_its_definite_match(project):
+    add_source(
+        project,
+        key="zotero:L1",
+        cite_key="lafont2015",
+        title="Lafont Work",
+        authors=["C. Lafont"],
+        doi="10.1/lafont",
+    )
+    add_candidate(
+        project,
+        ref="10.1/lafont",
+        title="Lafont Work",
+        authors=["C. Lafont"],
+    )
+    result = candidates.save_candidate(
+        project, save_entry("lafont2015", "Lafont Work"), status="shortlisted"
+    )
+    assert result["ok"] and result["duplicate"] and result["id"] == "C1"
+    candidates_now = CommitmentsStore(project).candidates()
+    assert len(candidates_now) == 1
+    assert candidates_now[0]["ref"] == "10.1/lafont"
+
+    moved = candidates.save_candidate(
+        project, save_entry("lafont2015", "Lafont Work"), status="maybe"
+    )
+    assert moved["ok"] and moved["updated"] and moved["id"] == "C1"
+    assert len(CommitmentsStore(project).candidates()) == 1
+
+
+def test_saving_a_possible_match_asks_before_reusing_it(project):
+    add_source(
+        project,
+        key="zotero:O1",
+        cite_key="ostrom2010",
+        title="Beyond Markets and States: Polycentric Governance of Complex "
+        "Economic Systems",
+        authors=["Elinor Ostrom"],
+        year="2010",
+    )
+    add_candidate(
+        project,
+        ref="https://example.org/ostrom",
+        title="Beyond Markets and States: Polycentric Governance of Complex "
+        "Economic Systems",
+        authors=[],
+    )
+    result = candidates.save_candidate(
+        project,
+        save_entry("ostrom2010", "Beyond Markets and States"),
+        status="shortlisted",
+    )
+    assert not result["ok"]
+    assert "possible match, not confirmed" in result["error"]
+    assert "C1" in result["error"]
+    assert len(CommitmentsStore(project).candidates()) == 1
+
+    cs = CommitmentsStore(project)
+    cs.judge_library_match(
+        "C1", "zotero:O1", "same", writer_utterance="yes, that's the one"
+    )
+    result = candidates.save_candidate(
+        project,
+        save_entry("ostrom2010", "Beyond Markets and States"),
+        status="shortlisted",
+    )
+    assert result["ok"] and result["id"] == "C1"
+    assert len(CommitmentsStore(project).candidates()) == 1
+    assert CommitmentsStore(project).candidates()[0]["ref"] == (
+        "https://example.org/ostrom"
+    )
+
+
+def test_saving_after_a_different_judgement_creates_a_new_entry(project):
+    add_source(
+        project,
+        key="zotero:O1",
+        cite_key="ostrom2010",
+        title="Beyond Markets and States: Polycentric Governance of Complex "
+        "Economic Systems",
+        authors=["Elinor Ostrom"],
+        year="2010",
+    )
+    add_candidate(
+        project,
+        ref="https://example.org/ostrom",
+        title="Beyond Markets and States: Polycentric Governance of Complex "
+        "Economic Systems",
+        authors=[],
+    )
+    CommitmentsStore(project).judge_library_match(
+        "C1", "zotero:O1", "different", writer_utterance="no, a different work"
+    )
+    result = candidates.save_candidate(
+        project,
+        save_entry("ostrom2010", "Beyond Markets and States"),
+        status="shortlisted",
+    )
+    assert result["ok"] and result["id"] == "C2"
+    assert len(CommitmentsStore(project).candidates()) == 2
+    assert CommitmentsStore(project).candidates()[1]["ref"] == "source:zotero:O1"
+
+
+def test_a_writer_notes_source_cannot_be_added_as_a_work(project):
+    add_source(
+        project,
+        key="local:notes",
+        cite_key="notes2024",
+        title="My notes",
+        authors=[],
+        role="writer_notes",
+    )
+    result = candidates.save_candidate(
+        project, save_entry("notes2024", "My notes"), status="shortlisted"
+    )
+    assert not result["ok"]
+    assert "writer's own notes" in result["error"]
+    assert CommitmentsStore(project).candidates() == []
+    index = candidates.library_index(Store(project))
+    assert "source:local:notes" not in index.by_key
+
+
+def test_save_candidates_accepts_a_library_cite_key(project):
+    add_source(
+        project,
+        key="zotero:L1",
+        cite_key="lafont2015",
+        title="Lafont Work",
+        authors=["C. Lafont"],
+    )
+    result = candidates.save_candidates(
+        project,
+        [save_entry("lafont2015", "Lafont Work", status="shortlisted")],
+    )
+    assert result["saved"] == 1 and result["errors"] == 0
+    assert CommitmentsStore(project).candidates()[0]["ref"] == "source:zotero:L1"
+
+
+def test_several_definite_matches_warn_and_reuse_the_lowest(project):
+    add_source(
+        project,
+        key="zotero:L1",
+        cite_key="lafont2015",
+        title="Lafont Work",
+        authors=["C. Lafont"],
+        doi="10.1/lafont",
+    )
+    add_candidate(
+        project,
+        ref="10.1/lafont",
+        title="Lafont Work",
+        authors=["C. Lafont"],
+    )
+    add_candidate(
+        project,
+        ref="https://example.org/lafont",
+        title="Lafont Work",
+        authors=["C. Lafont"],
+    )
+    result = candidates.save_candidate(
+        project, save_entry("lafont2015", "Lafont Work"), status="shortlisted"
+    )
+    assert result["ok"] and result["id"] == "C1"
+    assert result["warnings"] == ["Also matched C2; reusing C1."]
+    assert len(CommitmentsStore(project).candidates()) == 2

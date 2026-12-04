@@ -71,10 +71,12 @@ def is_openalex_id(value: str) -> bool:
 
 
 def ref_key(ref: str) -> str:
-    """Canonical form: 'doi:10.x/y', 'openalex:W123', 'isbn:978…', or a URL."""
+    """Canonical form: 'source:<key>', 'doi:…', 'openalex:…', 'isbn:…', or a URL."""
     ref = (ref or "").strip()
     if not ref:
         return ""
+    if ref.startswith("source:"):
+        return ref
     if is_doi(ref):
         return "doi:" + normalise_doi(ref).lower()
     if is_openalex_id(ref):

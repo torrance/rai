@@ -557,6 +557,7 @@ def read_notes(
             candidate_metadata,
             candidate_metadata_index,
             candidate_number,
+            candidate_ref_label,
             candidate_section,
             with_library_status,
             year_label,
@@ -596,7 +597,7 @@ def read_notes(
             line = (
                 f"{c['id']} [{candidate_section(c)}] {marker} {title} — "
                 f"{authors} ({year}) "
-                f"<{c['ref']}>"
+                f"<{candidate_ref_label(c)}>"
             )
             if c["in_library"] and c["library_metadata_only"]:
                 line += " (no text)"

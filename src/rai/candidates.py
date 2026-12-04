@@ -245,6 +245,7 @@ def library_index(store: Store) -> LibraryIndex:
         source_key = str(row["key"] or "")
         if source_key:
             by_source_key.setdefault(source_key, row)
+            by_key.setdefault("source:" + source_key, row)
         for value in (row["doi"], row["url"]):
             key = ref_key(str(value or ""))
             if key:
@@ -506,6 +507,14 @@ def reference_link(ref: str) -> str:
     else:
         return ref
     return f"[{url}]({url})"
+
+
+def candidate_ref_label(candidate: dict[str, Any]) -> str:
+    """The reference to show for a candidate, hiding internal source: refs."""
+    ref = str(candidate.get("ref") or "")
+    if ref.startswith("source:"):
+        return str(candidate.get("in_library") or ref.removeprefix("source:"))
+    return ref
 
 
 def _with_cached_metadata(project: Project, entry: dict[str, Any]) -> dict[str, Any]:
@@ -969,8 +978,11 @@ def _candidate_entry_lines(
         details.append("**Open access:** yes")
     if details:
         lines.append(" · ".join(details))
-    if candidate["ref"]:
-        lines.append(f"**Reference:** {reference_link(candidate['ref'])}")
+    ref = str(candidate["ref"] or "")
+    if ref.startswith("source:"):
+        lines.append(f"**Reference:** {candidate_ref_label(candidate)}")
+    elif ref:
+        lines.append(f"**Reference:** {reference_link(ref)}")
     if meta["is_retracted"]:
         lines.append("**Retracted:** yes")
     lines.append(
@@ -1060,6 +1072,140 @@ def render_reading_list(project: Project) -> Path:
     return path
 
 
+def _library_source(project: Project, ref: str) -> dict[str, str] | None:
+    """A library source named by a cite key, key, identifier, or source: ref."""
+    wanted = str(ref or "").strip()
+    if wanted.startswith("source:"):
+        wanted = wanted.removeprefix("source:")
+    if not wanted or not project.db_path.exists():
+        return None
+    store = Store(project)
+    try:
+        row = store.source(wanted)
+        if row is None:
+            row = store.source_by_doi_or_url(wanted, wanted)
+        if row is None:
+            key = ref_key(wanted)
+            if key:
+                idents = store.source_identifiers()
+                for source in store.sources():
+                    if key in idents.get(int(source["id"]), []) or key in {
+                        ref_key(str(source["doi"] or "")),
+                        ref_key(str(source["url"] or "")),
+                    }:
+                        row = source
+                        break
+        if row is None:
+            return None
+        return {
+            "key": str(row["key"] or ""),
+            "cite_key": str(row["cite_key"] or ""),
+            "role": str(row["role"] or ""),
+        }
+    finally:
+        store.close()
+
+
+def _save_one(
+    project: Project,
+    entry: dict[str, Any],
+    *,
+    status: str,
+    note: str,
+    writer_utterance: str,
+    agent: str,
+) -> dict[str, Any]:
+    """Resolve a library source, then add or reuse its list entry."""
+    warning = ""
+    source = _library_source(project, str(entry.get("url_or_doi") or ""))
+    if source is not None:
+        if source["role"] == "writer_notes":
+            return {
+                "ok": False,
+                "error": (
+                    "That is the writer's own notes, not a work for the reading list."
+                ),
+            }
+        source_key = source["key"]
+        cite_key = source["cite_key"] or source_key
+        candidates = with_library_status(
+            project, CommitmentsStore(project).candidates()
+        )
+        definite = [
+            candidate
+            for candidate in candidates
+            if candidate["in_library"] in {cite_key, source_key}
+        ]
+        if definite:
+            existing = min(definite, key=candidate_number)
+            if len(definite) > 1:
+                others = ", ".join(
+                    candidate["id"]
+                    for candidate in definite
+                    if candidate["id"] != existing["id"]
+                )
+                warning = f"Also matched {others}; reusing {existing['id']}."
+            existing_ref = str(existing.get("ref") or "").strip()
+            entry = {
+                **entry,
+                "url_or_doi": existing_ref or f"source:{source_key}",
+            }
+            result = CommitmentsStore(project).add_candidate(
+                _with_cached_metadata(project, entry),
+                status=status,
+                note=note,
+                writer_utterance=writer_utterance,
+                agent=agent,
+                aliases=candidate_aliases(project, existing_ref),
+            )
+            if result.get("duplicate"):
+                result = {
+                    "ok": True,
+                    "id": existing["id"],
+                    "status": existing["status"],
+                    "duplicate": True,
+                    "updated": False,
+                    "reassessed": False,
+                }
+            if warning:
+                result["warnings"] = [warning]
+            return result
+        possible = [
+            candidate
+            for candidate in candidates
+            if any(
+                match["source_key"] == source_key
+                for match in candidate["possible_matches"]
+            )
+        ]
+        if possible:
+            match = min(possible, key=candidate_number)
+            title = match["title"] or "Untitled"
+            return {
+                "ok": False,
+                "error": (
+                    f"{match['id']} ('{title}') may be this work (possible match, "
+                    "not confirmed). Ask the writer whether they are the same "
+                    f"work. If yes, call `judge_library_match({match['id']}, "
+                    f"{cite_key}, same=true)` with the writer's exact words in "
+                    "`writer_utterance` and save again; if no, call it with "
+                    "`same=false` and save again to create a new entry."
+                ),
+            }
+        entry = {**entry, "url_or_doi": f"source:{source_key}"}
+    result = CommitmentsStore(project).add_candidate(
+        _with_cached_metadata(project, entry),
+        status=status,
+        note=note,
+        writer_utterance=writer_utterance,
+        agent=agent,
+        aliases=candidate_aliases(project, str(entry.get("url_or_doi") or "")),
+    )
+    if warning:
+        result["warnings"] = [warning]
+    return result
+
+
 def save_candidate(
     project: Project,
     entry: dict[str, Any],
@@ -1069,15 +1215,17 @@ def save_candidate(
     writer_utterance: str = "",
     agent: str = "",
 ) -> dict[str, Any]:
-    """Record a work the writer decided about, and refresh the list."""
-    ref = str(entry.get("url_or_doi") or "").strip()
-    result = CommitmentsStore(project).add_candidate(
-        _with_cached_metadata(project, entry),
+    """Record a work the writer decided about, and refresh the list.
+
+    ``entry["url_or_doi"]`` may be an external DOI/URL or a library cite key.
+    """
+    result = _save_one(
+        project,
+        entry,
         status=status,
         note=note,
         writer_utterance=writer_utterance,
         agent=agent,
-        aliases=candidate_aliases(project, ref),
     )
     render_reading_list(project)
     result["list"] = project.rel(project.reading_list)
@@ -1100,6 +1248,7 @@ def save_candidates(
     if not entries:
         return {"ok": False, "error": "No candidates supplied."}
     results: list[dict[str, Any]] = []
+    warnings: list[str] = []
     saved = duplicates = errors = 0
     for entry in entries:
         if not isinstance(entry, dict):
@@ -1136,18 +1285,19 @@ def save_candidates(
             continue
         entry_note = entry.get("note") or note
         entry_utterance = entry.get("writer_utterance") or writer_utterance
-        result = CommitmentsStore(project).add_candidate(
-            _with_cached_metadata(project, entry),
+        result = _save_one(
+            project,
+            entry,
             status=entry_status,
             note=entry_note,
             writer_utterance=entry_utterance,
             agent=agent,
-            aliases=candidate_aliases(project, str(entry.get("url_or_doi") or "")),
         )
-        if result.get("ok"):
-            saved += 1
-        elif result.get("duplicate"):
+        warnings.extend(result.get("warnings") or [])
+        if result.get("duplicate"):
             duplicates += 1
+        elif result.get("ok"):
+            saved += 1
         else:
             errors += 1
         results.append(result)
@@ -1156,7 +1306,7 @@ def save_candidates(
     path = project.rel(project.reading_list)
     for result in results:
         result["list"] = path
-    return {
+    out = {
         "ok": True,
         "saved": saved,
         "duplicates": duplicates,
@@ -1164,6 +1314,9 @@ def save_candidates(
         "results": results,
         "list": path,
     }
+    if warnings:
+        out["warnings"] = warnings
+    return out
 
 
 def _fetch_openalex_work(
