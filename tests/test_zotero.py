@@ -125,6 +125,19 @@ def test_key_sources(tmp_path):
     assert Zotero._to_item(legacy_placeholder).key_source == "placeholder"
 
 
+def test_isbns_are_normalised_from_the_zotero_field():
+    item = Zotero._to_item(
+        {
+            **ITEMS[0],
+            "data": {
+                **ITEMS[0]["data"],
+                "ISBN": "978-0-9728196-4-0 0306406152",
+            },
+        }
+    )
+    assert item.isbns == ["9780972819640", "9780306406157"]
+
+
 def test_annotations_come_from_the_attachment_and_notes_from_the_item(tmp_path):
     seen = []
     z = make_client(tmp_path, seen)

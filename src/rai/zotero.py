@@ -15,6 +15,7 @@ from typing import Any
 import httpx
 
 from .config import ZoteroSettings
+from .refs import isbns_from_field
 
 PAGE = 100
 NO_ATTACHMENT = "no attachment"
@@ -47,6 +48,7 @@ class ZoteroItem:
     file: Path | None = None
     file_note: str = ""
     attachment_key: str = ""  # the attachment whose annotations are the writer's
+    isbns: list[str] = field(default_factory=list)
     raw: dict[str, Any] = field(default_factory=dict)
 
 
@@ -210,6 +212,7 @@ class Zotero:
             collections=list(data.get("collections", [])),
             cite_key=cite_key,
             key_source=key_source,
+            isbns=isbns_from_field(str(data.get("ISBN") or "")),
             raw=data,
         )
 

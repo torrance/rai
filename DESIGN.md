@@ -77,7 +77,7 @@ Append-only JSONL with per-record provenance. It holds writer-authoritative stat
 - **Objections (`O*`)**: `open | will_address | answered | dismissed`, with `draft_changed_since` staleness detection. Raised by Critic (`agent_memory` synthesis until disposed by writer via `resolve_objection`).
 - **Decisions (`D*`)**: writer choices in their own words (`record_decision` / `revoke_decision`).
 - **Writer reading log**: `not read | skimmed | read | studied` per `source_key`. Strictly writer-only; agents have no reading status.
-- **Candidate list (`C*`)**: works the writer has decided about (`shortlisted | maybe | dismissed`), with bibliographic metadata and separate assessment and decision provenance. A work is recorded only when the writer says "add this to my shortlist", "put this on the maybe pile", or "don't show me this again"; an unanswered offer records nothing and may be offered again later. At display time a candidate that matches a library source by DOI/URL/OpenAlex identifier, or by title and first-two-author surnames, is shown as "Now in your library" with the library source's title, authors and year, and its reading status; the match is derived and no status is recorded for it.
+- **Candidate list (`C*`)**: works the writer has decided about (`shortlisted | maybe | dismissed`), with bibliographic metadata and separate assessment and decision provenance. A work is recorded only when the writer says "add this to my shortlist", "put this on the maybe pile", or "don't show me this again"; an unanswered offer records nothing and may be offered again later. At display time a candidate that matches a library source by DOI/URL/OpenAlex identifier or ISBN, or by title and first-two-author surnames, is shown as "Now in your library" with the library source's title, authors and year, and its reading status; the match is derived and no status is recorded for it. Library sources keep every known identifier in `source_identifiers`; `refs.isbn13` validates ISBN checksums and converts ISBN-10s to ISBN-13, and `refs.ref_key` canonicalizes them as `isbn:…`.
 - **Claim checks**: draft-anchored claims synced from `drafts/`, with checking status and evidence. The claim wording is a pipeline model's paraphrase; a status is the checking agent's reading, never the writer's word.
 
 ### Plane 2: `KnowledgeStore` (`.rai/ledger/knowledge.jsonl` + SQLite `knowledge_nodes*`)
@@ -157,6 +157,7 @@ Four focused OpenCode commands ship in `.opencode/commands/`:
 | Table | Purpose |
 | --- | --- |
 | `sources` | Item identity (`key` as `source_key`), bibliography metadata, cite key, DOI/URL, status (`ok`, extraction problems or `metadata_only`), source role |
+| `source_identifiers` | Every identifier a source is known by, as `refs.ref_key` values (`doi:`, `openalex:`, `isbn:`, URL), for candidate/library matching |
 | `blocks` | Reading-order extracted blocks (`heading`, `paragraph`, `quote`, `table`, `footnote`) and locations |
 | `chunks`, `chunks_fts`, `chunks_vec` | Text retrieval chunks (~300–800 tokens), FTS5 index, and embedding vectors |
 | `writer_annotations`, `writer_annotations_fts` | The writer's Zotero highlights, margin comments and child notes, with resolved block locations |
@@ -173,7 +174,7 @@ Four focused OpenCode commands ship in `.opencode/commands/`:
 | Module | Responsibility |
 | --- | --- |
 | `config.py` | Built-in defaults, one `rai.toml` loader, project/global env handling, `ModelRef` parsing, `PROMPT_VERSION = "5"` |
-| `refs.py` | Canonical DOI/OpenAlex/URL reference keys shared by candidates and memory |
+| `refs.py` | Canonical DOI/OpenAlex/ISBN/URL reference keys shared by candidates and memory; ISBN-10/13 validation and conversion |
 | `logs.py` | Rotating project log files and quiet HTTP client logging |
 | `provenance.py` | `Origin`, `EpistemicStatus`, `VoiceOwner`, `Provenance`, `ToolResult[T]`, XML helpers |
 | `llm.py` | OpenCode Go HTTP client, transient-failure retries with backoff and a 600 s per-call deadline, read timeouts reported rather than retried, per-model response_format memoization, defensive JSON extraction, invalid-JSON retry |
@@ -188,7 +189,7 @@ Four focused OpenCode commands ship in `.opencode/commands/`:
 | `extract.py` | CPU Docling / PyMuPDF / ebooklib / trafilatura extractors |
 | `chunk.py` | Chunking for vector retrieval & larger units for reading pipelines |
 | `embed.py` | Ollama embedding client |
-| `store.py` | SQLite schema and queries for sources, blocks, chunks, annotations, references and notes |
+| `store.py` | SQLite schema and queries for sources, source identifiers, blocks, chunks, annotations, references and notes |
 | `search.py` | Hybrid RRF search, location parser (`p.`, `ch. para`, headings, `toc`), `read_location` |
 | `verify.py` | Verbatim, elided, & RapidFuzz quote verifier |
 | `cards.py` | Canonical JSON card & project note builders + Markdown renderers; `has_card` excludes writer notes and metadata-only sources |

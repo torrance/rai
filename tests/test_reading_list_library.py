@@ -118,6 +118,33 @@ def test_held_works_show_the_librarys_author_year_and_title(project):
     assert "Unknown author" not in notes
 
 
+def test_an_isbn_candidate_matches_a_library_source(project):
+    add_source(
+        project,
+        key="zotero:W9JEK6FY",
+        cite_key="graeber2004",
+        title="Fragments of an anarchist anthropology",
+        authors=["David Graeber"],
+        year="2004",
+    )
+    store = Store(project)
+    store.set_source_identifiers("zotero:W9JEK6FY", ["isbn:9780972819640"])
+    store.close()
+    add_candidate(
+        project,
+        ref="ISBN 978-0-9728196-4-0",
+        title="Fragments of an Anarchist Anthropology",
+        authors=[],
+    )
+    items = candidates.with_library_status(
+        project, CommitmentsStore(project).candidates()
+    )
+    assert items[0]["in_library"] == "graeber2004"
+    text = candidates.render_reading_list(project).read_text()
+    assert "## Now in your library (1)" in text
+    assert "→ `graeber2004`" in text
+
+
 def test_a_url_candidate_matches_the_library_url(project):
     add_source(
         project,

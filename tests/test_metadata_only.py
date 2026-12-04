@@ -115,6 +115,28 @@ def test_no_attachment_is_metadata_only(project, monkeypatch):
     assert again.metadata_only == ["thompson1963"]
 
 
+def test_metadata_only_sources_store_their_isbns_as_identifiers(project, monkeypatch):
+    setup(project, monkeypatch, [item(isbns=["9780972819640"])])
+    report = run(project)
+    assert report.metadata_only == ["thompson1963"]
+    store = Store(project)
+    source = store.source("thompson1963")
+    assert "isbn:9780972819640" in store.source_identifiers()[source["id"]]
+    store.conn.execute(
+        "DELETE FROM source_identifiers WHERE source_id=?", (source["id"],)
+    )
+    store.conn.commit()
+    assert source["id"] not in store.source_identifiers()
+    store.close()
+
+    again = run(project)
+    assert "thompson1963" in again.unchanged
+    store = Store(project)
+    source = store.source("thompson1963")
+    assert "isbn:9780972819640" in store.source_identifiers()[source["id"]]
+    store.close()
+
+
 def test_missing_file_attachment_is_skipped_and_keeps_the_text(
     project, fake_ollama, monkeypatch, tmp_path
 ):

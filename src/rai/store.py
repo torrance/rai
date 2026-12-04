@@ -58,6 +58,14 @@ CREATE TABLE IF NOT EXISTS sources (
 );
 CREATE INDEX IF NOT EXISTS sources_cite_key ON sources(cite_key);
 
+-- Every identifier a source is known by, in refs.ref_key form.
+CREATE TABLE IF NOT EXISTS source_identifiers (
+  source_id INTEGER NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+  ident TEXT NOT NULL,
+  PRIMARY KEY (source_id, ident)
+);
+CREATE INDEX IF NOT EXISTS source_identifiers_ident ON source_identifiers(ident);
+
 -- The writer's own reading trail, read from Zotero: highlights, margin comments
 -- and notes. Derived and rebuildable, so it lives here and not in the ledger.
 CREATE TABLE IF NOT EXISTS writer_annotations (
@@ -301,6 +309,26 @@ class Store:
             ).fetchone()
         return None
 
+    def set_source_identifiers(self, source_key: str, idents: list[str]) -> None:
+        row = self.source_by_key(source_key)
+        if row is None:
+            return
+        with self.conn:
+            self.conn.execute(
+                "DELETE FROM source_identifiers WHERE source_id=?", (row["id"],)
+            )
+            self.conn.executemany(
+                "INSERT OR IGNORE INTO source_identifiers(source_id, ident) "
+                "VALUES (?, ?)",
+                [(row["id"], i) for i in dict.fromkeys(idents) if i],
+            )
+
+    def source_identifiers(self) -> dict[int, list[str]]:
+        out: dict[int, list[str]] = {}
+        for r in self.conn.execute("SELECT source_id, ident FROM source_identifiers"):
+            out.setdefault(int(r["source_id"]), []).append(str(r["ident"]))
+        return out
+
     # The writer's annotations -----------------------------------------------
     def replace_annotations(
         self, source_id: int, rows: Sequence[dict[str, Any]]
@@ -413,6 +441,9 @@ class Store:
                 self.conn.execute(
                     "DELETE FROM notes WHERE path=?", (self.project.rel(path),)
                 )
+        self.conn.execute(
+            "DELETE FROM source_identifiers WHERE source_id=?", (source_id,)
+        )
         self.conn.execute("DELETE FROM sources WHERE id=?", (source_id,))
 
     def _delete_chunk_index(self, chunk_ids: Sequence[int]) -> None:

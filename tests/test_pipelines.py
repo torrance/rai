@@ -151,6 +151,20 @@ def scripted(monkeypatch, fake_ollama):
         monkeypatch.setattr(module, "chat_json", fake_chat)
 
 
+def test_local_sidecar_doi_and_url_are_stored_as_identifiers(project, fake_ollama):
+    (project.sources_local_dir / "r.md").write_text(SAMPLE)
+    (project.sources_local_dir / "r.md.yaml").write_text(
+        "cite_key: local2024\ndoi: 10.1/local\nurl: https://example.org/local\n"
+    )
+    ingest_local(project, say=lambda _: None)
+    store = Store(project)
+    source = store.source("local2024")
+    idents = store.source_identifiers()[source["id"]]
+    assert "doi:10.1/local" in idents
+    assert "https://example.org/local" in idents
+    store.close()
+
+
 def test_card_drops_bad_locations_and_quotes(project, scripted):
     project.project_md.write_text("# T\n\n## Open questions\n- Is it flexible?\n")
     (project.sources_local_dir / "r.md").write_text(SAMPLE)

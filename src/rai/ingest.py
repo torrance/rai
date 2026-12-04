@@ -21,6 +21,7 @@ from .chunk import embedding_text, make_chunks
 from .config import Project, parse_ref
 from .embed import embed_texts
 from .extract import SUPPORTED, extract
+from .refs import ref_key
 from .store import METADATA_ONLY, Store, is_metadata_only
 from .zotero import NO_ATTACHMENT, Zotero, ZoteroItem
 
@@ -76,7 +77,7 @@ def _index_file(
     report: IngestReport,
     pdf_engine: str,
     say: Callable[[str], None],
-) -> None:
+) -> bool:
     digest = sha256(path)
     existing = store.source_by_key(meta["key"])
     old_key = existing["cite_key"] if existing else ""
@@ -84,12 +85,12 @@ def _index_file(
     if existing and existing["file_sha256"] == digest:
         _refresh_metadata(project, store, existing, meta, report)
         report.unchanged.append(meta.get("cite_key") or label)
-        return
+        return True
     say(f"  extracting {label} ({path.suffix})")
     result = extract(path, pdf_engine=pdf_engine)
     if result.status == "failed" or not result.blocks:
         report.skipped.append((label, result.detail or "no text extracted"))
-        return
+        return False
     for key in ("title", "year", "url"):
         if not meta.get(key) and result.metadata.get(key):
             meta[key] = result.metadata[key]
@@ -119,6 +120,7 @@ def _index_file(
     log.info(
         "indexed %s (%s blocks, %s chunks)", label, len(result.blocks), len(chunks)
     )
+    return True
 
 
 META_FIELDS = ("title", "year", "kind", "doi", "url")
@@ -203,6 +205,12 @@ def _index_metadata_only(
     report.metadata_only.append(meta["cite_key"])
 
 
+def identifier_keys(meta: dict[str, Any]) -> list[str]:
+    keys = [ref_key(str(meta.get("doi") or "")), ref_key(str(meta.get("url") or ""))]
+    keys += ["isbn:" + code for code in meta.get("isbns") or []]
+    return [k for k in keys if k]
+
+
 def _zotero_meta(item: ZoteroItem) -> dict[str, Any]:
     return {
         "key": f"zotero:{item.key}",
@@ -213,6 +221,7 @@ def _zotero_meta(item: ZoteroItem) -> dict[str, Any]:
         "cite_key": item.cite_key,
         "doi": item.doi,
         "url": item.url,
+        "isbns": item.isbns,
         "tags": item.tags,
         "collections": item.collections,
     }
@@ -278,6 +287,7 @@ def ingest_zotero(
             if item.file_note == NO_ATTACHMENT:
                 try:
                     _index_metadata_only(project, store, meta, report)
+                    store.set_source_identifiers(meta["key"], identifier_keys(meta))
                     store.set_source_role(
                         meta["key"], source_role(item.kind, item.tags, {})
                     )
@@ -291,7 +301,8 @@ def ingest_zotero(
             report.skipped.append((item.cite_key, item.file_note))
             continue
         try:
-            _index_file(project, store, meta, item.file, report, pdf_engine, say)
+            if _index_file(project, store, meta, item.file, report, pdf_engine, say):
+                store.set_source_identifiers(meta["key"], identifier_keys(meta))
             store.set_source_role(meta["key"], source_role(item.kind, item.tags, {}))
         except Exception as exc:  # noqa: BLE001 - report and carry on
             log.exception("failed on %s", item.cite_key)
@@ -527,6 +538,7 @@ def ingest_local(
             "year": str(side.get("year", side.get("date", "")))[:4],
             "kind": side.get("kind", "note"),
             "cite_key": side.get("cite_key", f"local-{path.stem}".lower()),
+            "doi": side.get("doi", ""),
             "url": side.get("url", ""),
         }
         seen.add(meta["key"])
@@ -537,7 +549,8 @@ def ingest_local(
             )
             side = {k: v for k, v in side.items() if k != "role"}
         try:
-            _index_file(project, store, meta, path, report, pdf_engine, say)
+            if _index_file(project, store, meta, path, report, pdf_engine, say):
+                store.set_source_identifiers(meta["key"], identifier_keys(meta))
             store.set_source_role(meta["key"], source_role(meta["kind"], [], side))
         except Exception as exc:  # noqa: BLE001
             log.exception("failed on %s", rel)

@@ -234,11 +234,14 @@ def library_index(store: Store) -> LibraryIndex:
     """Every library source by identifier, and by title and authors."""
     by_key: dict[str, Any] = {}
     titled = []
+    idents = store.source_identifiers()
     for row in store.sources():
         for value in (row["doi"], row["url"]):
             key = ref_key(str(value or ""))
             if key:
                 by_key.setdefault(key, row)
+        for ident in idents.get(int(row["id"]), []):
+            by_key.setdefault(ident, row)
         title = fold(str(row["title"] or "")).lower()
         surnames = author_surnames(authors_list(row))
         if title:
