@@ -320,6 +320,94 @@ def test_several_same_judgements_take_the_newest(project):
     assert items[0]["match_basis"] == "confirmed_by_writer"
 
 
+def test_writer_same_overrides_an_automatic_match(project):
+    add_source(
+        project,
+        key="zotero:A",
+        cite_key="automatic2020",
+        title="Automatic Work",
+        authors=["A. Author"],
+        doi="10.1/automatic",
+    )
+    add_source(
+        project,
+        key="zotero:B",
+        cite_key="confirmed2020",
+        title="Writer Confirmed Work",
+        authors=["B. Author"],
+    )
+    add_candidate(
+        project,
+        ref="10.1/automatic",
+        title="Writer Confirmed Work",
+        authors=[],
+    )
+    CommitmentsStore(project).judge_library_match(
+        "C1", "zotero:B", "same", writer_utterance="yes, that's the one"
+    )
+    items = candidates.with_library_status(
+        project, CommitmentsStore(project).candidates()
+    )
+    assert items[0]["in_library"] == "confirmed2020"
+    assert items[0]["match_basis"] == "confirmed_by_writer"
+
+
+def test_newest_present_same_beats_a_newer_missing_same(project):
+    add_source(
+        project,
+        key="zotero:A",
+        cite_key="present2020",
+        title="First Work",
+        authors=["A. Author"],
+    )
+    add_source(
+        project,
+        key="zotero:B",
+        cite_key="missing2020",
+        title="Second Work",
+        authors=["B. Author"],
+    )
+    add_candidate(
+        project,
+        ref="https://example.org/same",
+        title="A work with no certain match",
+        authors=[],
+    )
+    cs = CommitmentsStore(project)
+    cs.judge_library_match("C1", "zotero:A", "same", writer_utterance="the first one")
+    cs.judge_library_match(
+        "C1", "zotero:MISSING", "same", writer_utterance="no, the missing one"
+    )
+    items = candidates.with_library_status(project, cs.candidates())
+    assert items[0]["in_library"] == "present2020"
+    assert items[0]["match_basis"] == "confirmed_by_writer"
+
+
+def test_writer_same_for_a_missing_source_does_not_use_an_automatic_match(project):
+    add_source(
+        project,
+        key="zotero:A",
+        cite_key="automatic2020",
+        title="Automatic Work",
+        authors=["A. Author"],
+        doi="10.1/automatic",
+    )
+    add_candidate(
+        project,
+        ref="10.1/automatic",
+        title="Automatic Work",
+        authors=[],
+    )
+    CommitmentsStore(project).judge_library_match(
+        "C1", "zotero:MISSING", "same", writer_utterance="yes, that's the one"
+    )
+    items = candidates.with_library_status(
+        project, CommitmentsStore(project).candidates()
+    )
+    assert items[0]["in_library"] is None
+    assert items[0]["match_basis"] == ""
+
+
 def test_the_writer_can_override_an_automatic_match(project):
     add_source(
         project,

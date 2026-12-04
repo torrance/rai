@@ -379,31 +379,38 @@ def with_library_status(
                 for (judged_id, source_key), judgement in judgements.items()
                 if judged_id == candidate_id and judgement["judgement"] == "different"
             }
-            row, basis = library_match(
-                lib,
-                candidate,
-                meta,
-                candidate_aliases(project, str(candidate.get("ref") or "")),
-                rejected,
-            )
-            if row is None:
-                same = [
-                    judgement
-                    for (judged_id, _), judgement in judgements.items()
-                    if judged_id == candidate_id
-                    and judgement["judgement"] == "same"
-                    and judgement["source_key"] in lib.by_source_key
-                ]
-                if same:
-                    latest = max(
-                        same,
-                        key=lambda judgement: (
-                            judgement.get("ts") or judgement.get("date") or "",
-                            judgement.get("order", 0),
-                        ),
-                    )
-                    row = lib.by_source_key[latest["source_key"]]
-                    basis = "confirmed_by_writer"
+            same = [
+                judgement
+                for (judged_id, _), judgement in judgements.items()
+                if judged_id == candidate_id and judgement["judgement"] == "same"
+            ]
+            present_same = [
+                judgement
+                for judgement in same
+                if judgement["source_key"] in lib.by_source_key
+            ]
+            if present_same:
+                latest = max(
+                    present_same,
+                    key=lambda judgement: (
+                        judgement.get("ts") or judgement.get("date") or "",
+                        judgement.get("order", 0),
+                    ),
+                )
+                row = lib.by_source_key[latest["source_key"]]
+                basis = "confirmed_by_writer"
+            elif same:
+                # The writer confirmed a source that is no longer available.
+                # Do not silently substitute an automatic match.
+                row, basis = None, ""
+            else:
+                row, basis = library_match(
+                    lib,
+                    candidate,
+                    meta,
+                    candidate_aliases(project, str(candidate.get("ref") or "")),
+                    rejected,
+                )
             possible = (
                 []
                 if row is not None
