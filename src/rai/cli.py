@@ -663,7 +663,8 @@ def show(
         str,
         typer.Option(
             help="For objections: open, will_address, ...; for candidates: "
-            "shortlisted, maybe, dismissed; for notes: active, deleted, all"
+            "shortlisted, maybe, dismissed, in_library; for notes: active, "
+            "deleted, all"
         ),
     ] = "",
     limit: Annotated[
@@ -854,6 +855,7 @@ def refresh(
 ) -> None:
     """Ingest, then bring every stale note up to date, then rebuild the briefing."""
     from .brief import build_brief
+    from .candidates import render_reading_list, with_library_status
     from .cards import (
         build_card,
         build_project_note,
@@ -864,7 +866,7 @@ def refresh(
     from .corpus_map import build_map
     from .ingest import ingest_local, ingest_zotero
     from .manuscript import build_manuscript
-    from .memory import sync_knowledge_index
+    from .memory import CommitmentsStore, sync_knowledge_index
     from .status import compute
     from .store import Store, is_metadata_only
     from .tending import TendEngine
@@ -876,6 +878,13 @@ def refresh(
 
         say(format_refresh_plan(compute_refresh_plan(project)))
         return
+    before = {
+        candidate["id"]: candidate["in_library"]
+        for candidate in with_library_status(
+            project, CommitmentsStore(project).candidates()
+        )
+        if candidate["in_library"]
+    }
     if ingest_sources:
         if project.zotero.collection or project.zotero.tags:
             try:
@@ -909,6 +918,20 @@ def refresh(
         if source["cite_key"] not in updated_keys:
             updated_keys.append(source["cite_key"])
     store.close()
+    render_reading_list(project)
+    after = {
+        candidate["id"]: candidate["in_library"]
+        for candidate in with_library_status(
+            project, CommitmentsStore(project).candidates()
+        )
+        if candidate["in_library"]
+    }
+    new_ids = sorted(
+        after.keys() - before.keys(),
+        key=lambda cid: (0, int(cid[1:])) if cid[1:].isdigit() else (1, cid),
+    )
+    for cid in new_ids:
+        say(f"{cid} is now in your library as {after[cid]}")
     if compute(project).corpus_map_stale:
         build_map(project, say=say)
     note_result = sync_knowledge_index(project)

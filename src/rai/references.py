@@ -54,7 +54,7 @@ class Entry:
     title: str
 
 
-def _fold(text: str) -> str:
+def fold(text: str) -> str:
     """Lower-case and strip accents, so "Lundström" finds "Lundstrom"."""
     decomposed = unicodedata.normalize("NFKD", text)
     return "".join(c for c in decomposed if not unicodedata.combining(c)).casefold()
@@ -66,7 +66,7 @@ def author_surnames(authors: list[str]) -> list[str]:
     out = []
     for name in authors[:2]:
         words = name.split(",")[0].split() if "," in name else name.split()
-        surname = _fold(words[-1].strip(".,;")) if words else ""
+        surname = fold(words[-1].strip(".,;")) if words else ""
         if surname:
             out.append(surname)
     return out
@@ -192,7 +192,7 @@ def rebuild_references(project: Project, store: Store) -> int:
         if not entry.title or not pool:
             return None, 0.0
         short = len(entry.title.split()) <= SHORT_TITLE_WORDS
-        raw = _fold(entry.raw)
+        raw = fold(entry.raw)
         # Several works can share a title (editions, reprints): take the best
         # one whose year does not contradict the reference's.
         hits = process.extract(

@@ -34,7 +34,10 @@ WHAT = {
     "decisions": "decisions the writer has stated",
     "reading": "the writer's reading status only",
     "sources": "the library inventory: authors, titles, sizes, reading and citations",
-    "candidates": "your shortlist and maybe pile, and works you dismissed",
+    "candidates": (
+        "your shortlist, maybe pile and dismissed works, and listed works now in "
+        "the library"
+    ),
     "sessions": "past conversations: what was discussed, understood, where it stopped",
     "notes": "knowledge nodes: durable, revisable synthesis recorded over time",
     "note": "one knowledge node in full (note_id=), with evidence and links",
@@ -505,25 +508,36 @@ def read_notes(
     if key == "sources":
         return _sources(project)
     if key == "candidates":
-        if status and status not in CANDIDATE_DECISIONS:
-            allowed = ", ".join(CANDIDATE_DECISIONS)
-            return f"Unknown candidate status {status!r}. Choose one of: {allowed}."
-        items = [
-            c for c in commitments.candidates() if not status or c["status"] == status
-        ]
-        if not items:
-            if status:
-                return f"No candidates with status {status!r}."
-            return "No candidates added yet."
+        allowed = (*CANDIDATE_DECISIONS, "in_library")
+        if status and status not in allowed:
+            return (
+                f"Unknown candidate status {status!r}. Choose one of: "
+                f"{', '.join(allowed)}."
+            )
         from .candidates import (
             authors_label,
             candidate_metadata,
             candidate_metadata_index,
+            with_library_status,
             year_label,
         )
 
+        items = with_library_status(project, commitments.candidates())
+        if status == "in_library":
+            items = [c for c in items if c["in_library"]]
+        elif status:
+            items = [c for c in items if not c["in_library"] and c["status"] == status]
+        if not items:
+            if status:
+                return f"No candidates with status {status!r}."
+            return "No candidates added yet."
         order = {value: index for index, value in enumerate(CANDIDATE_DECISIONS)}
-        items.sort(key=lambda c: order[c["status"]])
+        non_held = sorted(
+            (c for c in items if not c["in_library"]),
+            key=lambda c: order[c["status"]],
+        )
+        held = [c for c in items if c["in_library"]]
+        items = non_held + held
         metadata_index = candidate_metadata_index(project)
         lines = [
             "Candidate assessment fields are prior assessments, not memory; the "
@@ -536,10 +550,19 @@ def read_notes(
             meta = candidate_metadata(project, c, index=metadata_index)
             authors = authors_label(meta["authors"])
             year = year_label(meta["year"])
+            title = meta["title"] or c["title"] or "Untitled"
+            if c["in_library"]:
+                reading = c["reading_status"] or "reading not recorded"
+                line = (
+                    f"{c['id']} [in library: {c['in_library']}, {reading}] "
+                    f"{title} — {authors} ({year}) <{c['ref']}>"
+                )
+                if c["library_metadata_only"]:
+                    line += " (no text)"
+                lines.append(line)
+                continue
             line = (
-                f"{c['id']} [{c['status']}] "
-                f"{meta['title'] or c['title'] or 'Untitled'} — "
-                f"{authors} ({year}) <{c['ref']}>"
+                f"{c['id']} [{c['status']}] {title} — {authors} ({year}) <{c['ref']}>"
             )
             if meta["venue"]:
                 line += f". {meta['venue']}"

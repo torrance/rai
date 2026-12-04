@@ -15,6 +15,7 @@ from datetime import UTC, date, datetime
 from html import escape
 from pathlib import Path
 
+from .candidates import with_library_status
 from .cards import open_questions, read_json
 from .config import Project, estimate_tokens
 from .manuscript import chapter_json_path, draft_files
@@ -254,13 +255,17 @@ class ContextCompiler:
             f"- {claims_line}",
             f"- Uncited empirical claims: {len(claims.get('uncited_empirical', []))}",
         ]
-        works = Counter(c["status"] for c in self.commitments.candidates())
-        if works:
-            lines.append(
+        candidates = with_library_status(self.project, self.commitments.candidates())
+        works = Counter(c["status"] for c in candidates if not c["in_library"])
+        held = sum(1 for c in candidates if c["in_library"])
+        if candidates:
+            line = (
                 f"- Reading list: {works['shortlisted']} shortlisted, "
                 f"{works['maybe']} on the maybe pile, "
                 f"{works['dismissed']} dismissed"
             )
+            line += f"; {held} now in your library"
+            lines.append(line)
         if status.unknown_citations:
             lines.append(
                 "- Draft citations with no matching source: "

@@ -236,6 +236,39 @@ def test_save_candidate_records_the_status_and_writers_words(project):
     assert not rejected["ok"] and "status must be" in rejected["error"]
 
 
+def test_a_candidate_already_in_the_library_moves_section(project):
+    import numpy as np
+
+    from rai.store import Store
+
+    store = Store(project)
+    store.write_source(
+        {
+            "key": "zotero:L1",
+            "title": "Couriers and the clock",
+            "authors": ["A. Lundström"],
+            "year": "2024",
+            "kind": "book",
+            "cite_key": "lundstrom2024",
+            "doi": "10.1/x",
+            "status": "ok",
+        },
+        [],
+        [],
+        np.zeros((0, project.models.embedding_dims), dtype=np.float32),
+    )
+    store.close()
+    candidates.save_candidate(
+        project,
+        {"title": "Couriers and the clock", "url_or_doi": "10.1/X"},
+        status="shortlisted",
+    )
+    text = project.reading_list.read_text()
+    assert "## Now in your library (1)" in text
+    assert "## Shortlisted" not in text
+    assert "→ `lundstrom2024`" in text
+
+
 def test_the_reading_list_header_reads_correctly(project):
     from rai import candidates as cand
 

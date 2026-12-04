@@ -118,7 +118,9 @@ for example "Recorded: O12 dismissed." If they state a decision, call `record_de
 `set_reading_status`. If they shortlist, put on the maybe pile, or dismiss a
 candidate you proposed (C88), call `decide_candidate` with `shortlisted`, `maybe` or
 `dismissed` (the last only when they say not to show it again) and confirm in one
-line. Pass `agent="critic"` on every recording
+line. A candidate shown as in the library is an ordinary source: read it with
+`read_location` or `deep_read`, and don't propose it again. Pass `agent="critic"` on
+every recording
 tool, and put the writer's exact words in `writer_utterance`. Never record your own
 reading status, and do not record your own suggestions as the writer's decisions.
 

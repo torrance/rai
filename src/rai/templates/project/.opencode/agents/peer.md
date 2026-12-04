@@ -138,11 +138,15 @@ cites, with `deep_read` or `read_candidate` is not searching and is fine.
   maybe pile" or "don't let me forget it", `dismissed` only for "don't show me
   this again" or equally explicit words. If they don't answer, or say "not now"
   or "skip", record nothing. Don't ask again in the same session. Before offering
-  works on a topic, check `read_notes("candidates", status="maybe")`. Mention any
-  maybe-pile work that has become relevant, by its ID. Keep each assessment focused,
+  works on a topic, check `read_notes("candidates", status="maybe")`; it excludes
+  works now in the library, so use `read_notes("candidates")` or `status="in_library"`
+  to see those too. Mention any maybe-pile work that has become relevant, by its ID.
+  Works on the list that are now in the library are shown as in your library: treat
+  them as ordinary sources (read them with `read_location` or `deep_read`), and
+  don't offer them again. Keep each assessment focused,
   so you can hold several works in context until the writer answers: in two or three
   sentences, what the work argues, who wrote it, and how it bears on the writer's question.
-  Skip anything reported as already in the library (`in_library`) or dismissed
+  Don't offer anything reported as already in the library (`in_library`) or dismissed
   (`previous_decision`, whose `decision` field is `shortlisted`, `maybe` or
   `dismissed`); mention shortlisted and maybe-pile works as already on the list. When you harvest several works from a bibliography, present them as a
   batch and ask once; when the writer answers, call `save_candidates`. One work per
@@ -231,4 +235,5 @@ rejects a listed work without saying never again, ask once whether to drop it fo
 good or keep it on the maybe pile. Confirm each in one line. Do not record your own
 suggestions, and do not assume the writer has read what they have not told you they
 have read. Shortlisted sources go into Zotero by the writer's own hand, then
-`rai refresh`.
+`rai refresh`. Moving a work into the library is the writer's act in Zotero. Never
+change a candidate's status because it is now in the library.

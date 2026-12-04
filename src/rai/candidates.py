@@ -12,6 +12,7 @@ import hashlib
 import json
 import os
 import re
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -26,6 +27,7 @@ from .memory import (
     normalise_bib,
 )
 from .provenance import ToolResult, candidate_provenance
+from .references import MATCH_SCORE, author_surnames, fold, title_score
 from .refs import (
     is_doi,
     is_openalex_id,
@@ -33,7 +35,7 @@ from .refs import (
     normalise_openalex_id,
     ref_key,
 )
-from .store import Store, now
+from .store import Store, authors_list, is_metadata_only, now
 
 UA = "rai/0.1 (non-fiction research harness; mailto:{email})"
 OPENALEX_BASE = "https://api.openalex.org"
@@ -220,6 +222,97 @@ def candidate_metadata(
     if not meta["title"]:
         meta["title"] = cached.get("title", "")
     return meta
+
+
+@dataclass(frozen=True)
+class LibraryIndex:
+    by_key: dict[str, Any]
+    titled: list[tuple[str, list[str], Any]]
+
+
+def library_index(store: Store) -> LibraryIndex:
+    """Every library source by identifier, and by title and authors."""
+    by_key: dict[str, Any] = {}
+    titled = []
+    for row in store.sources():
+        for value in (row["doi"], row["url"]):
+            key = ref_key(str(value or ""))
+            if key:
+                by_key.setdefault(key, row)
+        title = fold(str(row["title"] or "")).lower()
+        surnames = author_surnames(authors_list(row))
+        if title:
+            titled.append((title, surnames, row))
+    return LibraryIndex(by_key, titled)
+
+
+def library_match(
+    index: LibraryIndex,
+    candidate: dict[str, Any],
+    meta: dict[str, Any],
+    aliases: set[str],
+) -> Any | None:
+    """The library source a candidate turned into, if any."""
+    for key in [ref_key(str(candidate.get("ref") or "")), *sorted(aliases)]:
+        if key and key in index.by_key:
+            return index.by_key[key]
+    title = fold(str(meta.get("title") or candidate.get("title") or "")).lower()
+    surnames = set(author_surnames(meta.get("authors") or []))
+    if not title or not surnames:
+        return None
+    best, best_score = None, 0.0
+    for lib_title, lib_surnames, row in index.titled:
+        if not surnames & set(lib_surnames):
+            continue
+        score = title_score(title, lib_title)
+        if score >= MATCH_SCORE and score > best_score:
+            best, best_score = row, score
+    return best
+
+
+def with_library_status(
+    project: Project, items: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """Copy candidates with their library match and the writer's reading status."""
+
+    def annotated(
+        item: dict[str, Any],
+        row: Any | None,
+        reading: dict[str, dict[str, Any]],
+    ) -> dict[str, Any]:
+        library_key = (
+            str(row["cite_key"] or row["key"] or "") if row is not None else ""
+        )
+        return {
+            **item,
+            "in_library": library_key or None,
+            "library_title": row["title"] if row is not None else "",
+            "library_metadata_only": bool(row) and is_metadata_only(row),
+            "reading_status": (
+                reading.get(library_key, {}).get("status") if library_key else None
+            ),
+        }
+
+    if not project.db_path.exists():
+        return [annotated(item, None, {}) for item in items]
+    store = Store(project)
+    try:
+        lib = library_index(store)
+        meta_index = candidate_metadata_index(project)
+        reading = CommitmentsStore(project).reading_statuses(store)
+        out = []
+        for candidate in items:
+            meta = candidate_metadata(project, candidate, index=meta_index)
+            row = library_match(
+                lib,
+                candidate,
+                meta,
+                candidate_aliases(project, str(candidate.get("ref") or "")),
+            )
+            out.append(annotated(candidate, row, reading))
+        return out
+    finally:
+        store.close()
 
 
 def authors_label(authors: list[str]) -> str:
@@ -613,7 +706,7 @@ READING_LIST_FIELDS = (
 
 def render_reading_list(project: Project) -> Path:
     """Write reports/reading-list.md from works the writer has decided about."""
-    items = CommitmentsStore(project).candidates()
+    items = with_library_status(project, CommitmentsStore(project).candidates())
     index: dict[str, dict[str, Any]] | None = None
     lines = [
         "# Reading list",
@@ -624,10 +717,12 @@ def render_reading_list(project: Project) -> Path:
         "This is not a record of what you have read: reading status lives in the "
         "ledger and only ever records the writer's reading. The agent's assessment "
         "is a prior assessment, not memory; the status and note are your decisions. "
-        "Re-read the work before relying on its content. Don't edit this file: tell "
-        'the agents in chat ("add this to my shortlist", "put this on the maybe '
-        'pile", "don\'t show me this again") and it updates. To read a source, add '
-        "it to Zotero (Connector, or 'Add item by identifier'), then run "
+        "When you add a listed work to Zotero, it moves to 'Now in your library' on "
+        "the next refresh; how much you have read it is your reading log's to "
+        "record. Re-read the work before relying on its content. Don't edit this "
+        'file: tell the agents in chat ("add this to my shortlist", "put this on '
+        'the maybe pile", "don\'t show me this again") and it updates. To read a '
+        "source, add it to Zotero (Connector, or 'Add item by identifier'), then run "
         "`rai refresh`.",
         "",
     ]
@@ -638,7 +733,7 @@ def render_reading_list(project: Project) -> Path:
         ("Maybe pile", "maybe"),
         ("Not shown again", "dismissed"),
     ):
-        group = [c for c in items if c["status"] == status]
+        group = [c for c in items if c["status"] == status and not c["in_library"]]
         if not group:
             continue
         lines += [f"## {heading} ({len(group)})", ""]
@@ -683,6 +778,23 @@ def render_reading_list(project: Project) -> Path:
             ]
             if c["note"]:
                 lines.append(f"- Your note: {c['note']}")
+            lines.append("")
+    held = [c for c in items if c["in_library"]]
+    if held:
+        lines += [f"## Now in your library ({len(held)})", ""]
+        for c in held:
+            if index is None:
+                index = candidate_metadata_index(project)
+            meta = candidate_metadata(project, c, index=index)
+            authors = authors_label(meta["authors"])
+            year = year_label(meta["year"])
+            title = meta["title"] or c["title"] or "Untitled"
+            reading = c["reading_status"] or "reading not recorded"
+            text = f"- {c['id']} · {authors} ({year}) — {title} → `{c['in_library']}`"
+            if c["library_metadata_only"]:
+                text += " (no text)"
+            text += f" · {reading}"
+            lines.append(text)
             lines.append("")
     path = project.reading_list
     path.parent.mkdir(parents=True, exist_ok=True)
