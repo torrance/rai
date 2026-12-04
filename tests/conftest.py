@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import re
 from pathlib import Path
 
@@ -59,37 +60,34 @@ def _hermetic_config(request, monkeypatch, tmp_path):
 
     with llm_module._NO_SCHEMA_LOCK:
         llm_module._NO_SCHEMA.clear()
-    if "live" in request.keywords:
-        return
+    snapshot = dict(os.environ)
+    try:
+        if "live" not in request.keywords:
 
-    def test_defaults(root: Path) -> Project:
-        project = Project(root=root)
-        project.models.reading = TEST_CHAT_MODEL
-        project.models.summarising = TEST_CHAT_MODEL
-        project.models.research = TEST_CHAT_MODEL
-        project.models.sparring = TEST_CHAT_MODEL
-        project.models.embedding = TEST_EMBED_MODEL
-        project.models.embedding_dims = DIMS
-        return project
+            def test_defaults(root: Path) -> Project:
+                project = Project(root=root)
+                project.models.reading = TEST_CHAT_MODEL
+                project.models.summarising = TEST_CHAT_MODEL
+                project.models.research = TEST_CHAT_MODEL
+                project.models.sparring = TEST_CHAT_MODEL
+                project.models.embedding = TEST_EMBED_MODEL
+                project.models.embedding_dims = DIMS
+                return project
 
-    monkeypatch.setattr("rai.config.default_project", test_defaults)
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg-config"))
-    from rai import config as config_module
-
-    tracked = list(config_module._ENV_FILE_VALUE)
-    config_module._ENV_FILE_VALUE.clear()
-    config_module._ENV_FILE_LEVEL.clear()
-    config_module._ENV_PROJECT_ROOT = None
-    for key in tracked:
-        monkeypatch.delenv(key, raising=False)
-    monkeypatch.delenv("RAI_OLLAMA_HOST", raising=False)
-    for name in ("OPENCODE_API_KEY", "OPENCODE_GO_API_KEY"):
-        monkeypatch.delenv(name, raising=False)
-    # No fast test runs the real `opencode`, whatever is installed on this machine;
-    # a test that wants sessions fakes the binary (see test_opencode_sessions.py).
-    monkeypatch.setattr("rai.opencode_sessions._find_binary", lambda: None)
-    # What a test learns about an embedding outage must not follow it to the next.
-    monkeypatch.setattr("rai.embed._FAILED_AT", {})
+            monkeypatch.setattr("rai.config.default_project", test_defaults)
+            monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg-config"))
+            monkeypatch.delenv("RAI_OLLAMA_HOST", raising=False)
+            for name in ("OPENCODE_API_KEY", "OPENCODE_GO_API_KEY"):
+                monkeypatch.delenv(name, raising=False)
+            # No fast test runs the real `opencode`, whatever is installed here;
+            # a test that wants sessions fakes the binary.
+            monkeypatch.setattr("rai.opencode_sessions._find_binary", lambda: None)
+            # What a test learns about an embedding outage must not follow it on.
+            monkeypatch.setattr("rai.embed._FAILED_AT", {})
+        yield
+    finally:
+        os.environ.clear()
+        os.environ.update(snapshot)
 
 
 @pytest.fixture

@@ -132,6 +132,39 @@ def test_global_env_is_loaded_without_a_project(tmp_path, monkeypatch):
     assert os.environ.get("RAI_CWD_KEY") is None
 
 
+def test_load_defaults_can_skip_env_loading(tmp_path, monkeypatch):
+    from rai.config import load_defaults
+
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    env_file = tmp_path / "xdg" / "rai" / "env"
+    env_file.parent.mkdir(parents=True)
+    env_file.write_text("RAI_DEFAULTS_KEY=loaded\n")
+    monkeypatch.delenv("RAI_DEFAULTS_KEY", raising=False)
+    import os
+
+    load_defaults(load_env_file=False)
+    assert os.environ.get("RAI_DEFAULTS_KEY") is None
+    load_defaults()
+    assert os.environ["RAI_DEFAULTS_KEY"] == "loaded"
+
+
+def test_repeated_env_loads_do_not_override_earlier_values(tmp_path, monkeypatch):
+    from rai.config import load_env
+
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    first = tmp_path / "first"
+    second = tmp_path / "second"
+    for root, value in ((first, "first"), (second, "second")):
+        root.mkdir()
+        (root / ".env").write_text(f"RAI_PROJECT_KEY={value}\n")
+    import os
+
+    monkeypatch.delenv("RAI_PROJECT_KEY", raising=False)
+    load_env(first)
+    load_env(second)
+    assert os.environ["RAI_PROJECT_KEY"] == "first"
+
+
 def test_env_file_accepts_export_prefix(tmp_path, monkeypatch):
     from rai.config import load_env
 
@@ -147,9 +180,7 @@ def test_env_file_accepts_export_prefix(tmp_path, monkeypatch):
     assert os.environ["RAI_EXPORT_KEY"] == "yes"
 
 
-def test_project_env_overrides_global_loaded_first(tmp_path, monkeypatch):
-    from rai.config import load_env
-
+def test_project_env_overrides_global_on_a_fresh_load(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
     global_env = tmp_path / "xdg" / "rai" / "env"
     global_env.parent.mkdir(parents=True)
@@ -160,15 +191,15 @@ def test_project_env_overrides_global_loaded_first(tmp_path, monkeypatch):
     (project / ".env").write_text("RAI_LAYER_KEY=project\n")
     monkeypatch.delenv("RAI_LAYER_KEY", raising=False)
 
-    load_env()
+    load_project(project)
     import os
 
-    assert os.environ["RAI_LAYER_KEY"] == "global"
-    load_project(project)
     assert os.environ["RAI_LAYER_KEY"] == "project"
 
 
-def test_project_envs_do_not_leak_between_projects(tmp_path, monkeypatch):
+def test_project_envs_load_independently_when_the_environment_is_clear(
+    tmp_path, monkeypatch
+):
     from rai.config import load_env
 
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
@@ -177,12 +208,13 @@ def test_project_envs_do_not_leak_between_projects(tmp_path, monkeypatch):
     for root, value in ((first, "first"), (second, "second")):
         root.mkdir()
         (root / ".env").write_text(f"RAI_PROJECT_KEY={value}\n")
-    monkeypatch.delenv("RAI_PROJECT_KEY", raising=False)
-
-    load_env(first)
     import os
 
+    monkeypatch.delenv("RAI_PROJECT_KEY", raising=False)
+    load_env(first)
     assert os.environ["RAI_PROJECT_KEY"] == "first"
+
+    monkeypatch.delenv("RAI_PROJECT_KEY")
     load_env(second)
     assert os.environ["RAI_PROJECT_KEY"] == "second"
 

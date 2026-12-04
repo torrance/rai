@@ -123,7 +123,7 @@ def new(
         typer.secho(f"{target} already exists and isn't empty.", fg="red")
         raise typer.Exit(1)
     try:
-        settings = load_defaults()
+        settings = load_defaults(load_env_file=False)
     except ConfigError as exc:
         typer.secho(str(exc), fg="red")
         raise typer.Exit(1) from exc

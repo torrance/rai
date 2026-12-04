@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 import tomllib
+from collections.abc import Iterator
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 
@@ -72,25 +73,7 @@ def global_env_file() -> Path:
     return config_home / "rai" / "env"
 
 
-# Which values came from an env file, and at what precedence. This lets a later
-# project load override a global value already read, without ever overriding a
-# value inherited from the shell.
-_ENV_FILE_LEVEL: dict[str, int] = {}
-_ENV_FILE_VALUE: dict[str, str] = {}
-_ENV_PROJECT_ROOT: Path | None = None
-_ENV_GLOBAL = 1
-_ENV_PROJECT = 2
-
-
-def _forget_project_env() -> None:
-    for key in [k for k, level in _ENV_FILE_LEVEL.items() if level == _ENV_PROJECT]:
-        if os.environ.get(key) == _ENV_FILE_VALUE.get(key):
-            os.environ.pop(key, None)
-        _ENV_FILE_LEVEL.pop(key, None)
-        _ENV_FILE_VALUE.pop(key, None)
-
-
-def _read_env_file(path: Path, level: int) -> None:
+def _parse_env_file(path: Path) -> Iterator[tuple[str, str]]:
     if not path.is_file():
         return
     for raw in path.read_text(encoding="utf-8").splitlines():
@@ -100,37 +83,28 @@ def _read_env_file(path: Path, level: int) -> None:
         key, value = line.split("=", 1)
         key = key.strip().removeprefix("export ").strip()
         value = value.strip().strip('"').strip("'")
-        if not value:
-            continue
-        if key in os.environ:
-            if _ENV_FILE_VALUE.get(key) != os.environ[key]:
-                continue  # set by the shell or a caller, not by an env file
-            if _ENV_FILE_LEVEL.get(key, 0) >= level:
-                continue
-        os.environ[key] = value
-        _ENV_FILE_VALUE[key] = value
-        _ENV_FILE_LEVEL[key] = level
+        if key and value:
+            yield key, value
 
 
 def load_env(project_root: Path | None = None) -> None:
-    """Load KEY=VALUE lines without overriding the shell.
+    """Load KEY=VALUE lines without overriding the environment.
 
     Search precedence (highest first):
-      1. Environment variables already set in the shell.
+      1. Values already present in the process environment (for example, the shell).
       2. ``<project>/.env`` when a project is given.
       3. ``$XDG_CONFIG_HOME/rai/env`` (default: ``~/.config/rai/env``).
+    Lines may use ``export KEY=value``, as in a shell profile. Repeated calls do
+    not override values set by earlier calls.
 
     Also keeps Docling's model downloads inside the harness folder.
     """
     os.environ.setdefault("HF_HOME", str(MODEL_CACHE))
-    global _ENV_PROJECT_ROOT
     root = project_root.resolve() if project_root is not None else None
-    if root is not None and _ENV_PROJECT_ROOT not in (None, root):
-        _forget_project_env()
-    _read_env_file(global_env_file(), _ENV_GLOBAL)
-    if root is not None:
-        _ENV_PROJECT_ROOT = root
-        _read_env_file(root / ".env", _ENV_PROJECT)
+    files = ([root / ".env"] if project_root is not None else []) + [global_env_file()]
+    for path in files:
+        for key, value in _parse_env_file(path):
+            os.environ.setdefault(key, value)
 
 
 def estimate_tokens(text: str) -> int:
@@ -544,9 +518,13 @@ def _validate(project: Project) -> None:
         )
 
 
-def load_defaults() -> Project:
-    """Built-in defaults with the user-level env loaded; used outside a project."""
-    load_env()
+def load_defaults(*, load_env_file: bool = True) -> Project:
+    """Built-in defaults; optionally load the user-level env.
+
+    Used outside a project.
+    """
+    if load_env_file:
+        load_env()
     project = _build(HARNESS_ROOT)
     _validate(project)
     return project
