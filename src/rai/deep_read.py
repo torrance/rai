@@ -112,8 +112,8 @@ class DeepReadPayload(BaseModel):
     # Working notes that already discuss this source (K* ids, agent synthesis
     # unless the note is the writer's).
     related_notes: list[str] = Field(default_factory=list)
-    # Units of a long book the question pointed to but that were not read, best
-    # first, so the agent can ask for more.
+    # Units the question pointed to but that were not read, roughly best first;
+    # units that failed to read are appended, so the agent can ask for more.
     skipped_units: list[dict[str, Any]] = Field(default_factory=list)
     error: str = ""
 
@@ -415,13 +415,20 @@ def _deep_read_units(
 
     # The model calls are slow and independent, so make them together; checking
     # what they return uses the database connection, so that stays in this thread.
-    outcomes = sorted(
+    readings: list[tuple[dict[str, Any], dict[str, Any]]] = []
+    failed: list[tuple[dict[str, Any], Exception]] = []
+    for index, outcome in sorted(
         map_model_calls(project, read_unit, chosen), key=lambda pair: pair[0]
-    )
-    for _index, outcome in outcomes:
+    ):
         if isinstance(outcome, Exception):
-            raise outcome
-    readings = [outcome for _index, outcome in outcomes]
+            failed.append((chosen[index], outcome))
+        else:
+            readings.append(outcome)
+    if not readings:
+        raise failed[0][1]
+    for item, exc in failed:
+        unit = item["unit"]
+        warnings.append(f"Could not read {unit['title']} ({unit['loc_label']}): {exc}")
     for item, raw in readings:
         unit = item["unit"]
         got_passages, got_claims = _digest_reading(store, source, raw, warnings)
@@ -431,7 +438,7 @@ def _deep_read_units(
         if summary:
             summaries.append(
                 summary
-                if len(chosen) == 1
+                if len(readings) == 1
                 else f"{unit['title']} ({unit['loc_label']}): {summary}"
             )
         for text in _strings_of(raw, "caveats"):
@@ -441,7 +448,11 @@ def _deep_read_units(
             if text not in further:
                 further.append(text)
     claims.sort(key=lambda c: not c.location_ok)
-    read = "; ".join(f"{c['unit']['title']} ({c['unit']['loc_label']})" for c in chosen)
+    read_items = [item for item, _raw in readings]
+    read = "; ".join(
+        f"{item['unit']['title']} ({item['unit']['loc_label']})" for item in read_items
+    )
+    skipped = [*skipped, *(item for item, _exc in failed)]
     payload = DeepReadPayload(
         target=target,
         target_kind="library",
@@ -449,7 +460,8 @@ def _deep_read_units(
         source_key=source_key,
         title=title,
         read_depth=(
-            f"units {', '.join(str(c['n'] + 1) for c in chosen)} of {total}: {read}"
+            f"units {', '.join(str(item['n'] + 1) for item in read_items)} "
+            f"of {total}: {read}"
         ),
         summary="\n".join(summaries),
         claims=claims,

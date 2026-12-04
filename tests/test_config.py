@@ -235,6 +235,10 @@ def test_project_template_gitignores_local_env(project):
         ('[models]\nembedding = "ollama/e#low"\n', "can't have a #variant"),
         ("[modles]\nreading = 'x'\n", "unknown section [modles]"),
         ("[limits]\nunit_read_workers = 0\n", "unit_read_workers must be at least 1"),
+        (
+            "[limits]\ndeep_read_max_units = 0\n",
+            "deep_read_max_units must be at least 1",
+        ),
         ('[models]\nquery_template = "no placeholder"\n', "must contain {query}"),
         ('[models]\ndocument_template = "none"\n', "must contain {text}"),
         ('[ollama]\nhost = " "\n', "host can't be empty"),

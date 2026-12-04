@@ -7,6 +7,7 @@ import re
 import threading
 
 import anyio
+import pytest
 
 import rai.deep_read as dr
 from rai.chunk import make_units
@@ -17,6 +18,28 @@ from rai.server import make_server
 from rai.store import Store
 
 from .conftest import SAMPLE
+
+
+def _chosen_units(count):
+    return [
+        {
+            "n": i,
+            "unit": {
+                "title": f"U{i + 1}",
+                "loc_label": f"p. {i + 1}",
+                "blocks": [
+                    {
+                        "seq": i,
+                        "kind": "paragraph",
+                        "text": f"Text {i}",
+                        "page_index": i,
+                    }
+                ],
+            },
+            "score": 0,
+        }
+        for i in range(count)
+    ]
 
 
 def _ingest_sample(project):
@@ -584,25 +607,7 @@ def test_deep_read_units_respect_unit_read_workers(project, monkeypatch):
         "key": "zotero:book2024",
         "title": "A Book",
     }
-    chosen = [
-        {
-            "n": i,
-            "unit": {
-                "title": f"U{i + 1}",
-                "loc_label": f"p. {i + 1}",
-                "blocks": [
-                    {
-                        "seq": i,
-                        "kind": "paragraph",
-                        "text": f"Text {i}",
-                        "page_index": i,
-                    }
-                ],
-            },
-            "score": 0,
-        }
-        for i in range(3)
-    ]
+    chosen = _chosen_units(3)
     started = threading.Barrier(3, timeout=0.5)
     lock = threading.Lock()
     active = peak = 0
@@ -638,4 +643,70 @@ def test_deep_read_units_respect_unit_read_workers(project, monkeypatch):
     assert peak == 2
     assert "unit 1" in result.data.summary
     assert "unit 3" in result.data.summary
+    store.close()
+
+
+def test_deep_read_keeps_good_units_when_one_fails(project, monkeypatch):
+    store = Store(project)
+    source = {
+        "id": 1,
+        "cite_key": "book2024",
+        "key": "zotero:book2024",
+        "title": "A Book",
+    }
+
+    def reader(proj, system, user, schema, *, stage="reading"):
+        match = re.search(r"Unit (\d+) of 3", user)
+        assert match is not None
+        number = int(match.group(1))
+        if number == 2:
+            raise RuntimeError("unit two failed")
+        return {
+            "summary": f"unit {number}",
+            "claims": [],
+            "passages": [],
+            "caveats": [],
+            "further_reading": [],
+        }
+
+    monkeypatch.setattr(dr, "chat_json", reader)
+    monkeypatch.setattr(dr, "_toc", lambda store, cite_key: [])
+    monkeypatch.setattr(dr, "source_notes", lambda project, cite_key: [])
+    result = dr._deep_read_units(
+        project, store, source, "book2024", "question", _chosen_units(3), [], 3, []
+    )
+    assert "unit 1" in result.data.summary
+    assert "unit 3" in result.data.summary
+    assert "unit 2" not in result.data.summary
+    assert any(
+        "Could not read U2 (p. 2): unit two failed" in warning
+        for warning in result.warnings
+    )
+    assert result.data.read_depth.startswith("units 1, 3 of 3")
+    assert "U2" not in result.data.read_depth
+    assert [unit["unit_no"] for unit in result.data.skipped_units].count(2) == 1
+    store.close()
+
+
+def test_deep_read_raises_when_all_chosen_units_fail(project, monkeypatch):
+    store = Store(project)
+    source = {
+        "id": 1,
+        "cite_key": "book2024",
+        "key": "zotero:book2024",
+        "title": "A Book",
+    }
+
+    def reader(proj, system, user, schema, *, stage="reading"):
+        match = re.search(r"Unit (\d+) of 3", user)
+        assert match is not None
+        raise RuntimeError(f"unit {match.group(1)} failed")
+
+    monkeypatch.setattr(dr, "chat_json", reader)
+    monkeypatch.setattr(dr, "_toc", lambda store, cite_key: [])
+    monkeypatch.setattr(dr, "source_notes", lambda project, cite_key: [])
+    with pytest.raises(RuntimeError, match="unit 1 failed"):
+        dr._deep_read_units(
+            project, store, source, "book2024", "question", _chosen_units(3), [], 3, []
+        )
     store.close()

@@ -472,6 +472,8 @@ def _validate(project: Project) -> None:
         problems.append("[models] embedding_dims must be positive")
     if project.limits.unit_read_workers < 1:
         problems.append("[limits] unit_read_workers must be at least 1")
+    if project.limits.deep_read_max_units < 1:
+        problems.append("[limits] deep_read_max_units must be at least 1")
     for stage in CHAT_STAGES:
         try:
             ref = parse_ref(getattr(m, stage), field=f"[models] {stage}")
