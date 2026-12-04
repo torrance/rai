@@ -10,12 +10,12 @@ from __future__ import annotations
 
 import logging
 import re
-from collections import Counter
 from datetime import UTC, date, datetime
 from html import escape
 from pathlib import Path
+from typing import Any
 
-from .candidates import with_library_status
+from .candidates import candidate_section, with_library_status
 from .cards import open_questions, read_json
 from .config import Project, estimate_tokens
 from .manuscript import chapter_json_path, draft_files
@@ -256,16 +256,26 @@ class ContextCompiler:
             f"- Uncited empirical claims: {len(claims.get('uncited_empirical', []))}",
         ]
         candidates = with_library_status(self.project, self.commitments.candidates())
-        works = Counter(c["status"] for c in candidates if not c["in_library"])
-        held = sum(1 for c in candidates if c["in_library"])
+        sections: dict[str, list[dict[str, Any]]] = {
+            "shortlisted": [],
+            "maybe": [],
+            "read": [],
+            "dismissed": [],
+        }
+        for candidate in candidates:
+            sections[candidate_section(candidate)].append(candidate)
+        shortlisted = sections["shortlisted"]
+        maybe = sections["maybe"]
+        read = sections["read"]
+        dismissed = sections["dismissed"]
+        held = sum(1 for c in shortlisted if c["in_library"])
         possible = sum(1 for c in candidates if c["possible_matches"])
         if candidates:
             line = (
-                f"- Reading list: {works['shortlisted']} shortlisted, "
-                f"{works['maybe']} on the maybe pile, "
-                f"{works['dismissed']} dismissed"
+                f"- Reading list: {len(shortlisted)} shortlisted "
+                f"({held} in your library), {len(maybe)} on the maybe pile, "
+                f"{len(read)} read, {len(dismissed)} not shown again"
             )
-            line += f"; {held} now in your library"
             if possible:
                 noun = "work" if possible == 1 else "works"
                 line += (

@@ -180,7 +180,7 @@ def test_saved_candidate_keeps_bibliographic_metadata_in_the_reading_list(
     assert "**Type:** article" in text
     assert "**Cited by:** 12" in text
     assert "**Open access:** yes" in text
-    assert "**Recommendation:** read in full" in text
+    assert "**Recommended:** read in full" in text
     assert "**Assessment basis:** full text" in text
 
     from rai.notes import read_notes
@@ -236,7 +236,7 @@ def test_save_candidate_records_the_status_and_writers_words(project):
     assert not rejected["ok"] and "status must be" in rejected["error"]
 
 
-def test_a_candidate_already_in_the_library_moves_section(project):
+def test_a_candidate_already_in_the_library_keeps_its_section(project):
     import numpy as np
 
     from rai.store import Store
@@ -264,19 +264,24 @@ def test_a_candidate_already_in_the_library_moves_section(project):
         status="shortlisted",
     )
     text = project.reading_list.read_text()
-    assert "## Now in your library (1)" in text
-    assert "## Shortlisted" not in text
-    assert "→ `lundstrom2024`" in text
+    assert "## Shortlisted (1)" in text
+    assert "**In your library:** `lundstrom2024`" in text
+    assert text.count("### C1") == 1
+    assert "## Maybe pile" not in text
+    assert "## Read" not in text
+    assert "## Not shown again" not in text
+    assert "## Now in your library" not in text
 
 
 def test_the_reading_list_header_reads_correctly(project):
     from rai import candidates as cand
 
     text = cand.render_reading_list(project).read_text()
-    assert "Works you have added to your shortlist or maybe pile" in text
-    assert "A work is only listed when you say so" in text
-    assert "prior assessment, not memory" in text
-    assert "shown as a possible match" in text
+    assert "Works recommended to you, wherever they are" in text
+    assert "A work is listed only when you say so" in text
+    assert "prior assessments, not memory" in text
+    assert "may already be in your library" in text
+    assert "Now in your library" not in text
     assert "works it proposed" not in text
 
 

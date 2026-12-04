@@ -664,10 +664,11 @@ def test_brief_marks_provenance_and_writer_reading(project):
     assert "<library_inventory " in text
 
 
-def test_reading_list_says_it_is_not_a_reading_record(project):
+def test_reading_list_explains_its_four_sections(project):
     text = candidates.render_reading_list(project).read_text()
-    assert "not a record of what you have read" in text
-    assert "only ever records the writer's reading" in text
+    assert "Works recommended to you, wherever they are" in text
+    assert "A work moves to Read when you have read what was recommended" in text
+    assert "Now in your library" not in text
 
 
 def test_inventory_counts_kinds_and_years(project):

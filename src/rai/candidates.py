@@ -332,6 +332,39 @@ def possible_library_matches(
     ]
 
 
+def reading_done(reading: dict[str, Any] | None) -> bool:
+    """Whether the writer has read what the list recommended, or the whole work."""
+    return (
+        bool(reading)
+        and str(reading.get("status") or "") in {"read", "studied"}
+        and str(reading.get("scope") or "") in {"", "recommended"}
+    )
+
+
+def reading_in_progress(reading: dict[str, Any] | None) -> bool:
+    """Whether a reading record shows work begun but not finished."""
+    return (
+        bool(reading)
+        and not reading_done(reading)
+        and str(reading.get("status") or "") in {"skimmed", "read", "studied"}
+    )
+
+
+def candidate_number(candidate: dict[str, Any]) -> int:
+    """The number in a candidate id, for stable ordering (C2 before C10)."""
+    cid = str(candidate.get("id") or "").strip().upper()
+    return int(cid[1:]) if cid[:1] == "C" and cid[1:].isdigit() else 0
+
+
+def candidate_section(candidate: dict[str, Any]) -> str:
+    """The reading-list section this candidate belongs to."""
+    if candidate.get("status") == "dismissed":
+        return "dismissed"
+    if reading_done(candidate.get("reading")):
+        return "read"
+    return str(candidate.get("status") or "")
+
+
 def with_library_status(
     project: Project, items: list[dict[str, Any]]
 ) -> list[dict[str, Any]]:
@@ -347,6 +380,7 @@ def with_library_status(
         library_key = (
             str(row["cite_key"] or row["key"] or "") if row is not None else ""
         )
+        record = reading.get(library_key) if library_key else None
         return {
             **item,
             "in_library": library_key or None,
@@ -354,9 +388,8 @@ def with_library_status(
             "library_authors": authors_list(row) if row is not None else [],
             "library_year": str(row["year"] or "") if row is not None else "",
             "library_metadata_only": bool(row) and is_metadata_only(row),
-            "reading_status": (
-                reading.get(library_key, {}).get("status") if library_key else None
-            ),
+            "reading": record,
+            "reading_status": record["status"] if record else None,
             "match_basis": basis,
             "possible_matches": possible or [],
         }
@@ -413,7 +446,7 @@ def with_library_status(
                 )
             possible = (
                 []
-                if row is not None
+                if row is not None or candidate.get("status") == "dismissed"
                 else possible_library_matches(
                     lib,
                     str(meta.get("title") or candidate.get("title") or ""),
@@ -825,6 +858,59 @@ def _possible_library_line(match: dict[str, Any]) -> str:
     )
 
 
+def _candidate_entry_lines(
+    candidate: dict[str, Any], meta: dict[str, Any]
+) -> list[str]:
+    """One full reading-list entry, held or not."""
+    authors = authors_label(candidate["library_authors"] or meta["authors"])
+    year = year_label(candidate["library_year"] or meta["year"])
+    title = (
+        candidate["library_title"] or meta["title"] or candidate["title"] or "Untitled"
+    )
+    lines = [
+        f"### {candidate['id']} · {authors} ({year})",
+        f"**Title:** {title}",
+    ]
+    if candidate["in_library"]:
+        marker = f"**In your library:** `{candidate['in_library']}`"
+        if candidate["library_metadata_only"]:
+            marker += " (no text)"
+        if candidate["match_basis"] == "confirmed_by_writer":
+            marker += " · you confirmed it's the same work"
+        lines.append(marker)
+    else:
+        lines.append("**Not in your library**")
+        for possible in candidate["possible_matches"]:
+            lines.append(_possible_library_line(possible))
+    details = []
+    if meta["venue"]:
+        details.append(f"**Venue:** {meta['venue']}")
+    if meta["work_type"]:
+        details.append(f"**Type:** {meta['work_type']}")
+    if meta["cited_by_count"] is not None:
+        details.append(f"**Cited by:** {meta['cited_by_count']}")
+    if meta["is_oa"]:
+        details.append("**Open access:** yes")
+    if details:
+        lines.append(" · ".join(details))
+    if candidate["ref"]:
+        lines.append(f"**Reference:** {reference_link(candidate['ref'])}")
+    if meta["is_retracted"]:
+        lines.append("**Retracted:** yes")
+    lines.append(
+        f"**Recommended:** {candidate['verdict'] or '-'} · "
+        f"**Assessment basis:** {candidate['read_depth'] or '-'}"
+    )
+    lines += [
+        f"- {label}: {str(candidate.get(key, '')).strip() or '-'}"
+        for label, key in READING_LIST_FIELDS
+    ]
+    if candidate["note"]:
+        lines.append(f"- Your note: {candidate['note']}")
+    lines.append("")
+    return lines
+
+
 def render_reading_list(project: Project) -> Path:
     """Write reports/reading-list.md from works the writer has decided about."""
     items = with_library_status(project, CommitmentsStore(project).candidates())
@@ -832,100 +918,64 @@ def render_reading_list(project: Project) -> Path:
     lines = [
         "# Reading list",
         "",
-        "Works you have added to your shortlist or maybe pile, with the agents' "
-        "assessments. A work is only listed when you say so: 'add this to my "
-        "shortlist', 'put this on the maybe pile', or 'don't show me this again'. "
-        "This is not a record of what you have read: reading status lives in the "
-        "ledger and only ever records the writer's reading. The agent's assessment "
-        "is a prior assessment, not memory; the status and note are your decisions. "
-        "When you add a listed work to Zotero, it moves to 'Now in your library' on "
-        "the next refresh; how much you have read it is your reading log's to "
-        "record. If a listed work's title is close to something in your library, it "
-        "is shown as a possible match; tell an agent whether it is the same work, "
-        "and it moves (or stops being suggested). Re-read the work before relying "
-        "on its content. Don't edit this "
-        'file: tell the agents in chat ("add this to my shortlist", "put this on '
-        'the maybe pile", "don\'t show me this again") and it updates. To read a '
-        "source, add it to Zotero (Connector, or 'Add item by identifier'), then run "
-        "`rai refresh`.",
+        "Works recommended to you, wherever they are: in your library or not. Each "
+        "shows what was recommended and why, and what you have read. A work moves to "
+        "Read when you have read what was recommended (or the whole work), and stays "
+        "there with its record.",
+        "",
+        "A work is listed only when you say so: 'add this to my shortlist', 'put this "
+        "on the maybe pile', or 'don't show me this again'. Tell an agent what you "
+        "have read ('I've read chapter 2 of Lafont'), and it updates. If a listed work "
+        "may already be in your library, it says so; tell an agent whether it is the "
+        "same work.",
+        "",
+        "The recommendations are the agents' prior assessments, not memory: re-read a "
+        "work before relying on its content. Don't edit this file; it is rebuilt from "
+        "what you say in chat. To get a work into your library, add it to Zotero "
+        "(Connector, or 'Add item by identifier'), then run `rai refresh`.",
         "",
     ]
     if not items:
         lines.append("No works added yet.")
-    for heading, status in (
+    groups: dict[str, list[dict[str, Any]]] = {
+        "shortlisted": [],
+        "maybe": [],
+        "read": [],
+        "dismissed": [],
+    }
+    for candidate in items:
+        groups[candidate_section(candidate)].append(candidate)
+    for name in ("shortlisted", "maybe"):
+        groups[name].sort(
+            key=lambda c: (
+                0 if reading_in_progress(c.get("reading")) else 1,
+                candidate_number(c),
+            )
+        )
+    # Newest reading date first; within a date, keep the C-id order.
+    groups["read"].sort(
+        key=lambda c: (
+            str((c.get("reading") or {}).get("date") or ""),
+            -candidate_number(c),
+        ),
+        reverse=True,
+    )
+    groups["dismissed"].sort(key=candidate_number)
+    for heading, name in (
         ("Shortlisted", "shortlisted"),
         ("Maybe pile", "maybe"),
+        ("Read", "read"),
         ("Not shown again", "dismissed"),
     ):
-        group = [c for c in items if c["status"] == status and not c["in_library"]]
+        group = groups[name]
         if not group:
             continue
         lines += [f"## {heading} ({len(group)})", ""]
-        for c in group:
+        for candidate in group:
             if index is None:
                 index = candidate_metadata_index(project)
-            meta = candidate_metadata(project, c, index=index)
-            authors = authors_label(meta["authors"])
-            year = year_label(meta["year"])
-            title = meta["title"] or c["title"] or "Untitled"
-            if status == "dismissed":
-                note = f" (note: {c['note']})" if c["note"] else ""
-                lines.append(f"- {c['id']} · {authors} ({year}) — {title}{note}")
-                for possible in c["possible_matches"]:
-                    lines.append(_possible_library_line(possible))
-                lines.append("")
-                continue
-            lines += [
-                f"### {c['id']} · {authors} ({year})",
-                f"**Title:** {title}",
-            ]
-            for possible in c["possible_matches"]:
-                lines.append(_possible_library_line(possible))
-            details = []
-            if meta["venue"]:
-                details.append(f"**Venue:** {meta['venue']}")
-            if meta["work_type"]:
-                details.append(f"**Type:** {meta['work_type']}")
-            if meta["cited_by_count"] is not None:
-                details.append(f"**Cited by:** {meta['cited_by_count']}")
-            if meta["is_oa"]:
-                details.append("**Open access:** yes")
-            if details:
-                lines.append(" · ".join(details))
-            if c["ref"]:
-                lines.append(f"**Reference:** {reference_link(c['ref'])}")
-            if meta["is_retracted"]:
-                lines.append("**Retracted:** yes")
-            lines.append(
-                f"**Recommendation:** {c['verdict'] or '-'} · "
-                f"**Assessment basis:** {c['read_depth'] or '-'}"
-            )
-            lines += [
-                f"- {label}: {str(c.get(key, '')).strip() or '-'}"
-                for label, key in READING_LIST_FIELDS
-            ]
-            if c["note"]:
-                lines.append(f"- Your note: {c['note']}")
-            lines.append("")
-    held = [c for c in items if c["in_library"]]
-    if held:
-        lines += [f"## Now in your library ({len(held)})", ""]
-        for c in held:
-            if index is None:
-                index = candidate_metadata_index(project)
-            meta = candidate_metadata(project, c, index=index)
-            authors = authors_label(c["library_authors"] or meta["authors"])
-            year = year_label(c["library_year"] or meta["year"])
-            title = c["library_title"] or meta["title"] or c["title"] or "Untitled"
-            reading = c["reading_status"] or "reading not recorded"
-            text = f"- {c['id']} · {authors} ({year}) — {title} → `{c['in_library']}`"
-            if c["library_metadata_only"]:
-                text += " (no text)"
-            text += f" · {reading}"
-            if c["match_basis"] == "confirmed_by_writer":
-                text += " · you confirmed it's the same work"
-            lines.append(text)
-            lines.append("")
+            meta = candidate_metadata(project, candidate, index=index)
+            lines += _candidate_entry_lines(candidate, meta)
     path = project.reading_list
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("\n".join(lines).rstrip() + "\n", encoding="utf-8")

@@ -663,7 +663,7 @@ def show(
         str,
         typer.Option(
             help="For objections: open, will_address, ...; for candidates: "
-            "shortlisted, maybe, dismissed, in_library, possible_match; for "
+            "shortlisted, maybe, read, dismissed, possible_match; for "
             "notes: active, deleted, all"
         ),
     ] = "",

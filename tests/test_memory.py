@@ -394,10 +394,10 @@ def test_read_notes_views(project):
     assert "D1" in read_notes(project, "decisions")
     assert "arendt1958: read" in read_notes(project, "reading")
     candidate_view = read_notes(project, "candidates")
-    assert "C1 [maybe] T" in candidate_view
+    assert "C1 [maybe] [not in library] T" in candidate_view
     assert "prior assessments, not memory" in candidate_view
     assert "assessment basis:" in candidate_view
-    assert "recommendation:" in candidate_view
+    assert "recommended:" in candidate_view
     assert "Not built yet" in read_notes(project, "corpus-map")
     assert "No sources indexed" in read_notes(project, "sources")
     assert "needs file=" in read_notes(project, "chapter_note")
@@ -411,10 +411,14 @@ def test_read_notes_candidates_filters_and_orders_statuses(project):
     cs.add_candidate({"title": "M", "url_or_doi": "10.1/m"}, status="maybe")
     cs.add_candidate({"title": "S", "url_or_doi": "10.1/s"}, status="shortlisted")
     text = read_notes(project, "candidates")
-    assert text.index("C3 [shortlisted] S") < text.index("C2 [maybe] M")
-    assert text.index("C2 [maybe] M") < text.index("C1 [dismissed] D")
+    assert text.index("C3 [shortlisted] [not in library] S") < text.index(
+        "C2 [maybe] [not in library] M"
+    )
+    assert text.index("C2 [maybe] [not in library] M") < text.index(
+        "C1 [dismissed] [not in library] D"
+    )
     only_maybe = read_notes(project, "candidates", status="maybe")
-    assert "C2 [maybe] M" in only_maybe
+    assert "C2 [maybe] [not in library] M" in only_maybe
     assert "C1 [dismissed]" not in only_maybe and "C3 [shortlisted]" not in only_maybe
     assert "Unknown candidate status" in read_notes(
         project, "candidates", status="proposed"

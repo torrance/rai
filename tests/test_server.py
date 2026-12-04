@@ -229,7 +229,7 @@ def test_save_candidate_builds_the_reading_list(project):
     )
     assert again["duplicate"] and again["id"] == "C1"
     text = project.reading_list.read_text()
-    assert text.count("A paper") == 1 and "**Recommendation:** skip: old" in text
+    assert text.count("A paper") == 1 and "**Recommended:** skip: old" in text
     assert "Don't edit this file" in text
 
 
@@ -610,9 +610,10 @@ def test_the_reading_list_state_follows_candidate_tools(project, fake_ollama):
             **entry,
         )
     )
-    assert "Reading list: 1 shortlisted, 0 on the maybe pile, 0 dismissed" in (
-        _brief(project)
-    )
+    assert (
+        "Reading list: 1 shortlisted (0 in your library), 0 on the maybe pile, "
+        "0 read, 0 not shown again"
+    ) in _brief(project)
     payload(
         call(
             server,
@@ -622,9 +623,10 @@ def test_the_reading_list_state_follows_candidate_tools(project, fake_ollama):
             writer_utterance="the maybe pile",
         )
     )
-    assert "Reading list: 0 shortlisted, 1 on the maybe pile, 0 dismissed" in (
-        _brief(project)
-    )
+    assert (
+        "Reading list: 0 shortlisted (0 in your library), 1 on the maybe pile, "
+        "0 read, 0 not shown again"
+    ) in _brief(project)
     notes = call(server, "read_notes", what="candidates", status="maybe")
     assert "C1 [maybe]" in notes.content[0].text
     others = [
@@ -641,7 +643,10 @@ def test_the_reading_list_state_follows_candidate_tools(project, fake_ollama):
             agent="peer",
         )
     )
-    assert "1 shortlisted, 2 on the maybe pile, 0 dismissed" in _brief(project)
+    assert (
+        "Reading list: 1 shortlisted (0 in your library), 2 on the maybe pile, "
+        "0 read, 0 not shown again"
+    ) in _brief(project)
     payload(
         call(
             server,
@@ -651,7 +656,10 @@ def test_the_reading_list_state_follows_candidate_tools(project, fake_ollama):
             writer_utterance="not this one",
         )
     )
-    assert "1 shortlisted, 1 on the maybe pile, 1 dismissed" in _brief(project)
+    assert (
+        "Reading list: 1 shortlisted (0 in your library), 1 on the maybe pile, "
+        "0 read, 1 not shown again"
+    ) in _brief(project)
 
 
 def test_a_claim_check_updates_the_briefing(project, fake_ollama):

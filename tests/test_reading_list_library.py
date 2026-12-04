@@ -1,4 +1,4 @@
-"""The reading list reflects works that are now in the library."""
+"""The reading list is the writer's list of works to read, held or not."""
 
 from __future__ import annotations
 
@@ -69,7 +69,7 @@ def add_candidate(
     )
 
 
-def test_a_doi_candidate_moves_to_now_in_your_library(project):
+def test_a_read_doi_candidate_appears_under_read_with_a_library_marker(project):
     add_source(
         project,
         key="zotero:L1",
@@ -87,10 +87,11 @@ def test_a_doi_candidate_moves_to_now_in_your_library(project):
     CommitmentsStore(project).set_reading_status("lundstrom2024", "read")
     before = project.commitments_path.read_text().count("\n")
     text = candidates.render_reading_list(project).read_text()
-    assert "## Now in your library (1)" in text
+    assert "## Read (1)" in text
+    assert "## Now in your library" not in text
     assert "## Shortlisted" not in text
     assert "No works added yet." not in text
-    assert "→ `lundstrom2024`" in text and "· read" in text
+    assert "**In your library:** `lundstrom2024`" in text
     assert "may already be in your library" not in build_brief(project)
     assert project.commitments_path.read_text().count("\n") == before
 
@@ -112,13 +113,12 @@ def test_held_works_show_the_librarys_author_year_and_title(project):
         authors=[],
     )
     text = candidates.render_reading_list(project).read_text()
-    assert (
-        "- C1 · Cristina Lafont (2015) — "
-        "Deliberation, Participation, and Democratic Legitimacy"
-    ) in text
+    assert "### C1 · Cristina Lafont (2015)" in text
+    assert "**Title:** Deliberation, Participation, and Democratic Legitimacy" in text
+    assert "**In your library:** `lafont2015`" in text
     assert "Unknown author" not in text
-    notes = read_notes(project, "candidates", status="in_library")
-    assert "C1 [in library: lafont2015" in notes
+    notes = read_notes(project, "candidates", status="shortlisted")
+    assert "C1 [shortlisted] [in library: lafont2015]" in notes
     assert "Cristina Lafont (2015)" in notes
     assert "Unknown author" not in notes
 
@@ -146,8 +146,8 @@ def test_an_isbn_candidate_matches_a_library_source(project):
     )
     assert items[0]["in_library"] == "graeber2004"
     text = candidates.render_reading_list(project).read_text()
-    assert "## Now in your library (1)" in text
-    assert "→ `graeber2004`" in text
+    assert "## Shortlisted (1)" in text
+    assert "**In your library:** `graeber2004`" in text
 
 
 def test_a_close_title_without_authors_is_a_possible_library_match(project):
@@ -217,10 +217,11 @@ def test_the_writer_can_confirm_a_possible_match(project):
     assert c["reading_status"] == "read"
     assert c["possible_matches"] == []
     text = candidates.render_reading_list(project).read_text()
-    assert "## Now in your library (1)" in text
-    assert "→ `ostrom2010`" in text
-    assert "· read" in text and "· you confirmed it's the same work" in text
-    notes = read_notes(project, "candidates", status="in_library")
+    assert "## Read (1)" in text
+    assert "**In your library:** `ostrom2010`" in text
+    assert "you confirmed it's the same work" in text
+    notes = read_notes(project, "candidates", status="read")
+    assert "C1 [read] [in library: ostrom2010]" in notes
     assert "you confirmed it's the same work" in notes
 
 
@@ -435,7 +436,7 @@ def test_the_writer_can_override_an_automatic_match(project):
     assert items[0]["in_library"] is None
     assert items[0]["possible_matches"] == []
     assert (
-        "## Now in your library"
+        "**In your library:**"
         not in candidates.render_reading_list(project).read_text()
     )
 
@@ -686,20 +687,28 @@ def test_a_dismissed_work_can_be_confirmed_without_changing_its_status(project):
         status="dismissed",
     )
     cs = CommitmentsStore(project)
-    assert "1 listed work may" in build_brief(project)
+    assert "listed work may" not in build_brief(project)
     text = candidates.render_reading_list(project).read_text()
     assert "## Not shown again (1)" in text
-    assert text.index("- C1") < text.index("**Possibly in your library:**")
-    possible = read_notes(project, "candidates", status="possible_match")
-    assert "C1 [dismissed]" in possible
+    assert "**Recommended:** -" in text
+    assert "**Possibly in your library:**" not in text
+    assert "C1 [dismissed] [not in library]" in read_notes(
+        project, "candidates", status="dismissed"
+    )
+    assert "No candidates with status 'possible_match'" in read_notes(
+        project, "candidates", status="possible_match"
+    )
     cs.judge_library_match(
         "C1", "zotero:O1", "same", writer_utterance="yes, that's the one"
     )
     text = candidates.render_reading_list(project).read_text()
-    assert "## Now in your library (1)" in text
-    assert "## Not shown again" not in text
+    assert "## Not shown again (1)" in text
+    assert "**In your library:** `ostrom2010`" in text
     assert cs.candidates()[0]["status"] == "dismissed"
-    assert "C1 [dismissed]" not in read_notes(
+    assert "C1 [dismissed] [in library: ostrom2010]" in read_notes(
+        project, "candidates", status="dismissed"
+    )
+    assert "No candidates with status 'possible_match'" in read_notes(
         project, "candidates", status="possible_match"
     )
 
@@ -914,11 +923,10 @@ def test_a_book_title_and_author_match_a_metadata_only_source(project):
         status="maybe",
     )
     text = candidates.render_reading_list(project).read_text()
-    assert "## Maybe pile" not in text
-    assert "→ `thompson1963` (no text)" in text
-    assert "reading not recorded" in text
-    held = read_notes(project, "candidates", status="in_library")
-    assert "[in library: thompson1963, reading not recorded]" in held
+    assert "## Maybe pile (1)" in text
+    assert "**In your library:** `thompson1963` (no text)" in text
+    held = read_notes(project, "candidates", status="maybe")
+    assert "[in library: thompson1963]" in held
     assert "(no text)" in held
 
 
@@ -958,11 +966,14 @@ def test_title_matches_need_an_author_on_both_sides(project):
         status="maybe",
     )
     text = candidates.render_reading_list(project).read_text()
-    assert "## Now in your library" not in text
-    assert "0 now in your library" in build_brief(project)
+    assert "**In your library:**" not in text
+    assert (
+        "Reading list: 1 shortlisted (0 in your library), 2 on the maybe pile, "
+        "0 read, 0 not shown again"
+    ) in build_brief(project)
 
 
-def test_held_works_keep_ledger_order_in_the_list_and_notes(project):
+def test_held_works_keep_their_places_in_the_list_and_notes(project):
     add_source(
         project,
         key="zotero:A",
@@ -993,12 +1004,15 @@ def test_held_works_keep_ledger_order_in_the_list_and_notes(project):
         authors=["B. Author"],
     )
     text = candidates.render_reading_list(project).read_text()
-    assert text.index("- C1") < text.index("- C2")
+    assert text.index("## Shortlisted (1)") < text.index("## Not shown again (1)")
+    assert text.index("### C2") < text.index("### C1")
     notes = read_notes(project, "candidates")
-    assert notes.index("C1 [in library:") < notes.index("C2 [in library:")
+    assert notes.index("C2 [shortlisted]") < notes.index("C1 [dismissed]")
+    assert "[in library: first2020]" in notes
+    assert "[in library: second2020]" in notes
 
 
-def test_a_dismissed_work_now_in_the_library_moves_sections(project):
+def test_a_dismissed_work_now_in_the_library_stays_dismissed(project):
     add_source(
         project,
         key="zotero:L1",
@@ -1015,24 +1029,33 @@ def test_a_dismissed_work_now_in_the_library_moves_sections(project):
         status="dismissed",
     )
     text = candidates.render_reading_list(project).read_text()
-    assert "## Not shown again" not in text
-    assert "## Now in your library (1)" in text
+    assert "## Not shown again (1)" in text
+    assert "**In your library:** `lundstrom2024`" in text
+    assert "**Recommended:** -" in text
 
 
 def test_briefing_counts_held_and_read_notes_orders_all_four_groups(project):
     add_source(
         project,
-        key="zotero:H",
+        key="zotero:H1",
         cite_key="held2020",
         title="Held Work",
         authors=["H. Author"],
-        doi="10.1/h",
+        doi="10.1/h1",
+    )
+    add_source(
+        project,
+        key="zotero:H2",
+        cite_key="read2021",
+        title="Read Work",
+        authors=["R. Author"],
+        doi="10.1/h2",
     )
     add_candidate(
         project,
-        ref="https://example.org/short",
-        title="Shortlisted Work",
-        authors=["A. Author"],
+        ref="10.1/h1",
+        title="Held Work",
+        authors=["H. Author"],
     )
     add_candidate(
         project,
@@ -1050,31 +1073,35 @@ def test_briefing_counts_held_and_read_notes_orders_all_four_groups(project):
     )
     add_candidate(
         project,
-        ref="10.1/h",
-        title="Held Work",
-        authors=["H. Author"],
-        status="dismissed",
+        ref="10.1/h2",
+        title="Read Work",
+        authors=["R. Author"],
     )
-    CommitmentsStore(project).set_reading_status("held2020", "read")
+    CommitmentsStore(project).set_reading_status("read2021", "read")
     candidates.render_reading_list(project)
+    text = project.reading_list.read_text()
     before = project.commitments_path.read_text().count("\n")
 
     brief = build_brief(project)
     assert (
-        "Reading list: 1 shortlisted, 1 on the maybe pile, 1 dismissed; "
-        "1 now in your library"
+        "Reading list: 1 shortlisted (1 in your library), 1 on the maybe pile, "
+        "1 read, 1 not shown again"
     ) in brief
-    text = read_notes(project, "candidates")
-    assert text.index("C1 [shortlisted]") < text.index("C2 [maybe]")
-    assert text.index("C2 [maybe]") < text.index("C3 [dismissed]")
-    assert text.index("C3 [dismissed]") < text.index("C4 [in library:")
-    assert "[in library: held2020, read]" in text
+    assert text.index("## Shortlisted (1)") < text.index("## Maybe pile (1)")
+    assert text.index("## Maybe pile (1)") < text.index("## Read (1)")
+    assert text.index("## Read (1)") < text.index("## Not shown again (1)")
+    notes = read_notes(project, "candidates")
+    assert notes.index("C1 [shortlisted]") < notes.index("C2 [maybe]")
+    assert notes.index("C2 [maybe]") < notes.index("C4 [read]")
+    assert notes.index("C4 [read]") < notes.index("C3 [dismissed]")
+    assert "[in library: held2020]" in notes
+    assert "[in library: read2021]" in notes
     shortlisted = read_notes(project, "candidates", status="shortlisted")
-    assert "C1 [shortlisted]" in shortlisted and "[in library:" not in shortlisted
+    assert "C1 [shortlisted]" in shortlisted and "C4 [read]" not in shortlisted
     dismissed = read_notes(project, "candidates", status="dismissed")
-    assert "C3 [dismissed]" in dismissed and "[in library:" not in dismissed
-    held = read_notes(project, "candidates", status="in_library")
-    assert "[in library:" in held and "C1 [shortlisted]" not in held
+    assert "C3 [dismissed]" in dismissed and "C1 [shortlisted]" not in dismissed
+    read = read_notes(project, "candidates", status="read")
+    assert "C4 [read]" in read and "C1 [shortlisted]" not in read
     assert project.commitments_path.read_text().count("\n") == before
 
 
@@ -1104,8 +1131,223 @@ def test_refresh_prints_candidates_that_just_entered_the_library(
     result = runner.invoke(app, ["--project", str(project.root), "refresh"])
     assert result.exit_code == 0, result.output
     assert "C1 is now in your library as lundstrom2024" in result.output
-    assert "## Now in your library (1)" in project.reading_list.read_text()
+    text = project.reading_list.read_text()
+    assert "## Shortlisted (1)" in text
+    assert "**In your library:** `lundstrom2024` (no text)" in text
 
     again = runner.invoke(app, ["--project", str(project.root), "refresh"])
     assert again.exit_code == 0, again.output
     assert "C1 is now in your library as lundstrom2024" not in again.output
+
+
+def test_the_four_sections_hold_every_candidate_once(project):
+    add_source(
+        project,
+        key="zotero:R1",
+        cite_key="read2020",
+        title="Read Work",
+        authors=["R. Author"],
+        doi="10.1/read",
+    )
+    add_candidate(
+        project,
+        ref="https://example.org/short",
+        title="Short Work",
+        authors=["S. Author"],
+    )
+    add_candidate(
+        project,
+        ref="https://example.org/maybe",
+        title="Maybe Work",
+        authors=["M. Author"],
+        status="maybe",
+    )
+    add_candidate(
+        project,
+        ref="https://example.org/dismissed",
+        title="Dismissed Work",
+        authors=["D. Author"],
+        status="dismissed",
+    )
+    add_candidate(
+        project,
+        ref="10.1/read",
+        title="Read Work",
+        authors=["R. Author"],
+    )
+    CommitmentsStore(project).set_reading_status("read2020", "read")
+    text = candidates.render_reading_list(project).read_text()
+    headings = [
+        "## Shortlisted (1)",
+        "## Maybe pile (1)",
+        "## Read (1)",
+        "## Not shown again (1)",
+    ]
+    positions = [text.index(heading) for heading in headings]
+    assert positions == sorted(positions)
+    assert text.count("### C") == 4
+    assert "## Now in your library" not in text
+
+
+def test_read_section_is_newest_first(project, monkeypatch):
+    import rai.memory as memory
+
+    add_source(
+        project,
+        key="zotero:O",
+        cite_key="older2020",
+        title="Older Work",
+        authors=["O. Author"],
+        doi="10.1/older",
+    )
+    add_source(
+        project,
+        key="zotero:N",
+        cite_key="newer2021",
+        title="Newer Work",
+        authors=["N. Author"],
+        doi="10.1/newer",
+    )
+    add_candidate(
+        project,
+        ref="10.1/older",
+        title="Older Work",
+        authors=["O. Author"],
+    )
+    add_candidate(
+        project,
+        ref="10.1/newer",
+        title="Newer Work",
+        authors=["N. Author"],
+    )
+    stamps = iter(["2026-01-01T00:00:00+00:00", "2026-02-01T00:00:00+00:00"])
+    monkeypatch.setattr(memory, "now", lambda: next(stamps))
+    cs = CommitmentsStore(project)
+    cs.set_reading_status("older2020", "read")
+    cs.set_reading_status("newer2021", "read")
+    text = candidates.render_reading_list(project).read_text()
+    assert "## Read (2)" in text
+    assert text.index("### C2") < text.index("### C1")
+
+
+def test_read_section_breaks_same_day_ties_by_c_id(project, monkeypatch):
+    import rai.memory as memory
+
+    add_source(
+        project,
+        key="zotero:A",
+        cite_key="first2020",
+        title="First Work",
+        authors=["A. Author"],
+        doi="10.1/first",
+    )
+    add_source(
+        project,
+        key="zotero:B",
+        cite_key="second2020",
+        title="Second Work",
+        authors=["B. Author"],
+        doi="10.1/second",
+    )
+    add_candidate(
+        project,
+        ref="10.1/first",
+        title="First Work",
+        authors=["A. Author"],
+    )
+    add_candidate(
+        project,
+        ref="10.1/second",
+        title="Second Work",
+        authors=["B. Author"],
+    )
+    stamps = iter(["2026-01-01T01:00:00+00:00", "2026-01-01T02:00:00+00:00"])
+    monkeypatch.setattr(memory, "now", lambda: next(stamps))
+    cs = CommitmentsStore(project)
+    cs.set_reading_status("first2020", "read")
+    cs.set_reading_status("second2020", "read")
+    text = candidates.render_reading_list(project).read_text()
+    assert text.index("### C1") < text.index("### C2")
+
+
+def test_in_progress_works_come_first_in_their_section(project):
+    for key, cite, title, doi in (
+        ("zotero:A", "first2020", "First Work", "10.1/first"),
+        ("zotero:B", "second2020", "Second Work", "10.1/second"),
+    ):
+        add_source(
+            project,
+            key=key,
+            cite_key=cite,
+            title=title,
+            authors=["A. Author"],
+            doi=doi,
+        )
+    add_candidate(
+        project,
+        ref="10.1/first",
+        title="First Work",
+        authors=["A. Author"],
+    )
+    add_candidate(
+        project,
+        ref="10.1/second",
+        title="Second Work",
+        authors=["A. Author"],
+    )
+    add_candidate(
+        project,
+        ref="https://example.org/unrecorded",
+        title="Unrecorded Work",
+        authors=["U. Author"],
+    )
+    cs = CommitmentsStore(project)
+    cs.set_reading_status("first2020", "not read")
+    cs.set_reading_status("second2020", "skimmed")
+    text = candidates.render_reading_list(project).read_text()
+    assert text.index("### C2") < text.index("### C1")
+    assert text.index("### C1") < text.index("### C3")
+
+
+def test_a_dismissed_work_still_shows_the_original_recommendation(project):
+    CommitmentsStore(project).add_candidate(
+        {
+            "title": "Dismissed Work",
+            "url_or_doi": "10.1/dismissed",
+            "serves": "q1",
+            "claim": "The objection rests on chapter 2.",
+            "evidence": "Chapter 2 sets out the distinction.",
+            "standing": "Peer-reviewed book.",
+            "fit": "Relevant to chapter 3.",
+            "read_depth": "full text",
+            "access": "library",
+            "verdict": "read chapter 2 for the objection",
+        },
+        status="dismissed",
+        note="keep for later",
+    )
+    text = candidates.render_reading_list(project).read_text()
+    assert "## Not shown again (1)" in text
+    assert "**Title:** Dismissed Work" in text
+    assert "**Not in your library**" in text
+    assert "**Recommended:** read chapter 2 for the objection" in text
+    for label in (
+        "Serves: q1",
+        "Claim: The objection rests on chapter 2.",
+        "Evidence: Chapter 2 sets out the distinction.",
+        "Standing: Peer-reviewed book.",
+        "Fit: Relevant to chapter 3.",
+        "Access: library",
+        "Your note: keep for later",
+    ):
+        assert label in text
+    notes = read_notes(project, "candidates", status="dismissed")
+    assert "recommended: read chapter 2 for the objection" in notes
+    assert "assessment basis: full text" in notes
+    assert "(note: keep for later)" in notes
+
+
+def test_candidate_notes_reject_the_retired_in_library_filter(project):
+    result = read_notes(project, "candidates", status="in_library")
+    assert "Unknown candidate status 'in_library'" in result
+    assert "shortlisted, maybe, read, dismissed, possible_match" in result

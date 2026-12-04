@@ -532,8 +532,8 @@ def make_server(project: Project) -> FastMCP:
         what: brief | corpus_map | manuscript_map | chapter_note (with file=, a
         draft path) | claims | objections (optionally file=, and status= open,
         will_address, answered, dismissed or unresolved) | decisions | reading |
-        sources | candidates (optionally status= shortlisted, maybe, dismissed,
-        in_library or possible_match) |
+        sources | candidates (optionally status= shortlisted, maybe, read,
+        dismissed or possible_match) |
         sessions (summaries of past conversations, newest
         first; limit= how many, default 5) | pairings (library sources already
         cited together in notes, claims or reports) | notes (knowledge nodes;

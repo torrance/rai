@@ -139,12 +139,11 @@ cites, with `deep_read` or `read_candidate` is not searching and is fine.
   maybe pile" or "don't let me forget it", `dismissed` only for "don't show me
   this again" or equally explicit words. If they don't answer, or say "not now"
   or "skip", record nothing. Don't ask again in the same session. Before offering
-  works on a topic, check `read_notes("candidates", status="maybe")`; it excludes
-  works now in the library, so use `read_notes("candidates")` or `status="in_library"`
-  to see those too. Mention any maybe-pile work that has become relevant, by its ID.
-  Works on the list that are now in the library are shown as in your library: treat
-  them as ordinary sources (read them with `read_location` or `deep_read`), and
-  don't offer them again. If the briefing lists possible library matches, put them
+  works on a topic, check `read_notes("candidates", status="maybe")`; it includes
+  works now in the library, marked `[in library: …]`. Mention any maybe-pile work
+  that has become relevant, by its ID. Works on the list that are now in the library
+  are shown as in your library: treat them as ordinary sources (read them with
+  `read_location` or `deep_read`), and don't offer them again. If the briefing lists possible library matches, put them
   to the writer at a natural pause, or when one of those works comes up: for each,
   give the listed work's title and reference and the library source's title,
   authors and year, and ask whether they are the same work. Ask once per session;

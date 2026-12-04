@@ -12,7 +12,6 @@ from pathlib import Path
 from . import pairings as pairings_view
 from .config import Project
 from .memory import (
-    CANDIDATE_DECISIONS,
     CommitmentsStore,
     KnowledgeNode,
     KnowledgeStore,
@@ -35,8 +34,8 @@ WHAT = {
     "reading": "the writer's reading status only",
     "sources": "the library inventory: authors, titles, sizes, reading and citations",
     "candidates": (
-        "your shortlist, maybe pile and dismissed works, listed works now in the "
-        "library, and possible library matches"
+        "your shortlist, maybe pile, works read and dismissed, with library "
+        "markers and possible library matches"
     ),
     "sessions": "past conversations: what was discussed, understood, where it stopped",
     "notes": "knowledge nodes: durable, revisable synthesis recorded over time",
@@ -508,7 +507,7 @@ def read_notes(
     if key == "sources":
         return _sources(project)
     if key == "candidates":
-        allowed = (*CANDIDATE_DECISIONS, "in_library", "possible_match")
+        allowed = ("shortlisted", "maybe", "read", "dismissed", "possible_match")
         if status and status not in allowed:
             return (
                 f"Unknown candidate status {status!r}. Choose one of: "
@@ -518,28 +517,25 @@ def read_notes(
             authors_label,
             candidate_metadata,
             candidate_metadata_index,
+            candidate_number,
+            candidate_section,
             with_library_status,
             year_label,
         )
 
         items = with_library_status(project, commitments.candidates())
-        if status == "in_library":
-            items = [c for c in items if c["in_library"]]
-        elif status == "possible_match":
-            items = [c for c in items if not c["in_library"] and c["possible_matches"]]
-        elif status:
-            items = [c for c in items if not c["in_library"] and c["status"] == status]
+        if status == "possible_match":
+            items = [c for c in items if c["possible_matches"]]
+        elif status in {"shortlisted", "maybe", "read", "dismissed"}:
+            items = [c for c in items if candidate_section(c) == status]
         if not items:
             if status:
                 return f"No candidates with status {status!r}."
             return "No candidates added yet."
-        order = {value: index for index, value in enumerate(CANDIDATE_DECISIONS)}
-        non_held = sorted(
-            (c for c in items if not c["in_library"]),
-            key=lambda c: order[c["status"]],
+        order = {"shortlisted": 0, "maybe": 1, "read": 2, "dismissed": 3}
+        items = sorted(
+            items, key=lambda c: (order[candidate_section(c)], candidate_number(c))
         )
-        held = [c for c in items if c["in_library"]]
-        items = non_held + held
         metadata_index = candidate_metadata_index(project)
         lines = [
             "Candidate assessment fields are prior assessments, not memory; the "
@@ -553,26 +549,25 @@ def read_notes(
             authors = authors_label(c["library_authors"] or meta["authors"])
             year = year_label(c["library_year"] or meta["year"])
             title = c["library_title"] or meta["title"] or c["title"] or "Untitled"
-            if c["in_library"]:
-                reading = c["reading_status"] or "reading not recorded"
-                line = (
-                    f"{c['id']} [in library: {c['in_library']}, {reading}] "
-                    f"{title} — {authors} ({year}) <{c['ref']}>"
-                )
-                if c["library_metadata_only"]:
-                    line += " (no text)"
-                if c["match_basis"] == "confirmed_by_writer":
-                    line += " · you confirmed it's the same work"
-                lines.append(line)
-                continue
-            line = (
-                f"{c['id']} [{c['status']}] {title} — {authors} ({year}) <{c['ref']}>"
+            marker = (
+                f"[in library: {c['in_library']}]"
+                if c["in_library"]
+                else "[not in library]"
             )
+            line = (
+                f"{c['id']} [{candidate_section(c)}] {marker} {title} — "
+                f"{authors} ({year}) "
+                f"<{c['ref']}>"
+            )
+            if c["in_library"] and c["library_metadata_only"]:
+                line += " (no text)"
+            if c["match_basis"] == "confirmed_by_writer":
+                line += " · you confirmed it's the same work"
             if meta["venue"]:
                 line += f". {meta['venue']}"
             line += (
                 f"; assessment basis: {c['read_depth'] or '-'}; "
-                f"recommendation: {c['verdict'] or '-'}"
+                f"recommended: {c['verdict'] or '-'}"
             )
             if c["note"]:
                 line += f" (note: {c['note']})"
