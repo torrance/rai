@@ -6,10 +6,12 @@ import json
 import re
 import shutil
 import subprocess
+from pathlib import Path
 
 import pytest
 from typer.testing import CliRunner
 
+from rai import memory as memory_module
 from rai.brief import BUDGET_TOKENS, build_brief
 from rai.cli import app
 from rai.config import estimate_tokens
@@ -174,6 +176,7 @@ def test_normalise_bib_handles_string_authors_bools_and_missing_types():
     assert bib["cited_by_count"] == 3
     assert bib["work_type"] == "article"
     assert bib["year"] == "" and bib["venue"] == "J. Work"
+    assert normalise_bib({"authors": 5})["authors"] == []
 
 
 def test_candidate_statuses_are_validated_and_duplicates_update(project):
@@ -222,12 +225,98 @@ def test_a_proposal_without_a_decision_has_no_valid_status(project):
     assert cs.candidates() == []
     problems = ledger_problems(project)
     assert len(problems) == 1
-    assert "candidate C1 has no valid status (`proposed`)" in problems[0]
-    assert "fix the candidate's status in the ledger manually" in problems[0]
+    assert "candidate C1 has no valid status" in problems[0]
+    assert "tell the agent what to do with it" in problems[0]
+    assert "shortlist C1" in problems[0]
     blocked = cs.add_candidate({"url_or_doi": "10.1/old"}, status="maybe")
     assert not blocked["ok"] and blocked["id"] == "C1"
-    assert "fix its status in the ledger before adding candidates" in blocked["error"]
+    assert "tell the agent what to do with it" in blocked["error"]
+    assert "before adding candidates" in blocked["error"]
     assert cs.candidates() == []
+    fixed = cs.decide_candidate("C1", "maybe")
+    assert fixed["ok"]
+    assert cs.candidates()[0]["status"] == "maybe"
+    assert ledger_problems(project) == []
+
+
+def test_decide_candidate_finds_a_non_canonical_stored_id(project):
+    cs = CommitmentsStore(project)
+    cs._append(
+        {
+            "entity": "candidate",
+            "event": "propose",
+            "id": " c1 ",
+            "ref": "10.1/lower",
+            "title": "Lower",
+        }
+    )
+    assert cs.candidates() == []
+    result = cs.decide_candidate("c1", "maybe")
+    assert result["ok"] and result["id"] == " c1 "
+    assert cs.candidates()[0]["status"] == "maybe"
+    assert cs.find_candidate("C1")["id"] == " c1 "
+    assert ledger_problems(project) == []
+
+
+def test_candidate_status_problems_survive_malformed_bib(project):
+    cs = CommitmentsStore(project)
+    cs._append(
+        {
+            "entity": "candidate",
+            "event": "propose",
+            "id": "C1",
+            "ref": "10.1/bad",
+            "authors": 5,
+        }
+    )
+    problems = ledger_problems(project)
+    assert any("candidate C1 has no valid status" in p for p in problems)
+
+
+def test_add_candidate_writes_both_events_in_one_append(project, monkeypatch):
+    cs = CommitmentsStore(project)
+    calls = []
+    real = memory_module._append_jsonl_many
+
+    def spy(path, records):
+        calls.append(records)
+        return real(path, records)
+
+    monkeypatch.setattr(memory_module, "_append_jsonl_many", spy)
+    cs.add_candidate({"title": "T", "url_or_doi": "10.1/atomic"}, status="maybe")
+    assert len(calls) == 1
+    assert [record["event"] for record in calls[0]] == ["propose", "decide"]
+    entries = [
+        json.loads(line) for line in project.commitments_path.read_text().splitlines()
+    ]
+    assert len(entries) == 2
+    assert entries[0]["ts"] == entries[1]["ts"]
+
+
+def test_append_jsonl_many_uses_one_write(project, monkeypatch):
+    writes = []
+
+    class FakeFile:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def write(self, text):
+            writes.append(text)
+
+    monkeypatch.setattr(Path, "open", lambda self, mode="r", encoding=None: FakeFile())
+    entries = memory_module._append_jsonl_many(
+        project.commitments_path,
+        [
+            {"entity": "candidate", "event": "propose"},
+            {"entity": "candidate", "event": "decide"},
+        ],
+    )
+    assert len(writes) == 1
+    assert len(writes[0].splitlines()) == 2
+    assert entries[0]["ts"] == entries[1]["ts"]
 
 
 def test_a_damaged_commitments_line_does_not_lose_the_rest(project):

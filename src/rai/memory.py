@@ -92,6 +92,8 @@ def normalise_bib(
     authors = meta.get("authors") or []
     if isinstance(authors, str):
         authors = [authors]
+    elif not isinstance(authors, (list, tuple)):
+        authors = []
     count = meta.get("cited_by_count")
     return {
         "authors": [
@@ -309,12 +311,20 @@ def ledger_lock(path: Path) -> Iterator[None]:
                 fcntl.flock(fh, fcntl.LOCK_UN)
 
 
-def _append_jsonl(path: Path, record: dict[str, Any]) -> dict[str, Any]:
+def _append_jsonl_many(
+    path: Path, records: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
     path.parent.mkdir(parents=True, exist_ok=True)
-    entry = {"ts": now(), **record}
+    stamp = now()
+    entries = [{"ts": stamp, **record} for record in records]
+    text = "".join(json.dumps(e, ensure_ascii=False) + "\n" for e in entries)
     with path.open("a", encoding="utf-8") as fh:
-        fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
-    return entry
+        fh.write(text)
+    return entries
+
+
+def _append_jsonl(path: Path, record: dict[str, Any]) -> dict[str, Any]:
+    return _append_jsonl_many(path, [record])[0]
 
 
 # Replaying a ledger is the same work every time until the file changes, and a
@@ -385,29 +395,16 @@ def _parse_jsonl(path: Path) -> list[dict[str, Any]]:
     return out
 
 
-def _candidate_status_problems(events: list[dict[str, Any]]) -> list[str]:
+def _candidate_status_problems(project: Project) -> list[str]:
     """Candidates whose replayed status is missing or outside the vocabulary."""
-    statuses: dict[str, Any] = {}
-    for e in events:
-        if e.get("entity") != "candidate":
-            continue
-        cid = str(e.get("id", ""))
-        if not cid:
-            continue
-        if e.get("event") == "propose":
-            statuses[cid] = None
-        elif e.get("event") == "decide" and cid in statuses:
-            statuses[cid] = e.get("decision")
-    problems = []
-    for cid, status in statuses.items():
-        if status in CANDIDATE_DECISIONS:
-            continue
-        shown = status if isinstance(status, str) and status else "proposed"
-        problems.append(
-            f"candidate {cid} has no valid status (`{shown}`); "
-            "fix the candidate's status in the ledger manually"
-        )
-    return problems
+    state = CommitmentsStore(project)._candidates_state()
+    return [
+        f"candidate {cid} has no valid status; tell the agent what to do with it "
+        f"('shortlist {cid}', 'put {cid} on the maybe pile' or "
+        f"'don't show me {cid} again')"
+        for cid, item in state.items()
+        if item["status"] not in CANDIDATE_DECISIONS
+    ]
 
 
 def ledger_problems_by_file(project: Project) -> dict[str, list[str]]:
@@ -423,7 +420,7 @@ def ledger_problems_by_file(project: Project) -> dict[str, list[str]]:
     for path in (project.commitments_path, project.knowledge_path):
         if not path.exists():
             continue
-        events = _read_jsonl(path)  # parses (or finds it already parsed)
+        _read_jsonl(path)  # parses (or finds it already parsed)
         lines = []
         for number, text in _LEDGER_PROBLEMS.get(str(path), []):
             if _CONFLICT_MARKER.match(text):
@@ -436,7 +433,7 @@ def ledger_problems_by_file(project: Project) -> dict[str, list[str]]:
                     what = f'is not valid JSON: "{text}"'
             lines.append(f"{path.name} line {number} {what}")
         if path == project.commitments_path:
-            lines.extend(_candidate_status_problems(events))
+            lines.extend(_candidate_status_problems(project))
         if lines:
             out[path.name] = lines
     return out
@@ -1384,7 +1381,7 @@ class CommitmentsStore:
             self._candidates_state().values() if include_invalid else self.candidates()
         )
         for item in items:
-            if id_wanted and item["id"] == id_wanted:
+            if id_wanted and str(item["id"]).strip().upper() == id_wanted:
                 return item
             if ref_key(item["ref"]) in keys:
                 return item
@@ -1441,12 +1438,15 @@ class CommitmentsStore:
                 }
             invalid = self.find_candidate(ref, include_invalid=True, aliases=aliases)
             if invalid is not None:
+                invalid_id = invalid["id"]
                 return {
                     "ok": False,
-                    "id": invalid["id"],
+                    "id": invalid_id,
                     "error": (
-                        f"{invalid['id']} has no valid status; fix its status in "
-                        "the ledger before adding candidates."
+                        f"{invalid_id} has no valid status; tell the agent what to "
+                        f"do with it ('shortlist {invalid_id}', 'put {invalid_id} on "
+                        f"the maybe pile' or 'don't show me {invalid_id} again') "
+                        "before adding candidates."
                     ),
                 }
             cid = _next_id(
@@ -1456,23 +1456,25 @@ class CommitmentsStore:
                     e.get("entity") == "candidate" and e.get("event") == "propose"
                 ),
             )
-            self._append(
-                {
-                    "entity": "candidate",
-                    "event": "propose",
-                    "id": cid,
-                    "ref": ref,
-                    **{k: str(entry.get(k, "")).strip() for k in CANDIDATE_FIELDS},
-                    **normalise_bib(entry),
-                    **_stamp(
-                        agent_author(agent),
-                        recorded_by=agent,
-                        session=session,
-                    ),
-                }
-            )
-            self._append(
-                _decide_event(cid, status, note, writer_utterance, agent, session)
+            propose_event = {
+                "entity": "candidate",
+                "event": "propose",
+                "id": cid,
+                "ref": ref,
+                **{k: str(entry.get(k, "")).strip() for k in CANDIDATE_FIELDS},
+                **normalise_bib(entry),
+                **_stamp(
+                    agent_author(agent),
+                    recorded_by=agent,
+                    session=session,
+                ),
+            }
+            _append_jsonl_many(
+                self.path,
+                [
+                    propose_event,
+                    _decide_event(cid, status, note, writer_utterance, agent, session),
+                ],
             )
             return {"ok": True, "id": cid, "status": status}
 
@@ -1492,12 +1494,20 @@ class CommitmentsStore:
         note = str(note or "").strip()
         cid = cid.strip().upper()
         with ledger_lock(self.path):
-            current = next((c for c in self.candidates() if c["id"] == cid), None)
+            current = next(
+                (
+                    c
+                    for c in self._candidates_state().values()
+                    if str(c["id"]).strip().upper() == cid
+                ),
+                None,
+            )
             if current is None:
                 return {"error": f"No candidate {cid!r}."}
+            stored_id = str(current["id"])
             self._append(
                 _decide_event(
-                    cid,
+                    stored_id,
                     decision,
                     note or current.get("note", ""),
                     writer_utterance,
@@ -1505,7 +1515,7 @@ class CommitmentsStore:
                     session,
                 )
             )
-        return {"ok": True, "id": cid, "status": decision}
+        return {"ok": True, "id": stored_id, "status": decision}
 
 
 # Plane 2: KnowledgeStore -----------------------------------------------------
