@@ -223,10 +223,10 @@ def test_a_proposal_without_a_decision_has_no_valid_status(project):
     problems = ledger_problems(project)
     assert len(problems) == 1
     assert "candidate C1 has no valid status (`proposed`)" in problems[0]
-    assert "one-off candidate upgrade" in problems[0]
+    assert "fix the candidate's status in the ledger manually" in problems[0]
     blocked = cs.add_candidate({"url_or_doi": "10.1/old"}, status="maybe")
     assert not blocked["ok"] and blocked["id"] == "C1"
-    assert "run the one-off candidate upgrade first" in blocked["error"]
+    assert "fix its status in the ledger before adding candidates" in blocked["error"]
     assert cs.candidates() == []
 
 

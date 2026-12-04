@@ -405,7 +405,7 @@ def _candidate_status_problems(events: list[dict[str, Any]]) -> list[str]:
         shown = status if isinstance(status, str) and status else "proposed"
         problems.append(
             f"candidate {cid} has no valid status (`{shown}`); "
-            "run the one-off candidate upgrade (see 3f)"
+            "fix the candidate's status in the ledger manually"
         )
     return problems
 
@@ -1445,8 +1445,8 @@ class CommitmentsStore:
                     "ok": False,
                     "id": invalid["id"],
                     "error": (
-                        f"{invalid['id']} has no valid status; run the one-off "
-                        "candidate upgrade first."
+                        f"{invalid['id']} has no valid status; fix its status in "
+                        "the ledger before adding candidates."
                     ),
                 }
             cid = _next_id(
