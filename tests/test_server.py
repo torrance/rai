@@ -38,6 +38,7 @@ def test_server_exposes_the_tools(project):
         "revoke_decision",
         "set_reading_status",
         "decide_candidate",
+        "judge_library_match",
         "wrap_session",
         "tend_memory",
         "read_candidate",
@@ -230,6 +231,81 @@ def test_save_candidate_builds_the_reading_list(project):
     text = project.reading_list.read_text()
     assert text.count("A paper") == 1 and "**Recommendation:** skip: old" in text
     assert "Don't edit this file" in text
+
+
+def test_judge_library_match_tool_records_the_writers_answer(project):
+    import numpy as np
+
+    from rai.memory import CommitmentsStore
+    from rai.store import Store
+
+    store = Store(project)
+    store.write_source(
+        {
+            "key": "zotero:O1",
+            "title": "Beyond Markets and States: Polycentric Governance of "
+            "Complex Economic Systems",
+            "authors": ["Elinor Ostrom"],
+            "year": "2010",
+            "kind": "book",
+            "cite_key": "ostrom2010",
+            "doi": "10.1080/other",
+            "status": "ok",
+        },
+        [],
+        [],
+        np.zeros((0, project.models.embedding_dims), dtype=np.float32),
+    )
+    store.close()
+    CommitmentsStore(project).add_candidate(
+        {
+            "title": "Beyond Markets and States: Polycentric Governance of "
+            "Complex Economic Systems",
+            "url_or_doi": "10.1257/aer.100.3.641",
+        },
+        status="shortlisted",
+    )
+    server = make_server(project)
+    env = payload(
+        call(
+            server,
+            "judge_library_match",
+            candidate="C1",
+            source="ostrom2010",
+            same=True,
+            writer_utterance="yes, that's the one",
+            agent="peer",
+        )
+    )
+    assert env["provenance"]["origin"] == "writer_record"
+    assert env["data"]["in_library"] == "ostrom2010"
+    assert env["data"]["match_basis"] == "confirmed_by_writer"
+    assert env["data"]["status"] == "shortlisted"
+    assert "you confirmed it's the same work" in project.reading_list.read_text()
+    assert "Reading list:" in _brief(project)
+
+    missing = payload(
+        call(
+            server,
+            "judge_library_match",
+            candidate="C1",
+            source="nobody",
+            same=True,
+            writer_utterance="yes",
+        )
+    )
+    assert "error" in missing["data"]
+    empty = payload(
+        call(
+            server,
+            "judge_library_match",
+            candidate="C1",
+            source="ostrom2010",
+            same=False,
+            writer_utterance="",
+        )
+    )
+    assert "error" in empty["data"]
 
 
 def test_save_candidates_batch_reports_each_entry(project):

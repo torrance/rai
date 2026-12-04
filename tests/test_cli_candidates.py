@@ -276,6 +276,7 @@ def test_the_reading_list_header_reads_correctly(project):
     assert "Works you have added to your shortlist or maybe pile" in text
     assert "A work is only listed when you say so" in text
     assert "prior assessment, not memory" in text
+    assert "shown as a possible match" in text
     assert "works it proposed" not in text
 
 

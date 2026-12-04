@@ -258,6 +258,57 @@ def test_decide_candidate_finds_a_non_canonical_stored_id(project):
     assert ledger_problems(project) == []
 
 
+def test_library_match_judgements_require_writer_words_and_a_candidate(project):
+    cs = CommitmentsStore(project)
+    cs.add_candidate({"title": "T", "url_or_doi": "10.1/t"}, status="maybe")
+    assert (
+        "judgement must be"
+        in cs.judge_library_match("C1", "zotero:X", "sure", writer_utterance="yes")[
+            "error"
+        ]
+    )
+    assert (
+        "writer's words"
+        in cs.judge_library_match("C1", "zotero:X", "same", writer_utterance="")[
+            "error"
+        ]
+    )
+    assert (
+        "No candidate"
+        in cs.judge_library_match("C9", "zotero:X", "same", writer_utterance="yes")[
+            "error"
+        ]
+    )
+    result = cs.judge_library_match("C1", "zotero:X", "same", writer_utterance="yes")
+    assert result["ok"] and result["candidate"] == "C1"
+    judgement = cs.library_judgements()[("C1", "zotero:X")]
+    assert judgement["judgement"] == "same"
+    assert judgement["writer_utterance"] == "yes"
+    assert judgement["date"]
+
+
+def test_library_match_judgements_keep_the_latest_and_accept_invalid_candidates(
+    project,
+):
+    cs = CommitmentsStore(project)
+    cs._append(
+        {
+            "entity": "candidate",
+            "event": "propose",
+            "id": "C1",
+            "ref": "10.1/unfinished",
+            "title": "Unfinished",
+        }
+    )
+    assert cs.candidates() == []
+    first = cs.judge_library_match("C1", "zotero:X", "different", writer_utterance="no")
+    second = cs.judge_library_match("C1", "zotero:X", "same", writer_utterance="yes")
+    assert first["ok"] and second["ok"]
+    judgement = cs.library_judgements()[("C1", "zotero:X")]
+    assert judgement["judgement"] == "same"
+    assert judgement["writer_utterance"] == "yes"
+
+
 def test_candidate_status_problems_survive_malformed_bib(project):
     cs = CommitmentsStore(project)
     cs._append(

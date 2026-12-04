@@ -62,6 +62,7 @@ CLAIM_STATUSES = (
 )
 READING_STATUSES = ("not read", "skimmed", "read", "studied")
 CANDIDATE_DECISIONS = ("shortlisted", "maybe", "dismissed")
+LIBRARY_JUDGEMENTS = ("same", "different")
 CANDIDATE_FIELDS = (
     "title",
     "serves",
@@ -1516,6 +1517,95 @@ class CommitmentsStore:
                 )
             )
         return {"ok": True, "id": stored_id, "status": decision}
+
+    def judge_library_match(
+        self,
+        candidate: str,
+        source_key: str,
+        judgement: str,
+        *,
+        writer_utterance: str,
+        agent: str = "",
+    ) -> dict[str, Any]:
+        """Record the writer's answer about a candidate and a library source."""
+        judgement = str(judgement or "").strip().lower()
+        if judgement not in LIBRARY_JUDGEMENTS:
+            allowed = ", ".join(LIBRARY_JUDGEMENTS)
+            return {"error": f"judgement must be one of {allowed}"}
+        writer_utterance = str(writer_utterance or "").strip()
+        if not writer_utterance:
+            return {"error": "A library match judgement needs the writer's words."}
+        source_key = str(source_key or "").strip()
+        if not source_key:
+            return {"error": "A library match judgement needs a source key."}
+        cid = str(candidate or "").strip().upper()
+        with ledger_lock(self.path):
+            current = next(
+                (
+                    c
+                    for c in self._candidates_state().values()
+                    if str(c["id"]).strip().upper() == cid
+                ),
+                None,
+            )
+            if current is None:
+                return {"error": f"No candidate {candidate!r}."}
+            stored_id = str(current["id"])
+            self._append(
+                {
+                    "entity": "library_match",
+                    "event": "judge",
+                    "candidate": stored_id,
+                    "source_key": source_key,
+                    "judgement": judgement,
+                    **_stamp(
+                        Author.WRITER.value,
+                        recorded_by=agent,
+                        writer_utterance=writer_utterance,
+                        confirmed_by_writer=True,
+                    ),
+                }
+            )
+        return {
+            "ok": True,
+            "candidate": stored_id,
+            "source_key": source_key,
+            "judgement": judgement,
+        }
+
+    def library_judgements(self) -> dict[tuple[str, str], dict[str, Any]]:
+        return dict(
+            _cached_state(
+                "library_judgements",
+                self.path,
+                None,
+                self._compute_library_judgements,
+            )
+        )
+
+    def _compute_library_judgements(
+        self,
+    ) -> dict[tuple[str, str], dict[str, Any]]:
+        state: dict[tuple[str, str], dict[str, Any]] = {}
+        for order, e in enumerate(self._events()):
+            if e.get("entity") != "library_match" or e.get("event") != "judge":
+                continue
+            cid = str(e.get("candidate", "")).strip().upper()
+            source_key = str(e.get("source_key", "")).strip()
+            judgement = str(e.get("judgement", "")).strip().lower()
+            if not cid or not source_key or judgement not in LIBRARY_JUDGEMENTS:
+                continue
+            auth = _authorship(e)
+            state[(cid, source_key)] = {
+                "candidate": cid,
+                "source_key": source_key,
+                "judgement": judgement,
+                "writer_utterance": auth["writer_utterance"],
+                "date": str(e.get("ts", ""))[:10],
+                "ts": str(e.get("ts", "")),
+                "order": order,
+            }
+        return state
 
 
 # Plane 2: KnowledgeStore -----------------------------------------------------

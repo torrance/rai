@@ -87,6 +87,7 @@ def test_a_doi_candidate_moves_to_now_in_your_library(project):
     assert "## Shortlisted" not in text
     assert "No works added yet." not in text
     assert "→ `lundstrom2024`" in text and "· read" in text
+    assert "may already be in your library" not in build_brief(project)
     assert project.commitments_path.read_text().count("\n") == before
 
 
@@ -143,6 +144,472 @@ def test_an_isbn_candidate_matches_a_library_source(project):
     text = candidates.render_reading_list(project).read_text()
     assert "## Now in your library (1)" in text
     assert "→ `graeber2004`" in text
+
+
+def test_a_close_title_without_authors_is_a_possible_library_match(project):
+    add_source(
+        project,
+        key="zotero:O1",
+        cite_key="ostrom2010",
+        title="Beyond Markets and States: Polycentric Governance of Complex "
+        "Economic Systems",
+        authors=["Elinor Ostrom"],
+        doi="10.1080/other",
+        year="2010",
+    )
+    add_candidate(
+        project,
+        ref="10.1257/aer.100.3.641",
+        title="Beyond Markets and States: Polycentric Governance of Complex "
+        "Economic Systems",
+        authors=[],
+    )
+    items = candidates.with_library_status(
+        project, CommitmentsStore(project).candidates()
+    )
+    c = items[0]
+    assert c["in_library"] is None
+    assert c["match_basis"] == ""
+    assert [m["cite_key"] for m in c["possible_matches"]] == ["ostrom2010"]
+    possible = c["possible_matches"][0]
+    assert possible["source_key"] == "zotero:O1"
+    assert possible["authors"] == ["Elinor Ostrom"]
+    assert possible["score"] >= candidates.POSSIBLE_SCORE
+    text = candidates.render_reading_list(project).read_text()
+    assert (
+        "**Possibly in your library:** `ostrom2010` (Elinor Ostrom, 2010) — "
+        "tell an agent whether it's the same work"
+    ) in text
+
+
+def test_the_writer_can_confirm_a_possible_match(project):
+    add_source(
+        project,
+        key="zotero:O1",
+        cite_key="ostrom2010",
+        title="Beyond Markets and States: Polycentric Governance of Complex "
+        "Economic Systems",
+        authors=["Elinor Ostrom"],
+        doi="10.1080/other",
+        year="2010",
+    )
+    add_candidate(
+        project,
+        ref="10.1257/aer.100.3.641",
+        title="Beyond Markets and States: Polycentric Governance of Complex "
+        "Economic Systems",
+        authors=[],
+    )
+    cs = CommitmentsStore(project)
+    cs.set_reading_status("ostrom2010", "read")
+    result = cs.judge_library_match(
+        "C1", "zotero:O1", "same", writer_utterance="yes, that's the one"
+    )
+    assert result["ok"]
+    items = candidates.with_library_status(project, cs.candidates())
+    c = items[0]
+    assert c["in_library"] == "ostrom2010"
+    assert c["match_basis"] == "confirmed_by_writer"
+    assert c["reading_status"] == "read"
+    assert c["possible_matches"] == []
+    text = candidates.render_reading_list(project).read_text()
+    assert "## Now in your library (1)" in text
+    assert "→ `ostrom2010`" in text
+    assert "· read" in text and "· you confirmed it's the same work" in text
+    notes = read_notes(project, "candidates", status="in_library")
+    assert "you confirmed it's the same work" in notes
+
+
+def test_a_rejected_possible_match_is_not_proposed_again(project):
+    add_source(
+        project,
+        key="zotero:O1",
+        cite_key="ostrom2010",
+        title="Beyond Markets and States: Polycentric Governance of Complex "
+        "Economic Systems",
+        authors=["Elinor Ostrom"],
+        doi="10.1080/other",
+        year="2010",
+    )
+    add_candidate(
+        project,
+        ref="10.1257/aer.100.3.641",
+        title="Beyond Markets and States: Polycentric Governance of Complex "
+        "Economic Systems",
+        authors=[],
+    )
+    cs = CommitmentsStore(project)
+    result = cs.judge_library_match(
+        "C1", "zotero:O1", "different", writer_utterance="no, a different work"
+    )
+    assert result["ok"]
+    items = candidates.with_library_status(project, cs.candidates())
+    assert items[0]["in_library"] is None
+    assert items[0]["possible_matches"] == []
+    text = candidates.render_reading_list(project).read_text()
+    assert "Possibly in your library" not in text
+    assert (
+        "Possibly in your library"
+        not in candidates.render_reading_list(project).read_text()
+    )
+    assert "No candidates with status 'possible_match'" in read_notes(
+        project, "candidates", status="possible_match"
+    )
+
+
+def test_a_later_same_judgement_after_a_different_one_matches(project):
+    add_source(
+        project,
+        key="zotero:O1",
+        cite_key="ostrom2010",
+        title="Beyond Markets and States: Polycentric Governance of Complex "
+        "Economic Systems",
+        authors=["Elinor Ostrom"],
+        doi="10.1080/other",
+        year="2010",
+    )
+    add_candidate(
+        project,
+        ref="10.1257/aer.100.3.641",
+        title="Beyond Markets and States: Polycentric Governance of Complex "
+        "Economic Systems",
+        authors=[],
+    )
+    cs = CommitmentsStore(project)
+    cs.judge_library_match(
+        "C1", "zotero:O1", "different", writer_utterance="not that one"
+    )
+    cs.judge_library_match("C1", "zotero:O1", "same", writer_utterance="actually yes")
+    items = candidates.with_library_status(project, cs.candidates())
+    assert items[0]["in_library"] == "ostrom2010"
+    assert items[0]["match_basis"] == "confirmed_by_writer"
+
+
+def test_several_same_judgements_take_the_newest(project):
+    add_source(
+        project,
+        key="zotero:A",
+        cite_key="first2020",
+        title="First",
+        authors=["A. Author"],
+    )
+    add_source(
+        project,
+        key="zotero:B",
+        cite_key="second2020",
+        title="Second",
+        authors=["B. Author"],
+    )
+    add_candidate(
+        project,
+        ref="https://example.org/unmatched",
+        title="A work with no certain match",
+        authors=[],
+    )
+    cs = CommitmentsStore(project)
+    cs.judge_library_match("C1", "zotero:A", "same", writer_utterance="the first one")
+    cs.judge_library_match(
+        "C1", "zotero:B", "same", writer_utterance="no, the second one"
+    )
+    items = candidates.with_library_status(project, cs.candidates())
+    assert items[0]["in_library"] == "second2020"
+    assert items[0]["match_basis"] == "confirmed_by_writer"
+
+
+def test_the_writer_can_override_an_automatic_match(project):
+    add_source(
+        project,
+        key="zotero:L1",
+        cite_key="lundstrom2024",
+        title="Couriers and the clock",
+        authors=["A. Lundström"],
+        doi="10.1/x",
+    )
+    add_candidate(
+        project,
+        ref="10.1/x",
+        title="Couriers and the clock",
+        authors=["A. Lundström"],
+    )
+    cs = CommitmentsStore(project)
+    assert (
+        candidates.with_library_status(project, cs.candidates())[0]["match_basis"]
+        == "identifier"
+    )
+    cs.judge_library_match(
+        "C1", "zotero:L1", "different", writer_utterance="not that work"
+    )
+    items = candidates.with_library_status(project, cs.candidates())
+    assert items[0]["in_library"] is None
+    assert items[0]["possible_matches"] == []
+    assert (
+        "## Now in your library"
+        not in candidates.render_reading_list(project).read_text()
+    )
+
+
+def test_briefing_counts_works_with_possible_matches_once(project):
+    add_source(
+        project,
+        key="zotero:S1",
+        cite_key="shared1",
+        title="Shared Work",
+        authors=["A. Author"],
+    )
+    add_source(
+        project,
+        key="zotero:S2",
+        cite_key="shared2",
+        title="Shared Work",
+        authors=["B. Author"],
+    )
+    add_source(
+        project,
+        key="zotero:S3",
+        cite_key="other2020",
+        title="Other Work",
+        authors=["C. Author"],
+    )
+    add_candidate(project, ref="https://example.org/shared", title="Shared Work")
+    add_candidate(
+        project,
+        ref="https://example.org/other",
+        title="Other Work",
+        status="maybe",
+    )
+    brief = build_brief(project)
+    assert (
+        "; 2 listed works may already be in your library: ask the writer "
+        '(read_notes("candidates", status="possible_match"))'
+    ) in brief
+
+
+def test_briefing_uses_singular_for_one_possible_work(project):
+    add_source(
+        project,
+        key="zotero:O1",
+        cite_key="ostrom2010",
+        title="Beyond Markets and States: Polycentric Governance of Complex "
+        "Economic Systems",
+        authors=["Elinor Ostrom"],
+        year="2010",
+    )
+    add_candidate(
+        project,
+        ref="https://example.org/ostrom",
+        title="Beyond Markets and States: Polycentric Governance of Complex "
+        "Economic Systems",
+    )
+    brief = build_brief(project)
+    assert "; 1 listed work may already be in your library" in brief
+    assert "1 listed works may" not in brief
+
+
+def test_read_notes_possible_match_lists_both_records(project):
+    add_source(
+        project,
+        key="zotero:O1",
+        cite_key="ostrom2010",
+        title="Beyond Markets and States: Polycentric Governance of Complex "
+        "Economic Systems",
+        authors=["Elinor Ostrom"],
+        year="2010",
+    )
+    add_candidate(
+        project,
+        ref="https://example.org/ostrom",
+        title="Beyond Markets and States: Polycentric Governance of Complex "
+        "Economic Systems",
+    )
+    add_candidate(
+        project,
+        ref="https://example.org/other",
+        title="Unrelated Work",
+        status="maybe",
+    )
+    text = read_notes(project, "candidates", status="possible_match")
+    assert "C1 [shortlisted]" in text
+    assert "C2 [maybe]" not in text
+    assert (
+        "possibly in library as ostrom2010 (Elinor Ostrom, 2010, "
+        '"Beyond Markets and States: Polycentric Governance of Complex '
+        'Economic Systems")'
+    ) in text
+
+
+def test_possible_matches_are_capped_at_three(project):
+    for index in range(4):
+        add_source(
+            project,
+            key=f"zotero:S{index}",
+            cite_key=f"copy{index}",
+            title="A Distinctive Title",
+            authors=["A. Author"],
+        )
+    add_candidate(
+        project, ref="https://example.org/distinctive", title="A Distinctive Title"
+    )
+    items = candidates.with_library_status(
+        project, CommitmentsStore(project).candidates()
+    )
+    assert len(items[0]["possible_matches"]) == 3
+
+
+def test_possible_matches_are_sorted_by_score(project):
+    add_source(
+        project,
+        key="zotero:E1",
+        cite_key="exact2010",
+        title="Beyond Markets and States: Polycentric Governance of Complex "
+        "Economic Systems",
+        authors=["Elinor Ostrom"],
+        year="2010",
+    )
+    add_source(
+        project,
+        key="zotero:E2",
+        cite_key="near2010",
+        title="Beyond Markets and States: Polycentric Governance of Complex "
+        "Economic Institutions",
+        authors=["Elinor Ostrom"],
+        year="2010",
+    )
+    add_candidate(
+        project,
+        ref="https://example.org/ostrom",
+        title="Beyond Markets and States: Polycentric Governance of Complex "
+        "Economic Systems",
+    )
+    items = candidates.with_library_status(
+        project, CommitmentsStore(project).candidates()
+    )
+    possible = items[0]["possible_matches"]
+    scores = [match["score"] for match in possible]
+    assert scores == sorted(scores, reverse=True)
+    assert possible[0]["cite_key"] == "exact2010"
+
+
+def test_a_rejected_automatic_match_tries_the_next_certain_source(project):
+    add_source(
+        project,
+        key="zotero:A",
+        cite_key="first2020",
+        title="Duplicate Work",
+        authors=["A. Author"],
+    )
+    add_source(
+        project,
+        key="zotero:B",
+        cite_key="second2020",
+        title="Duplicate Work",
+        authors=["A. Author"],
+    )
+    add_candidate(
+        project,
+        ref="https://example.org/duplicate",
+        title="Duplicate Work",
+        authors=["A. Author"],
+    )
+    cs = CommitmentsStore(project)
+    items = candidates.with_library_status(project, cs.candidates())
+    assert items[0]["in_library"] == "first2020"
+    cs.judge_library_match(
+        "C1", "zotero:A", "different", writer_utterance="not that copy"
+    )
+    items = candidates.with_library_status(project, cs.candidates())
+    assert items[0]["in_library"] == "second2020"
+    assert items[0]["match_basis"] == "title_and_author"
+
+
+def test_judging_library_matches_never_changes_candidate_status(project):
+    add_source(
+        project,
+        key="zotero:L1",
+        cite_key="lundstrom2024",
+        title="Couriers and the clock",
+        authors=["A. Lundström"],
+        doi="10.1/x",
+    )
+    add_source(
+        project,
+        key="zotero:O1",
+        cite_key="ostrom2010",
+        title="Beyond Markets and States: Polycentric Governance of Complex "
+        "Economic Systems",
+        authors=["Elinor Ostrom"],
+        year="2010",
+    )
+    add_source(
+        project,
+        key="zotero:D1",
+        cite_key="dismissed2020",
+        title="Dismissed Work",
+        authors=["D. Author"],
+    )
+    add_candidate(
+        project,
+        ref="10.1/x",
+        title="Couriers and the clock",
+        authors=["A. Lundström"],
+    )
+    add_candidate(
+        project,
+        ref="https://example.org/ostrom",
+        title="Beyond Markets and States: Polycentric Governance of Complex "
+        "Economic Systems",
+        status="maybe",
+    )
+    add_candidate(
+        project,
+        ref="https://example.org/dismissed",
+        title="Dismissed Work",
+        status="dismissed",
+    )
+    cs = CommitmentsStore(project)
+    before = {c["id"]: c["status"] for c in cs.candidates()}
+    cs.judge_library_match(
+        "C1", "zotero:L1", "different", writer_utterance="not that work"
+    )
+    cs.judge_library_match("C2", "zotero:O1", "same", writer_utterance="yes, that's it")
+    cs.judge_library_match("C3", "zotero:D1", "same", writer_utterance="yes, that's it")
+    after = {c["id"]: c["status"] for c in cs.candidates()}
+    assert after == before
+
+
+def test_a_dismissed_work_can_be_confirmed_without_changing_its_status(project):
+    add_source(
+        project,
+        key="zotero:O1",
+        cite_key="ostrom2010",
+        title="Beyond Markets and States: Polycentric Governance of Complex "
+        "Economic Systems",
+        authors=["Elinor Ostrom"],
+        year="2010",
+    )
+    add_candidate(
+        project,
+        ref="https://example.org/ostrom",
+        title="Beyond Markets and States: Polycentric Governance of Complex "
+        "Economic Systems",
+        status="dismissed",
+    )
+    cs = CommitmentsStore(project)
+    assert "1 listed work may" in build_brief(project)
+    text = candidates.render_reading_list(project).read_text()
+    assert "## Not shown again (1)" in text
+    assert text.index("- C1") < text.index("**Possibly in your library:**")
+    possible = read_notes(project, "candidates", status="possible_match")
+    assert "C1 [dismissed]" in possible
+    cs.judge_library_match(
+        "C1", "zotero:O1", "same", writer_utterance="yes, that's the one"
+    )
+    text = candidates.render_reading_list(project).read_text()
+    assert "## Now in your library (1)" in text
+    assert "## Not shown again" not in text
+    assert cs.candidates()[0]["status"] == "dismissed"
+    assert "C1 [dismissed]" not in read_notes(
+        project, "candidates", status="possible_match"
+    )
 
 
 def test_a_url_candidate_matches_the_library_url(project):

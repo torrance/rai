@@ -35,8 +35,8 @@ WHAT = {
     "reading": "the writer's reading status only",
     "sources": "the library inventory: authors, titles, sizes, reading and citations",
     "candidates": (
-        "your shortlist, maybe pile and dismissed works, and listed works now in "
-        "the library"
+        "your shortlist, maybe pile and dismissed works, listed works now in the "
+        "library, and possible library matches"
     ),
     "sessions": "past conversations: what was discussed, understood, where it stopped",
     "notes": "knowledge nodes: durable, revisable synthesis recorded over time",
@@ -508,7 +508,7 @@ def read_notes(
     if key == "sources":
         return _sources(project)
     if key == "candidates":
-        allowed = (*CANDIDATE_DECISIONS, "in_library")
+        allowed = (*CANDIDATE_DECISIONS, "in_library", "possible_match")
         if status and status not in allowed:
             return (
                 f"Unknown candidate status {status!r}. Choose one of: "
@@ -525,6 +525,8 @@ def read_notes(
         items = with_library_status(project, commitments.candidates())
         if status == "in_library":
             items = [c for c in items if c["in_library"]]
+        elif status == "possible_match":
+            items = [c for c in items if not c["in_library"] and c["possible_matches"]]
         elif status:
             items = [c for c in items if not c["in_library"] and c["status"] == status]
         if not items:
@@ -559,6 +561,8 @@ def read_notes(
                 )
                 if c["library_metadata_only"]:
                     line += " (no text)"
+                if c["match_basis"] == "confirmed_by_writer":
+                    line += " · you confirmed it's the same work"
                 lines.append(line)
                 continue
             line = (
@@ -573,6 +577,14 @@ def read_notes(
             if c["note"]:
                 line += f" (note: {c['note']})"
             lines.append(line)
+            for possible in c["possible_matches"]:
+                possible_authors = authors_label(possible["authors"])
+                possible_year = year_label(possible["year"])
+                lines.append(
+                    f"  possibly in library as {possible['cite_key']} "
+                    f"({possible_authors}, {possible_year}, "
+                    f'"{possible["title"]}")'
+                )
         return "\n".join(lines)
     if key == "sessions":
         return _sessions(project, limit)

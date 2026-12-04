@@ -663,8 +663,8 @@ def show(
         str,
         typer.Option(
             help="For objections: open, will_address, ...; for candidates: "
-            "shortlisted, maybe, dismissed, in_library; for notes: active, "
-            "deleted, all"
+            "shortlisted, maybe, dismissed, in_library, possible_match; for "
+            "notes: active, deleted, all"
         ),
     ] = "",
     limit: Annotated[

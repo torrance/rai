@@ -78,7 +78,8 @@ ToolResult envelopes carrying origin, epistemic_status, and voice metadata:
 - Cite verbatim passages as [@cite_key, location], copied from verified output.
 - The writer never edits .rai/ directly. Record writer dispositions immediately
   (resolve_objection, record_decision, revoke_decision, set_reading_status,
-  save_candidate, save_candidates, decide_candidate) and confirm in one line.
+  save_candidate, save_candidates, decide_candidate, judge_library_match) and
+  confirm in one line.
   Reading status belongs to the writer only; neither peer nor critic has a
   reading status.
 - /wrap summarises the conversation with wrap_session (which stages sleep-time
@@ -531,8 +532,8 @@ def make_server(project: Project) -> FastMCP:
         what: brief | corpus_map | manuscript_map | chapter_note (with file=, a
         draft path) | claims | objections (optionally file=, and status= open,
         will_address, answered, dismissed or unresolved) | decisions | reading |
-        sources | candidates (optionally status= shortlisted, maybe, dismissed or
-        in_library) |
+        sources | candidates (optionally status= shortlisted, maybe, dismissed,
+        in_library or possible_match) |
         sessions (summaries of past conversations, newest
         first; limit= how many, default 5) | pairings (library sources already
         cited together in notes, claims or reports) | notes (knowledge nodes;
@@ -1184,6 +1185,67 @@ def make_server(project: Project) -> FastMCP:
             cand.render_reading_list(project)
             _after_record(project)
         return _wrap_result(writer_record_provenance(), result)
+
+    @mcp.tool()
+    def judge_library_match(
+        candidate: str,
+        source: str,
+        same: bool,
+        writer_utterance: str,
+        agent: str = "",
+    ) -> dict[str, Any]:
+        """Record the writer's answer to whether a listed work is a library work.
+
+        Call only after the writer has answered: "yes, C2 is the Öcalan in my
+        library" (same=true), "no, C9 isn't that Ostrom" (same=false). Also
+        overrides an automatic match the writer says is wrong. candidate: the
+        C id; source: a cite key or zotero:/local: key. writer_utterance: the
+        writer's exact words. agent: your own name ("peer" or "critic").
+        """
+        s = store()
+        try:
+            row = s.source(source)
+            if row is None:
+                err = f"No source {source!r} in the library."
+                return _wrap_result(
+                    writer_record_provenance(), {"error": err}, warnings=[err]
+                )
+            source_key = str(row["key"] or "")
+        finally:
+            s.close()
+        cs = commitments()
+        result = cs.judge_library_match(
+            candidate,
+            source_key,
+            "same" if same else "different",
+            writer_utterance=writer_utterance,
+            agent=agent,
+        )
+        if _recorded(result):
+            cand.render_reading_list(project)
+            _after_record(project)
+        data = dict(result)
+        if result.get("ok"):
+            items = cand.with_library_status(project, cs.candidates())
+            item = next((i for i in items if i["id"] == result.get("candidate")), None)
+            if item is not None:
+                data.update(
+                    {
+                        "status": item["status"],
+                        "in_library": item["in_library"],
+                        "match_basis": item["match_basis"],
+                        "library_title": item["library_title"],
+                        "library_authors": item["library_authors"],
+                        "library_year": item["library_year"],
+                        "reading_status": item["reading_status"],
+                        "possible_matches": item["possible_matches"],
+                    }
+                )
+        return _wrap_result(
+            writer_record_provenance(),
+            data,
+            warnings=[str(result["error"])] if result.get("error") else None,
+        )
 
     @mcp.tool()
     def read_candidate(doi_or_url: str, max_tokens: int = 0) -> dict[str, Any]:

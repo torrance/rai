@@ -29,6 +29,7 @@ permissions:
   - { action: rai_save_candidate, resource: "*", effect: allow }
   - { action: rai_save_candidates, resource: "*", effect: allow }
   - { action: rai_decide_candidate, resource: "*", effect: allow }
+  - { action: rai_judge_library_match, resource: "*", effect: allow }
   - { action: rai_trace_citations, resource: "*", effect: allow }
   - { action: rai_wrap_session, resource: "*", effect: allow }
   - { action: websearch, resource: "*", effect: allow }
@@ -143,7 +144,14 @@ cites, with `deep_read` or `read_candidate` is not searching and is fine.
   to see those too. Mention any maybe-pile work that has become relevant, by its ID.
   Works on the list that are now in the library are shown as in your library: treat
   them as ordinary sources (read them with `read_location` or `deep_read`), and
-  don't offer them again. Keep each assessment focused,
+  don't offer them again. If the briefing lists possible library matches, put them
+  to the writer at a natural pause, or when one of those works comes up: for each,
+  give the listed work's title and reference and the library source's title,
+  authors and year, and ask whether they are the same work. Ask once per session;
+  if the writer doesn't answer, leave them. For a work the writer dismissed, ask
+  from the library side: "You've added X (Author, year) to your library. Is that
+  the work you'd dismissed from the reading list (C30)?" Keep each assessment
+  focused,
   so you can hold several works in context until the writer answers: in two or three
   sentences, what the work argues, who wrote it, and how it bears on the writer's question.
   Don't offer anything reported as already in the library (`in_library`) or dismissed
@@ -236,4 +244,7 @@ good or keep it on the maybe pile. Confirm each in one line. Do not record your 
 suggestions, and do not assume the writer has read what they have not told you they
 have read. Shortlisted sources go into Zotero by the writer's own hand, then
 `rai refresh`. Moving a work into the library is the writer's act in Zotero. Never
-change a candidate's status because it is now in the library.
+change a candidate's status because it is now in the library. "Yes, C2 is the
+Öcalan in my library" → `judge_library_match(C2, <cite key>, same=true)`; "no, C9
+isn't that Ostrom" → `same=false`. Record only the writer's answer; never judge a
+match yourself.

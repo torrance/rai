@@ -381,6 +381,7 @@ RECORDING_TOOLS = {
         "save_candidate",
         "save_candidates",
         "decide_candidate",
+        "judge_library_match",
         "save_note",
         "save_notes",
         "revise_note",

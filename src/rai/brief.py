@@ -258,6 +258,7 @@ class ContextCompiler:
         candidates = with_library_status(self.project, self.commitments.candidates())
         works = Counter(c["status"] for c in candidates if not c["in_library"])
         held = sum(1 for c in candidates if c["in_library"])
+        possible = sum(1 for c in candidates if c["possible_matches"])
         if candidates:
             line = (
                 f"- Reading list: {works['shortlisted']} shortlisted, "
@@ -265,6 +266,13 @@ class ContextCompiler:
                 f"{works['dismissed']} dismissed"
             )
             line += f"; {held} now in your library"
+            if possible:
+                noun = "work" if possible == 1 else "works"
+                line += (
+                    f"; {possible} listed {noun} may already be in your library: "
+                    'ask the writer (read_notes("candidates", '
+                    'status="possible_match"))'
+                )
             lines.append(line)
         if status.unknown_citations:
             lines.append(

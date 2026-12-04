@@ -39,6 +39,7 @@ from .store import Store, authors_list, is_metadata_only, now
 
 UA = "rai/0.1 (non-fiction research harness; mailto:{email})"
 OPENALEX_BASE = "https://api.openalex.org"
+POSSIBLE_SCORE = 85
 
 
 def candidate_id(ref: str) -> str:
@@ -228,14 +229,19 @@ def candidate_metadata(
 class LibraryIndex:
     by_key: dict[str, Any]
     titled: list[tuple[str, list[str], Any]]
+    by_source_key: dict[str, Any]
 
 
 def library_index(store: Store) -> LibraryIndex:
-    """Every library source by identifier, and by title and authors."""
+    """Every library source by identifier, title+authors, and immutable key."""
     by_key: dict[str, Any] = {}
+    by_source_key: dict[str, Any] = {}
     titled = []
     idents = store.source_identifiers()
     for row in store.sources():
+        source_key = str(row["key"] or "")
+        if source_key:
+            by_source_key.setdefault(source_key, row)
         for value in (row["doi"], row["url"]):
             key = ref_key(str(value or ""))
             if key:
@@ -246,7 +252,7 @@ def library_index(store: Store) -> LibraryIndex:
         surnames = author_surnames(authors_list(row))
         if title:
             titled.append((title, surnames, row))
-    return LibraryIndex(by_key, titled)
+    return LibraryIndex(by_key, titled, by_source_key)
 
 
 def library_match(
@@ -254,23 +260,64 @@ def library_match(
     candidate: dict[str, Any],
     meta: dict[str, Any],
     aliases: set[str],
-) -> Any | None:
-    """The library source a candidate turned into, if any."""
+    rejected: set[str] | None = None,
+) -> tuple[Any | None, str]:
+    """The matching library source, skipping the writer's rejected source keys."""
+    rejected = rejected or set()
     for key in [ref_key(str(candidate.get("ref") or "")), *sorted(aliases)]:
-        if key and key in index.by_key:
-            return index.by_key[key]
+        row = index.by_key.get(key) if key else None
+        if row is not None and str(row["key"] or "") not in rejected:
+            return row, "identifier"
     title = fold(str(meta.get("title") or candidate.get("title") or "")).lower()
     surnames = set(author_surnames(meta.get("authors") or []))
     if not title or not surnames:
-        return None
+        return None, ""
     best, best_score = None, 0.0
     for lib_title, lib_surnames, row in index.titled:
+        if str(row["key"] or "") in rejected:
+            continue
         if not surnames & set(lib_surnames):
             continue
         score = title_score(title, lib_title)
         if score >= MATCH_SCORE and score > best_score:
             best, best_score = row, score
-    return best
+    if best is not None:
+        return best, "title_and_author"
+    return None, ""
+
+
+def possible_library_matches(
+    index: LibraryIndex,
+    title: str,
+    candidate_id: str,
+    judgements: dict[tuple[str, str], dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Up to three close library titles the writer has not rejected."""
+    title = fold(str(title or "")).lower()
+    if not title:
+        return []
+    found: list[tuple[float, Any]] = []
+    for lib_title, _, row in index.titled:
+        source_key = str(row["key"] or "")
+        judgement = judgements.get((candidate_id, source_key))
+        if judgement and judgement["judgement"] == "different":
+            continue
+        score = title_score(title, lib_title)
+        if score >= POSSIBLE_SCORE:
+            found.append((score, row))
+    found.sort(key=lambda item: item[0], reverse=True)
+    return [
+        {
+            "source_key": str(row["key"] or ""),
+            "cite_key": str(row["cite_key"] or row["key"] or ""),
+            "title": str(row["title"] or ""),
+            "authors": authors_list(row),
+            "year": str(row["year"] or ""),
+            "metadata_only": is_metadata_only(row),
+            "score": score,
+        }
+        for score, row in found[:3]
+    ]
 
 
 def with_library_status(
@@ -282,6 +329,8 @@ def with_library_status(
         item: dict[str, Any],
         row: Any | None,
         reading: dict[str, dict[str, Any]],
+        basis: str = "",
+        possible: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         library_key = (
             str(row["cite_key"] or row["key"] or "") if row is not None else ""
@@ -289,13 +338,15 @@ def with_library_status(
         return {
             **item,
             "in_library": library_key or None,
-            "library_title": row["title"] if row is not None else "",
+            "library_title": str(row["title"] or "") if row is not None else "",
             "library_authors": authors_list(row) if row is not None else [],
             "library_year": str(row["year"] or "") if row is not None else "",
             "library_metadata_only": bool(row) and is_metadata_only(row),
             "reading_status": (
                 reading.get(library_key, {}).get("status") if library_key else None
             ),
+            "match_basis": basis,
+            "possible_matches": possible or [],
         }
 
     if not project.db_path.exists():
@@ -304,17 +355,54 @@ def with_library_status(
     try:
         lib = library_index(store)
         meta_index = candidate_metadata_index(project)
-        reading = CommitmentsStore(project).reading_statuses(store)
+        commitments = CommitmentsStore(project)
+        reading = commitments.reading_statuses(store)
+        judgements = commitments.library_judgements()
         out = []
         for candidate in items:
             meta = candidate_metadata(project, candidate, index=meta_index)
-            row = library_match(
+            candidate_id = str(candidate.get("id") or "").strip().upper()
+            rejected = {
+                source_key
+                for (judged_id, source_key), judgement in judgements.items()
+                if judged_id == candidate_id and judgement["judgement"] == "different"
+            }
+            row, basis = library_match(
                 lib,
                 candidate,
                 meta,
                 candidate_aliases(project, str(candidate.get("ref") or "")),
+                rejected,
             )
-            out.append(annotated(candidate, row, reading))
+            if row is None:
+                same = [
+                    judgement
+                    for (judged_id, _), judgement in judgements.items()
+                    if judged_id == candidate_id
+                    and judgement["judgement"] == "same"
+                    and judgement["source_key"] in lib.by_source_key
+                ]
+                if same:
+                    latest = max(
+                        same,
+                        key=lambda judgement: (
+                            judgement.get("ts") or judgement.get("date") or "",
+                            judgement.get("order", 0),
+                        ),
+                    )
+                    row = lib.by_source_key[latest["source_key"]]
+                    basis = "confirmed_by_writer"
+            possible = (
+                []
+                if row is not None
+                else possible_library_matches(
+                    lib,
+                    str(meta.get("title") or candidate.get("title") or ""),
+                    candidate_id,
+                    judgements,
+                )
+            )
+            out.append(annotated(candidate, row, reading, basis, possible))
         return out
     finally:
         store.close()
@@ -709,6 +797,15 @@ READING_LIST_FIELDS = (
 )
 
 
+def _possible_library_line(match: dict[str, Any]) -> str:
+    authors = authors_label(match["authors"])
+    year = year_label(match["year"])
+    return (
+        f"**Possibly in your library:** `{match['cite_key']}` "
+        f"({authors}, {year}) — tell an agent whether it's the same work"
+    )
+
+
 def render_reading_list(project: Project) -> Path:
     """Write reports/reading-list.md from works the writer has decided about."""
     items = with_library_status(project, CommitmentsStore(project).candidates())
@@ -724,7 +821,10 @@ def render_reading_list(project: Project) -> Path:
         "is a prior assessment, not memory; the status and note are your decisions. "
         "When you add a listed work to Zotero, it moves to 'Now in your library' on "
         "the next refresh; how much you have read it is your reading log's to "
-        "record. Re-read the work before relying on its content. Don't edit this "
+        "record. If a listed work's title is close to something in your library, it "
+        "is shown as a possible match; tell an agent whether it is the same work, "
+        "and it moves (or stops being suggested). Re-read the work before relying "
+        "on its content. Don't edit this "
         'file: tell the agents in chat ("add this to my shortlist", "put this on '
         'the maybe pile", "don\'t show me this again") and it updates. To read a '
         "source, add it to Zotero (Connector, or 'Add item by identifier'), then run "
@@ -752,12 +852,16 @@ def render_reading_list(project: Project) -> Path:
             if status == "dismissed":
                 note = f" (note: {c['note']})" if c["note"] else ""
                 lines.append(f"- {c['id']} · {authors} ({year}) — {title}{note}")
+                for possible in c["possible_matches"]:
+                    lines.append(_possible_library_line(possible))
                 lines.append("")
                 continue
             lines += [
                 f"### {c['id']} · {authors} ({year})",
                 f"**Title:** {title}",
             ]
+            for possible in c["possible_matches"]:
+                lines.append(_possible_library_line(possible))
             details = []
             if meta["venue"]:
                 details.append(f"**Venue:** {meta['venue']}")
@@ -799,6 +903,8 @@ def render_reading_list(project: Project) -> Path:
             if c["library_metadata_only"]:
                 text += " (no text)"
             text += f" · {reading}"
+            if c["match_basis"] == "confirmed_by_writer":
+                text += " · you confirmed it's the same work"
             lines.append(text)
             lines.append("")
     path = project.reading_list
