@@ -1351,3 +1351,194 @@ def test_candidate_notes_reject_the_retired_in_library_filter(project):
     result = read_notes(project, "candidates", status="in_library")
     assert "Unknown candidate status 'in_library'" in result
     assert "shortlisted, maybe, read, dismissed, possible_match" in result
+
+
+def test_an_unheld_listed_work_uses_its_c_reading_record(project):
+    add_candidate(
+        project,
+        ref="https://example.org/unheld",
+        title="Unheld Work",
+        authors=["U. Author"],
+    )
+    cs = CommitmentsStore(project)
+    cs.set_reading_status("C1", "read", source_key="candidate:C1")
+    items = candidates.with_library_status(project, cs.candidates())
+    assert items[0]["reading"]["status"] == "read"
+    assert items[0]["reading"]["from"] == "candidate"
+    assert items[0]["reading_status"] == "read"
+    assert "## Read (1)" in candidates.render_reading_list(project).read_text()
+    view = read_notes(project, "reading")
+    assert "C1 (not in your library: Unheld Work): read" in view
+
+
+def test_a_held_work_uses_the_later_of_its_c_and_library_records(project, monkeypatch):
+    import rai.memory as memory
+
+    add_source(
+        project,
+        key="zotero:L",
+        cite_key="lafont2015",
+        title="Lafont Work",
+        authors=["C. Lafont"],
+        doi="10.1/lafont",
+    )
+    add_source(
+        project,
+        key="zotero:O",
+        cite_key="ostrom2010",
+        title="Ostrom Work",
+        authors=["E. Ostrom"],
+        doi="10.1/ostrom",
+    )
+    add_candidate(
+        project, ref="10.1/lafont", title="Lafont Work", authors=["C. Lafont"]
+    )
+    add_candidate(
+        project, ref="10.1/ostrom", title="Ostrom Work", authors=["E. Ostrom"]
+    )
+    stamps = iter(
+        [
+            "2026-01-01T00:00:00+00:00",
+            "2026-02-01T00:00:00+00:00",
+            "2026-01-01T00:00:00+00:00",
+            "2026-02-01T00:00:00+00:00",
+        ]
+    )
+    monkeypatch.setattr(memory, "now", lambda: next(stamps))
+    cs = CommitmentsStore(project)
+    cs.set_reading_status("C1", "read", source_key="candidate:C1")
+    cs.set_reading_status("lafont2015", "skimmed")
+    cs.set_reading_status("ostrom2010", "skimmed")
+    cs.set_reading_status("C2", "read", source_key="candidate:C2")
+    items = {
+        item["id"]: item
+        for item in candidates.with_library_status(project, cs.candidates())
+    }
+    assert items["C1"]["reading"]["status"] == "skimmed"
+    assert items["C1"]["reading"]["from"] == "source"
+    assert items["C2"]["reading"]["status"] == "read"
+    assert items["C2"]["reading"]["from"] == "candidate"
+    text = candidates.render_reading_list(project).read_text()
+    assert "## Read (1)" in text and "### C2" in text
+    assert "## Shortlisted (1)" in text
+
+
+def test_a_held_work_prefers_the_library_record_on_a_timestamp_tie(
+    project, monkeypatch
+):
+    import rai.memory as memory
+
+    add_source(
+        project,
+        key="zotero:L",
+        cite_key="lafont2015",
+        title="Lafont Work",
+        authors=["C. Lafont"],
+        doi="10.1/lafont",
+    )
+    add_candidate(
+        project, ref="10.1/lafont", title="Lafont Work", authors=["C. Lafont"]
+    )
+    monkeypatch.setattr(memory, "now", lambda: "2026-01-01T00:00:00+00:00")
+    cs = CommitmentsStore(project)
+    cs.set_reading_status("C1", "read", source_key="candidate:C1")
+    cs.set_reading_status("lafont2015", "skimmed")
+    item = candidates.with_library_status(project, cs.candidates())[0]
+    assert item["reading"]["status"] == "skimmed"
+    assert item["reading"]["from"] == "source"
+
+
+def test_briefing_counts_effective_library_records_and_outside_listed_works(project):
+    add_source(
+        project,
+        key="zotero:H",
+        cite_key="held2020",
+        title="Held Work",
+        authors=["H. Author"],
+        doi="10.1/held",
+    )
+    add_candidate(project, ref="10.1/held", title="Held Work", authors=["H. Author"])
+    add_candidate(
+        project,
+        ref="https://example.org/read",
+        title="Read Outside",
+        authors=["R. Author"],
+    )
+    add_candidate(
+        project,
+        ref="https://example.org/studied",
+        title="Studied Outside",
+        authors=["S. Author"],
+        status="dismissed",
+    )
+    add_candidate(
+        project,
+        ref="https://example.org/skimmed",
+        title="Skimmed Outside",
+        authors=["K. Author"],
+    )
+    cs = CommitmentsStore(project)
+    cs.set_reading_status("C1", "read", source_key="candidate:C1")
+    cs.set_reading_status("C2", "read", source_key="candidate:C2")
+    cs.set_reading_status("C3", "studied", source_key="candidate:C3")
+    cs.set_reading_status("C4", "skimmed", source_key="candidate:C4")
+    brief = build_brief(project)
+    assert "1 of 1 read or studied" in brief
+    assert "0 skimmed" in brief
+    assert "(+ 2 listed works read outside the library)" in brief
+
+
+def test_reading_view_merges_a_held_candidates_c_record_under_the_library_key(
+    project, monkeypatch
+):
+    import rai.memory as memory
+
+    add_source(
+        project,
+        key="zotero:L",
+        cite_key="lafont2015",
+        title="Lafont Work",
+        authors=["C. Lafont"],
+        doi="10.1/lafont",
+    )
+    add_candidate(
+        project, ref="10.1/lafont", title="Lafont Work", authors=["C. Lafont"]
+    )
+    stamps = iter(["2026-01-01T00:00:00+00:00", "2026-02-01T00:00:00+00:00"])
+    monkeypatch.setattr(memory, "now", lambda: next(stamps))
+    cs = CommitmentsStore(project)
+    cs.set_reading_status("C1", "read", source_key="candidate:C1")
+    before = project.commitments_path.read_text().count("\n")
+    view = read_notes(project, "reading")
+    assert (
+        "lafont2015 (recorded as C1 before it was in your library): read (2026-01-01)"
+        in view
+    )
+    assert "C1 (not in your library" not in view
+    assert view.count("lafont2015") == 1
+    assert project.commitments_path.read_text().count("\n") == before
+
+    cs.set_reading_status("lafont2015", "skimmed")
+    before = project.commitments_path.read_text().count("\n")
+    view = read_notes(project, "reading")
+    assert "lafont2015: skimmed (2026-02-01)" in view
+    assert "recorded as C1" not in view
+    assert view.count("lafont2015") == 1
+    assert project.commitments_path.read_text().count("\n") == before
+
+
+def test_a_direct_candidate_record_is_not_also_counted_as_a_library_record(project):
+    add_candidate(
+        project,
+        ref="https://example.org/direct",
+        title="Direct Work",
+        authors=["D. Author"],
+    )
+    cs = CommitmentsStore(project)
+    cs.set_reading_status("C1", "read")
+    view = read_notes(project, "reading")
+    assert view.count("C1") == 1
+    assert "C1 (not in your library: Direct Work): read" in view
+    brief = build_brief(project)
+    assert "none recorded" in brief
+    assert "(+ 1 listed work read outside the library)" in brief

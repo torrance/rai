@@ -380,7 +380,25 @@ def with_library_status(
         library_key = (
             str(row["cite_key"] or row["key"] or "") if row is not None else ""
         )
-        record = reading.get(library_key) if library_key else None
+        candidate_key = str(item.get("id") or "").strip().upper()
+        library_record = reading.get(library_key) if library_key else None
+        candidate_record = reading.get(candidate_key) if candidate_key else None
+        record = None
+        if library_record and candidate_record:
+            library_ts = str(
+                library_record.get("ts") or library_record.get("date") or ""
+            )
+            candidate_ts = str(
+                candidate_record.get("ts") or candidate_record.get("date") or ""
+            )
+            if candidate_ts > library_ts:
+                record = {**candidate_record, "from": "candidate"}
+            else:
+                record = {**library_record, "from": "source"}
+        elif library_record:
+            record = {**library_record, "from": "source"}
+        elif candidate_record:
+            record = {**candidate_record, "from": "candidate"}
         return {
             **item,
             "in_library": library_key or None,
@@ -395,7 +413,8 @@ def with_library_status(
         }
 
     if not project.db_path.exists():
-        return [annotated(item, None, {}) for item in items]
+        reading = CommitmentsStore(project).reading_statuses()
+        return [annotated(item, None, reading) for item in items]
     store = Store(project)
     try:
         lib = library_index(store)

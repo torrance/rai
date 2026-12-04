@@ -110,6 +110,21 @@ def test_reading_status_latest_wins_and_is_validated(project):
     assert "status must be" in cs.set_reading_status("x", "mostly")["error"]
 
 
+def test_a_candidate_reading_record_defaults_to_the_candidate_key(project):
+    cs = CommitmentsStore(project)
+    cs.set_reading_status("c1", "read")
+    record = cs.reading_statuses()["C1"]
+    assert record["source_key"] == "candidate:C1"
+
+
+def test_reading_status_keeps_the_event_timestamp(project):
+    cs = CommitmentsStore(project)
+    cs.set_reading_status("arendt1958", "read")
+    record = cs.reading_statuses()["arendt1958"]
+    assert record["ts"]
+    assert record["date"] == record["ts"][:10]
+
+
 def test_reading_status_tracks_immutable_source_key_across_cite_key_rename(project):
     store = Store(project)
     store.conn.execute(

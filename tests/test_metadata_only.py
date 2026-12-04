@@ -166,7 +166,7 @@ def test_set_reading_status_works_for_a_metadata_only_source(project, monkeypatc
     result = call(
         server,
         "set_reading_status",
-        cite_key="thompson1963",
+        work="thompson1963",
         status="read",
         writer_utterance="I've read Thompson",
     )

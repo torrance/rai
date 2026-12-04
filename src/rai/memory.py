@@ -178,6 +178,7 @@ class WriterReadingRecord(Authorship):
     status: Literal["not read", "skimmed", "read", "studied"]
     note: str = ""
     date: str = ""
+    ts: str = ""
     provenance: Provenance = Field(
         default_factory=lambda: writer_record_provenance(source_key="")
     )
@@ -755,6 +756,14 @@ class CommitmentsStore:
                     cite_key = str(src["cite_key"] or cite_key).strip()
             finally:
                 store.close()
+        candidate_id = cite_key.upper()
+        if (
+            not resolved_source_key
+            and candidate_id.startswith("C")
+            and candidate_id[1:].isdigit()
+        ):
+            resolved_source_key = f"candidate:{candidate_id}"
+            cite_key = candidate_id
         resolved_source_key = resolved_source_key or cite_key
         self._append(
             {
@@ -804,12 +813,14 @@ class CommitmentsStore:
             if status not in READING_STATUSES:
                 continue
             auth = _authorship(e)
+            ts = str(e.get("ts", ""))
             by_key[canonical_skey] = WriterReadingRecord(
                 source_key=canonical_skey,
                 cite_key=current_ckey,
                 status=status,  # type: ignore[arg-type]
                 note=str(e.get("note", "")),
-                date=str(e.get("ts", ""))[:10],
+                date=ts[:10],
+                ts=ts,
                 provenance=provenance_for(
                     auth["author"],
                     confirmed_by_writer=auth["confirmed_by_writer"],
@@ -828,6 +839,7 @@ class CommitmentsStore:
                 "status": rec.status,
                 "note": rec.note,
                 "date": rec.date,
+                "ts": rec.ts,
                 "provenance": rec.provenance.model_dump(mode="json"),
             }
         return out

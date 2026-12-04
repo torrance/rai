@@ -963,34 +963,59 @@ def make_server(project: Project) -> FastMCP:
 
     @mcp.tool()
     def set_reading_status(
-        cite_key: str,
+        work: str,
         status: str,
         note: str = "",
         writer_utterance: str = "",
         agent: str = "",
     ) -> dict[str, Any]:
-        """Record how much of a source the writer has read (returns ToolResult).
+        """Record how much of a source or listed work the writer has read.
 
         Reading status belongs to the writer only. Never record your own
         reading here; neither peer nor critic has a reading status.
 
+        work: a library cite key or key, or a listed work's id (C12).
         status: not read | skimmed | read | studied. writer_utterance: the
         writer's exact words. agent: your own name ("peer" or "critic").
         """
-        s = store()
-        try:
-            source = s.source(cite_key)
+        work = str(work or "").strip()
+        candidate_id = work.upper()
+        candidate = None
+        if candidate_id.startswith("C") and candidate_id[1:].isdigit():
+            candidate = commitments().find_candidate(candidate_id)
+        if candidate is not None:
+            candidate_id = str(candidate["id"]).strip().upper()
+            annotated = cand.with_library_status(project, [candidate])[0]
+            source = None
+            if annotated["in_library"]:
+                s = store()
+                try:
+                    source = s.source(annotated["in_library"])
+                finally:
+                    s.close()
+            if source is not None:
+                source_key = str(source["key"] or "")
+                resolved_cite_key = str(
+                    source["cite_key"] or annotated["in_library"] or candidate_id
+                )
+            else:
+                source_key = f"candidate:{candidate_id}"
+                resolved_cite_key = candidate_id
+        else:
+            s = store()
+            try:
+                source = s.source(work)
+            finally:
+                s.close()
             if source is None:
-                err = f"No source {cite_key!r} in the library."
+                err = f"No library source or listed work {work!r}."
                 return _wrap_result(
                     writer_record_provenance(),
                     {"error": err},
                     warnings=[err],
                 )
             source_key = str(source["key"] or "")
-            resolved_cite_key = str(source["cite_key"] or cite_key)
-        finally:
-            s.close()
+            resolved_cite_key = str(source["cite_key"] or work)
         res = commitments().set_reading_status(
             resolved_cite_key,
             status,
@@ -1000,6 +1025,7 @@ def make_server(project: Project) -> FastMCP:
             agent=agent,
         )
         if _recorded(res):
+            cand.render_reading_list(project)
             _after_record(project)
         return _wrap_result(writer_record_provenance(source_key=source_key), res)
 

@@ -218,10 +218,30 @@ class ContextCompiler:
 
     def _reading_log_block(self, status: Status) -> str:
         reading = self.commitments.reading_statuses()
+        candidates = with_library_status(self.project, self.commitments.candidates())
+        library_records = {
+            key: value
+            for key, value in reading.items()
+            if not str(value.get("source_key") or "").startswith("candidate:")
+        }
+        for candidate in candidates:
+            if candidate["in_library"] and candidate.get("reading"):
+                library_records[candidate["in_library"]] = candidate["reading"]
         read_count = sum(
-            1 for item in reading.values() if item["status"] in {"read", "studied"}
+            1
+            for item in library_records.values()
+            if item["status"] in {"read", "studied"}
         )
-        skimmed = sum(1 for item in reading.values() if item["status"] == "skimmed")
+        skimmed = sum(
+            1 for item in library_records.values() if item["status"] == "skimmed"
+        )
+        outside = sum(
+            1
+            for candidate in candidates
+            if not candidate["in_library"]
+            and candidate.get("reading")
+            and candidate["reading"]["status"] in {"read", "studied"}
+        )
         if read_count or skimmed:
             line = (
                 f"Writer only: {read_count} of {status.sources} read or "
@@ -229,6 +249,9 @@ class ContextCompiler:
             )
         else:
             line = "Writer only: none recorded; every source counts as not read."
+        if outside:
+            noun = "work" if outside == 1 else "works"
+            line += f" (+ {outside} listed {noun} read outside the library)"
         if status.annotation_count:
             line += (
                 f" Zotero annotations (writer's own): {status.annotation_count} in "

@@ -489,8 +489,42 @@ def read_notes(
             lines.append(line)
         return "\n".join(lines)
     if key == "reading":
+        from .candidates import with_library_status
+
         items = commitments.reading_statuses()
-        if not items:
+        candidates = with_library_status(project, commitments.candidates())
+        lines: dict[str, str] = {}
+        for key, record in items.items():
+            if str(record.get("source_key") or "").startswith("candidate:"):
+                continue
+            text = f"{key}: {record['status']} ({record['date']})"
+            if record["note"]:
+                text += f" - {record['note']}"
+            lines[key] = text
+        for candidate in candidates:
+            record = candidate.get("reading")
+            if not record:
+                continue
+            candidate_id = str(candidate["id"]).strip().upper()
+            if candidate["in_library"]:
+                key = candidate["in_library"]
+                label = key
+                if record.get("from") == "candidate":
+                    label += (
+                        f" (recorded as {candidate_id} before it was in your library)"
+                    )
+                text = f"{label}: {record['status']} ({record['date']})"
+                lines[key] = text
+            else:
+                title = candidate["library_title"] or candidate["title"] or "Untitled"
+                key = f"candidate:{candidate_id}"
+                lines[key] = (
+                    f"{candidate_id} (not in your library: {title}): "
+                    f"{record['status']} ({record['date']})"
+                )
+            if record["note"]:
+                lines[key] += f" - {record['note']}"
+        if not lines:
             return (
                 "No writer reading status recorded: every source counts as not read. "
                 "Reading status belongs to the writer only; the agents have no "
@@ -498,11 +532,7 @@ def read_notes(
             )
         return (
             "Writer's reading status (the agents have no reading status):\n"
-            + "\n".join(
-                f"{k}: {v['status']} ({v['date']})"
-                + (f" - {v['note']}" if v["note"] else "")
-                for k, v in sorted(items.items())
-            )
+            + "\n".join(lines[key] for key in sorted(lines))
         )
     if key == "sources":
         return _sources(project)

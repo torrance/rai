@@ -209,11 +209,85 @@ def test_search_passages_reports_index_errors(project, monkeypatch):
 
 def test_set_reading_status_checks_the_source_exists(project):
     server = make_server(project)
-    env = payload(call(server, "set_reading_status", cite_key="nobody", status="read"))
+    env = payload(call(server, "set_reading_status", work="nobody", status="read"))
     assert env["provenance"]["origin"] == "writer_record"
+    assert "No library source or listed work 'nobody'" in str(env["data"])
     from rai.memory import CommitmentsStore
 
     assert CommitmentsStore(project).reading_statuses() == {}
+
+
+def test_set_reading_status_accepts_an_unheld_candidate_id(project):
+    from rai.memory import CommitmentsStore
+
+    cs = CommitmentsStore(project)
+    cs.add_candidate(
+        {"title": "Unheld Work", "url_or_doi": "10.1/unheld"}, status="shortlisted"
+    )
+    from rai.candidates import render_reading_list
+
+    render_reading_list(project)
+    server = make_server(project)
+    env = payload(
+        call(
+            server,
+            "set_reading_status",
+            work="C1",
+            status="read",
+            writer_utterance="I've read it",
+        )
+    )
+    assert "error" not in env["data"]
+    record = CommitmentsStore(project).reading_statuses()["C1"]
+    assert record["source_key"] == "candidate:C1"
+    assert record["status"] == "read"
+    assert "## Read (1)" in project.reading_list.read_text()
+
+    missing = payload(call(server, "set_reading_status", work="C99", status="read"))
+    assert "No library source or listed work 'C99'" in str(missing["data"])
+
+
+def test_set_reading_status_uses_the_library_source_for_a_held_candidate(project):
+    import numpy as np
+
+    from rai.memory import CommitmentsStore
+    from rai.store import Store
+
+    store = Store(project)
+    store.write_source(
+        {
+            "key": "zotero:H1",
+            "title": "Held Work",
+            "authors": ["H. Author"],
+            "year": "2020",
+            "kind": "book",
+            "cite_key": "held2020",
+            "doi": "10.1/held",
+            "status": "ok",
+        },
+        [],
+        [],
+        np.zeros((0, project.models.embedding_dims), dtype=np.float32),
+    )
+    store.close()
+    CommitmentsStore(project).add_candidate(
+        {"title": "Held Work", "url_or_doi": "10.1/held"}, status="shortlisted"
+    )
+    server = make_server(project)
+    env = payload(
+        call(
+            server,
+            "set_reading_status",
+            work="C1",
+            status="skimmed",
+            writer_utterance="I've skimmed it",
+        )
+    )
+    assert "error" not in env["data"]
+    statuses = CommitmentsStore(project).reading_statuses()
+    assert statuses["held2020"]["source_key"] == "zotero:H1"
+    assert statuses["held2020"]["status"] == "skimmed"
+    assert "C1" not in statuses
 
 
 def test_save_candidate_builds_the_reading_list(project):
@@ -539,7 +613,7 @@ def test_recording_a_reading_status_updates_the_briefing(project, fake_ollama):
         call(
             server,
             "set_reading_status",
-            cite_key="writer2024",
+            work="writer2024",
             status="read",
             writer_utterance="I've read it",
         )
@@ -548,7 +622,7 @@ def test_recording_a_reading_status_updates_the_briefing(project, fake_ollama):
     assert "Writer only: 1 of 1 read or studied" in _brief(project)
     # An error records nothing, and rebuilds nothing.
     project.brief_path.write_text("UNCHANGED")
-    payload(call(server, "set_reading_status", cite_key="nobody", status="read"))
+    payload(call(server, "set_reading_status", work="nobody", status="read"))
     assert _brief(project) == "UNCHANGED"
 
 
