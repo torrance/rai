@@ -1337,6 +1337,7 @@ def make_server(project: Project) -> FastMCP:
         access: str,
         verdict: str,
         status: str,
+        reassess: bool = False,
         note: str = "",
         writer_utterance: str = "",
         agent: str = "",
@@ -1358,8 +1359,11 @@ def make_server(project: Project) -> FastMCP:
         verdict: your recommendation to the writer ("read in full", "read
         sections: ...", or "skip"), each with a one-line reason. Candidate
         assessment fields are a prior assessment, not memory: re-read the work
-        before discussing its content later. agent: your own name ("peer" or
-        "critic"). Returns a ToolResult envelope.
+        before discussing its content later. reassess: set true only to replace
+        the recommendation of a work already on the list, after the writer has
+        agreed to the change. Otherwise an existing work keeps its assessment, and
+        only the status is applied. agent: your own name ("peer" or "critic").
+        Returns a ToolResult envelope.
         """
         entry = {
             "title": title,
@@ -1380,6 +1384,7 @@ def make_server(project: Project) -> FastMCP:
             note=note,
             writer_utterance=writer_utterance,
             agent=agent,
+            reassess=reassess,
         )
         if _recorded(res):
             _after_record(project)
@@ -1391,6 +1396,7 @@ def make_server(project: Project) -> FastMCP:
     def save_candidates(
         candidates: list[dict],
         status: str = "",
+        reassess: bool = False,
         note: str = "",
         writer_utterance: str = "",
         agent: str = "",
@@ -1411,7 +1417,11 @@ def make_server(project: Project) -> FastMCP:
         entry in input order, plus saved, duplicate and error counts. Record one
         work per entry; never bundle several works into one id. Candidate
         assessment fields are prior assessments, not memory: re-read before
-        discussing their content.
+        discussing their content. reassess: set true only to replace the
+        recommendation of works already on the list, after the writer has agreed
+        to the change. Otherwise an existing work keeps its assessment, and only
+        the status is applied; an entry may override the call-level flag with its
+        own `reassess`.
         """
         res = cand.save_candidates(
             project,
@@ -1420,6 +1430,7 @@ def make_server(project: Project) -> FastMCP:
             note=note,
             writer_utterance=writer_utterance,
             agent=agent,
+            reassess=reassess,
         )
         if _recorded(res):
             _after_record(project)

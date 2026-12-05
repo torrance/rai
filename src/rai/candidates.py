@@ -1114,6 +1114,7 @@ def _save_one(
     note: str,
     writer_utterance: str,
     agent: str,
+    reassess: bool = False,
 ) -> dict[str, Any]:
     """Resolve a library source, then add or reuse its list entry."""
     warning = ""
@@ -1157,6 +1158,7 @@ def _save_one(
                 writer_utterance=writer_utterance,
                 agent=agent,
                 aliases=candidate_aliases(project, existing_ref),
+                reassess=reassess,
             )
             if result.get("duplicate"):
                 result = {
@@ -1200,6 +1202,7 @@ def _save_one(
         writer_utterance=writer_utterance,
         agent=agent,
         aliases=candidate_aliases(project, str(entry.get("url_or_doi") or "")),
+        reassess=reassess,
     )
     if warning:
         result["warnings"] = [warning]
@@ -1214,10 +1217,12 @@ def save_candidate(
     note: str = "",
     writer_utterance: str = "",
     agent: str = "",
+    reassess: bool = False,
 ) -> dict[str, Any]:
     """Record a work the writer decided about, and refresh the list.
 
     ``entry["url_or_doi"]`` may be an external DOI/URL or a library cite key.
+    ``reassess`` replaces an existing work's assessment after the writer agrees.
     """
     result = _save_one(
         project,
@@ -1226,6 +1231,7 @@ def save_candidate(
         note=note,
         writer_utterance=writer_utterance,
         agent=agent,
+        reassess=reassess,
     )
     render_reading_list(project)
     result["list"] = project.rel(project.reading_list)
@@ -1243,6 +1249,7 @@ def save_candidates(
     note: str = "",
     writer_utterance: str = "",
     agent: str = "",
+    reassess: bool = False,
 ) -> dict[str, Any]:
     """Record several assessed works in one call, reporting each result."""
     if not entries:
@@ -1285,6 +1292,7 @@ def save_candidates(
             continue
         entry_note = entry.get("note") or note
         entry_utterance = entry.get("writer_utterance") or writer_utterance
+        entry_reassess = bool(entry.get("reassess", reassess))
         result = _save_one(
             project,
             entry,
@@ -1292,6 +1300,7 @@ def save_candidates(
             note=entry_note,
             writer_utterance=entry_utterance,
             agent=agent,
+            reassess=entry_reassess,
         )
         warnings.extend(result.get("warnings") or [])
         if result.get("duplicate"):

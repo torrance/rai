@@ -1846,7 +1846,10 @@ def test_saving_a_library_source_reuses_its_definite_match(project):
         authors=["C. Lafont"],
     )
     filled = candidates.save_candidate(
-        project, save_entry("lafont2015", "Lafont Work"), status="shortlisted"
+        project,
+        save_entry("lafont2015", "Lafont Work"),
+        status="shortlisted",
+        reassess=True,
     )
     assert filled["ok"] and filled["reassessed"] and filled["id"] == "C1"
     candidates_now = CommitmentsStore(project).candidates()
@@ -2002,6 +2005,44 @@ def test_several_definite_matches_warn_and_reuse_the_lowest(project):
     assert len(CommitmentsStore(project).candidates()) == 2
 
 
+def test_saving_an_existing_work_without_reassess_keeps_the_assessment(project):
+    first = candidates.save_candidate(
+        project,
+        save_entry("10.1/work", "Work", verdict="read in full"),
+        status="shortlisted",
+    )
+    second = candidates.save_candidate(
+        project,
+        save_entry("10.1/work", "Work", verdict="read chapter 2"),
+        status="maybe",
+    )
+    assert second["ok"] and second["updated"] and not second["reassessed"]
+    candidate = CommitmentsStore(project).candidates()[0]
+    assert candidate["verdict"] == "read in full"
+    assert candidate["status"] == "maybe"
+    assert first["id"] == second["id"]
+    assert "**Recommended:** read in full" in project.reading_list.read_text()
+
+
+def test_a_batch_save_without_reassess_keeps_an_existing_assessment(project):
+    first = candidates.save_candidate(
+        project,
+        save_entry("10.1/work", "Work", verdict="read in full"),
+        status="shortlisted",
+    )
+    result = candidates.save_candidates(
+        project,
+        [
+            save_entry(
+                "10.1/work", "Work", verdict="read chapter 2", status="shortlisted"
+            )
+        ],
+    )
+    assert result["duplicates"] == 1 and result["saved"] == 0
+    assert result["results"][0]["id"] == first["id"]
+    assert CommitmentsStore(project).candidates()[0]["verdict"] == "read in full"
+
+
 def test_reassessment_keeps_a_read_work_in_read(project):
     add_source(
         project,
@@ -2024,6 +2065,7 @@ def test_reassessment_keeps_a_read_work_in_read(project):
         project,
         save_entry("10.1/lafont", "Lafont Work", verdict="read chapter 3 instead"),
         status="shortlisted",
+        reassess=True,
     )
     assert result["ok"] and result["reassessed"] and not result["updated"]
     text = project.reading_list.read_text()
@@ -2046,6 +2088,7 @@ def test_reassessment_of_a_source_entry_keeps_the_source_reference(project):
         project,
         save_entry("lafont2015", "Lafont Work", verdict="read chapter 3"),
         status="shortlisted",
+        reassess=True,
     )
     assert second["ok"] and second["reassessed"] and second["id"] == first["id"]
     candidates_now = CommitmentsStore(project).candidates()
@@ -2079,6 +2122,7 @@ def test_save_candidates_counts_a_reassessment_as_saved(project):
                 status="shortlisted",
             )
         ],
+        reassess=True,
     )
     assert result["saved"] == 1 and result["duplicates"] == 0
     assert CommitmentsStore(project).candidates()[0]["verdict"] == "read chapter 3"

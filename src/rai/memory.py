@@ -1446,6 +1446,7 @@ class CommitmentsStore:
         agent: str = "",
         session: str = "",
         aliases: set[str] | None = None,
+        reassess: bool = False,
     ) -> dict[str, Any]:
         status = str(status or "").strip()
         if status not in CANDIDATE_DECISIONS:
@@ -1458,12 +1459,16 @@ class CommitmentsStore:
         with ledger_lock(self.path):
             existing = self.find_candidate(ref, aliases=aliases)
             if existing:
-                changed = {
-                    key: value
-                    for key in CANDIDATE_ASSESSMENT_FIELDS
-                    if (value := str(entry.get(key, "")).strip())
-                    and value != str(existing.get(key, "")).strip()
-                }
+                changed = (
+                    {
+                        key: value
+                        for key in CANDIDATE_ASSESSMENT_FIELDS
+                        if (value := str(entry.get(key, "")).strip())
+                        and value != str(existing.get(key, "")).strip()
+                    }
+                    if reassess
+                    else {}
+                )
                 status_changed = existing["status"] != status
                 events: list[dict[str, Any]] = []
                 if changed:

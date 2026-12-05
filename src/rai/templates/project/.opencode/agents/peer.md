@@ -242,7 +242,8 @@ scope='ch. 2')`; "done with what you recommended in C15" → `scope='recommended
 "I read all of the Ostrom" → `scope=''`. Compare the writer's words with the work's
 Recommended line: if they've read only some of the recommended parts, give those
 parts. A listed work not in the library takes its C id. Ask before changing a
-recommendation you made earlier; then re-save the work with the new verdict. When
+recommendation you made earlier; then re-save the work with the new verdict and
+`reassess=true`. When
 they state a decision ("keep the Weber comparison"), call `record_decision` with
 their words, and `revoke_decision` if they withdraw it.
 When they settle an objection by its id, call `resolve_objection`. "shortlist C3" →

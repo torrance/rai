@@ -119,6 +119,7 @@ def test_reassessment_updates_changed_fields_and_provenance(project):
         {**entry, "serves": "new", "verdict": "read ch. 2"},
         status="shortlisted",
         agent="critic",
+        reassess=True,
     )
     assert result["ok"] and result["reassessed"] and not result["updated"]
     candidate = cs.find_candidate("10.1/t")
@@ -149,9 +150,40 @@ def test_reassessment_and_status_change_return_both_flags(project):
         "verdict": "skip",
     }
     cs.add_candidate(entry, status="shortlisted")
-    result = cs.add_candidate({**entry, "verdict": "read ch. 2"}, status="maybe")
+    result = cs.add_candidate(
+        {**entry, "verdict": "read ch. 2"}, status="maybe", reassess=True
+    )
     assert result["ok"] and result["updated"] and result["reassessed"]
     assert cs.find_candidate("10.1/t")["status"] == "maybe"
+    assert cs.find_candidate("10.1/t")["verdict"] == "read ch. 2"
+
+
+def test_a_resave_without_reassess_ignores_changed_assessment(project):
+    cs = CommitmentsStore(project)
+    entry = {
+        "title": "T",
+        "url_or_doi": "10.1/t",
+        "serves": "old",
+        "claim": "c",
+        "evidence": "e",
+        "standing": "s",
+        "fit": "f",
+        "read_depth": "abstract",
+        "access": "closed",
+        "verdict": "skip",
+    }
+    cs.add_candidate(entry, status="shortlisted")
+    result = cs.add_candidate({**entry, "verdict": "read ch. 2"}, status="shortlisted")
+    assert result["duplicate"] and not result["ok"]
+    assert cs.find_candidate("10.1/t")["verdict"] == "skip"
+    assert not [e for e in cs._events() if e.get("event") == "reassess"]
+
+    changed = cs.add_candidate(
+        {**entry, "verdict": "read ch. 2"},
+        status="shortlisted",
+        reassess=True,
+    )
+    assert changed["ok"] and changed["reassessed"]
     assert cs.find_candidate("10.1/t")["verdict"] == "read ch. 2"
 
 
