@@ -314,7 +314,7 @@ def possible_library_matches(
     candidate_id: str,
     judgements: dict[tuple[str, str], dict[str, Any]],
 ) -> list[dict[str, Any]]:
-    """Up to three close library titles the writer has not rejected."""
+    """Every close library title the writer has not rejected."""
     title = _match_title(title)
     if not title:
         return []
@@ -338,7 +338,7 @@ def possible_library_matches(
             "metadata_only": is_metadata_only(row),
             "score": score,
         }
-        for score, row in found[:3]
+        for score, row in found
     ]
 
 
@@ -1014,7 +1014,7 @@ def _candidate_entry_lines(
         lines.append(marker)
     else:
         lines.append("**Not in your library**")
-        for possible in candidate["possible_matches"]:
+        for possible in candidate["possible_matches"][:3]:
             lines.append(_possible_library_line(possible))
     details = []
     if meta["venue"]:

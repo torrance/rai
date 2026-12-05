@@ -547,7 +547,7 @@ def test_read_notes_possible_match_lists_both_records(project):
     ) in text
 
 
-def test_possible_matches_are_capped_at_three(project):
+def test_all_possible_matches_are_kept_but_three_are_shown(project):
     for index in range(4):
         add_source(
             project,
@@ -562,7 +562,9 @@ def test_possible_matches_are_capped_at_three(project):
     items = candidates.with_library_status(
         project, CommitmentsStore(project).candidates()
     )
-    assert len(items[0]["possible_matches"]) == 3
+    assert len(items[0]["possible_matches"]) == 4
+    text = candidates.render_reading_list(project).read_text()
+    assert text.count("**Possibly in your library:**") == 3
 
 
 def test_possible_matches_are_sorted_by_score(project):
@@ -1866,6 +1868,44 @@ def test_saving_a_library_source_reuses_its_definite_match(project):
     )
     assert moved["ok"] and moved["updated"] and moved["id"] == "C1"
     assert len(CommitmentsStore(project).candidates()) == 1
+
+
+def test_a_fourth_possible_match_is_kept_but_only_three_are_shown(project):
+    for index, cite in enumerate(
+        ("first2020", "second2020", "third2020", "fourth2020"), start=1
+    ):
+        add_source(
+            project,
+            key=f"zotero:{index}",
+            cite_key=cite,
+            title="Shared Work",
+            authors=[],
+        )
+    add_candidate(
+        project,
+        ref="https://example.org/shared",
+        title="Shared Work",
+        authors=[],
+    )
+    items = candidates.with_library_status(
+        project, CommitmentsStore(project).candidates()
+    )
+    possible = items[0]["possible_matches"]
+    assert len(possible) == 4
+    hidden = possible[3]
+    text = candidates.render_reading_list(project).read_text()
+    assert text.count("**Possibly in your library:**") == 3
+    assert f"`{hidden['cite_key']}`" not in text
+    notes = read_notes(project, "candidates", status="possible_match")
+    assert notes.count("possibly in library as") == 3
+    assert hidden["cite_key"] not in notes
+
+    result = candidates.save_candidate(
+        project, save_entry(hidden["cite_key"], "Shared Work"), status="shortlisted"
+    )
+    assert not result["ok"]
+    assert "possible match, not confirmed" in result["error"]
+    assert "C1" in result["error"]
 
 
 def test_saving_a_possible_match_asks_before_reusing_it(project):

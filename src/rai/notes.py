@@ -618,7 +618,7 @@ def read_notes(
             if c["note"]:
                 line += f" (note: {c['note']})"
             lines.append(line)
-            for possible in c["possible_matches"]:
+            for possible in c["possible_matches"][:3]:
                 possible_authors = authors_label(possible["authors"])
                 possible_year = year_label(possible["year"])
                 lines.append(
