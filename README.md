@@ -310,7 +310,7 @@ The reading list in `reports/reading-list.md` holds the works recommended to you
 - Reading is recorded against the recommendation. "I've read chapter 2 of Lafont" keeps the work on the shortlist and shows `read so far: ch. 2`. When you have read the whole work or the part recommended for it, it moves to **Read** with what you read, when, and why it was recommended. Read works stay there.
 - A work held only in print can be marked read by its `C` id ("I've read C21").
 - Ask "what should I read next?" and Peer uses your shortlist, with works in progress first, whether or not you hold them.
-- "Drop C14, I don't need it" moves it to **Not shown again**, with the agent's original recommendation.
+- "Drop C14, I don't need it" moves it to **Not shown again** as one compact line; the full record stays in your ledger and in `rai show candidates --status dismissed`.
 
 Matching uses a shared DOI, URL, OpenAlex identifier or ISBN, or for books with no shared identifier, the title and first two authors; years are ignored, so editions match. If a listed work's title is close to something in your library but rai cannot be certain, it is shown as a possible match, and an agent will ask you whether it is the same work. Your answer decides, and you can overturn any match, automatic or confirmed, in chat. Dismissed works are not offered possible matches. A candidate record is a prior assessment, not memory: if you ask Peer about the work in a later session, it re-reads it before discussing its content. rai never adds anything to Zotero. To bring a shortlisted or maybe-pile work into your library, add it to Zotero yourself and then run `rai refresh`: from then on it is an ordinary source.
 

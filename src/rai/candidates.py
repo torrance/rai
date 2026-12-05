@@ -997,6 +997,20 @@ def _reading_lines(
     return [line]
 
 
+def _dismissed_line(candidate: dict[str, Any], meta: dict[str, Any]) -> str:
+    authors = authors_label(candidate["library_authors"] or meta["authors"])
+    year = year_label(candidate["library_year"] or meta["year"])
+    title = (
+        candidate["library_title"] or meta["title"] or candidate["title"] or "Untitled"
+    )
+    line = f"- {candidate['id']} · {authors} ({year}) — {title}"
+    if candidate["in_library"]:
+        line += f" · in your library `{candidate['in_library']}`"
+    if candidate["note"]:
+        line += f" (your note: {candidate['note']})"
+    return line
+
+
 def section_order(
     candidates: list[dict[str, Any]], section: str
 ) -> list[dict[str, Any]]:
@@ -1123,7 +1137,12 @@ def render_reading_list(project: Project) -> Path:
             if index is None:
                 index = candidate_metadata_index(project)
             meta = candidate_metadata(project, candidate, index=index)
-            lines += _candidate_entry_lines(candidate, meta)
+            if name == "dismissed":
+                lines.append(_dismissed_line(candidate, meta))
+            else:
+                lines += _candidate_entry_lines(candidate, meta)
+        if name == "dismissed":
+            lines.append("")
     path = project.reading_list
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("\n".join(lines).rstrip() + "\n", encoding="utf-8")

@@ -709,7 +709,7 @@ def test_a_dismissed_work_can_be_confirmed_without_changing_its_status(project):
     assert "listed work may" not in build_brief(project)
     text = candidates.render_reading_list(project).read_text()
     assert "## Not shown again (1)" in text
-    assert "**Recommended:** -" in text
+    assert "**Recommended:**" not in text
     assert "**Possibly in your library:**" not in text
     assert "C1 [dismissed] [not in library]" in read_notes(
         project, "candidates", status="dismissed"
@@ -722,7 +722,7 @@ def test_a_dismissed_work_can_be_confirmed_without_changing_its_status(project):
     )
     text = candidates.render_reading_list(project).read_text()
     assert "## Not shown again (1)" in text
-    assert "**In your library:** `ostrom2010`" in text
+    assert "· in your library `ostrom2010`" in text
     assert cs.candidates()[0]["status"] == "dismissed"
     assert "C1 [dismissed] [in library: ostrom2010]" in read_notes(
         project, "candidates", status="dismissed"
@@ -1024,7 +1024,7 @@ def test_held_works_keep_their_places_in_the_list_and_notes(project):
     )
     text = candidates.render_reading_list(project).read_text()
     assert text.index("## Shortlisted (1)") < text.index("## Not shown again (1)")
-    assert text.index("### C2") < text.index("### C1")
+    assert text.index("### C2") < text.index("- C1")
     notes = read_notes(project, "candidates")
     assert notes.index("C2 [shortlisted]") < notes.index("C1 [dismissed]")
     assert "[in library: first2020]" in notes
@@ -1049,8 +1049,8 @@ def test_a_dismissed_work_now_in_the_library_stays_dismissed(project):
     )
     text = candidates.render_reading_list(project).read_text()
     assert "## Not shown again (1)" in text
-    assert "**In your library:** `lundstrom2024`" in text
-    assert "**Recommended:** -" in text
+    assert "· in your library `lundstrom2024`" in text
+    assert "**Recommended:**" not in text
 
 
 def test_briefing_counts_held_and_read_notes_orders_all_four_groups(project):
@@ -1204,7 +1204,8 @@ def test_the_four_sections_hold_every_candidate_once(project):
     ]
     positions = [text.index(heading) for heading in headings]
     assert positions == sorted(positions)
-    assert text.count("### C") == 4
+    assert text.count("### C") == 3
+    assert text.count("\n- C3 ·") == 1
     assert "## Now in your library" not in text
 
 
@@ -1328,7 +1329,7 @@ def test_in_progress_works_come_first_in_their_section(project):
     assert text.index("### C1") < text.index("### C3")
 
 
-def test_a_dismissed_work_still_shows_the_original_recommendation(project):
+def test_a_dismissed_work_renders_one_line_with_its_note(project):
     CommitmentsStore(project).add_candidate(
         {
             "title": "Dismissed Work",
@@ -1347,19 +1348,22 @@ def test_a_dismissed_work_still_shows_the_original_recommendation(project):
     )
     text = candidates.render_reading_list(project).read_text()
     assert "## Not shown again (1)" in text
-    assert "**Title:** Dismissed Work" in text
-    assert "**Not in your library**" in text
-    assert "**Recommended:** read chapter 2 for the objection" in text
-    for label in (
-        "Serves: q1",
-        "Claim: The objection rests on chapter 2.",
-        "Evidence: Chapter 2 sets out the distinction.",
-        "Standing: Peer-reviewed book.",
-        "Fit: Relevant to chapter 3.",
-        "Access: library",
-        "Your decision note: keep for later",
+    assert (
+        "- C1 · Unknown author (n.d.) — Dismissed Work (your note: keep for later)"
+        in text
+    )
+    assert text.count("- C1 ·") == 1
+    for absent in (
+        "**Title:**",
+        "**Recommended:**",
+        "Serves:",
+        "Claim:",
+        "Evidence:",
+        "Standing:",
+        "Fit:",
+        "Access:",
     ):
-        assert label in text
+        assert absent not in text
     notes = read_notes(project, "candidates", status="dismissed")
     assert "recommended: read chapter 2 for the objection" in notes
     assert "assessment basis: full text" in notes
@@ -1735,7 +1739,7 @@ def test_a_skimmed_work_stays_on_the_shortlist(project, monkeypatch):
     assert "**Your reading:** skimmed (3 Dec 2026)" in text
 
 
-def test_a_dismissed_work_keeps_its_reading_line(project, monkeypatch):
+def test_a_dismissed_work_does_not_show_a_reading_line(project, monkeypatch):
     import rai.memory as memory
 
     add_candidate(
@@ -1746,10 +1750,13 @@ def test_a_dismissed_work_keeps_its_reading_line(project, monkeypatch):
         status="dismissed",
     )
     monkeypatch.setattr(memory, "now", lambda: "2026-12-03T00:00:00+00:00")
-    CommitmentsStore(project).set_reading_status("C1", "read", scope="ch. 2")
+    CommitmentsStore(project).set_reading_status(
+        "C1", "read", scope="ch. 2", source_key="candidate:C1"
+    )
     text = candidates.render_reading_list(project).read_text()
     assert "## Not shown again (1)" in text
-    assert "**Your reading:** read so far: ch. 2 (3 Dec 2026)" in text
+    assert text.count("- C1 ·") == 1
+    assert "**Your reading:**" not in text
 
 
 def test_saving_a_library_cite_key_creates_a_source_reference(project):

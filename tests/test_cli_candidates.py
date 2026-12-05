@@ -314,7 +314,7 @@ def test_the_reading_list_shows_the_three_status_sections(project):
     text = project.reading_list.read_text()
     assert text.index("## Shortlisted (1)") < text.index("## Maybe pile (1)")
     assert text.index("## Maybe pile (1)") < text.index("## Not shown again (1)")
-    assert "note: not relevant" in text
+    assert "your note: not relevant" in text
 
 
 def test_a_work_read_by_openalex_and_saved_by_doi_is_one_candidate(
