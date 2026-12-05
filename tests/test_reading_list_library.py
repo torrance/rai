@@ -1834,8 +1834,11 @@ def test_writer_notes_do_not_match_external_doi_or_url(project):
     )
     store = Store(project)
     assert store.source_by_doi_or_url("10.1/notes") is None
-    assert store.source_by_doi_or_url("https://example.org/notes") is None
+    assert store.source_by_doi_or_url("", "https://example.org/notes") is None
     assert store.source_by_doi_or_url("10.1/notes", include_writer_notes=True)
+    assert store.source_by_doi_or_url(
+        "", "https://example.org/notes", include_writer_notes=True
+    )
 
     folder = project.candidates_dir / candidates.candidate_id("10.1/notes")
     folder.mkdir(parents=True, exist_ok=True)
