@@ -233,6 +233,14 @@ class LibraryIndex:
     by_source_key: dict[str, Any]
 
 
+@dataclass(frozen=True)
+class EffectiveReading:
+    """One reading record per work, keyed for the library and unheld list."""
+
+    by_source: dict[str, dict[str, Any]]
+    unheld: dict[str, dict[str, Any]]
+
+
 def library_index(store: Store) -> LibraryIndex:
     """Matchable library sources by identifier, title+authors, and immutable key."""
     by_key: dict[str, Any] = {}
@@ -367,6 +375,26 @@ def candidate_section(candidate: dict[str, Any]) -> str:
     return str(candidate.get("status") or "")
 
 
+def _choose_record(
+    library_record: dict[str, Any] | None,
+    candidate_record: dict[str, Any] | None,
+) -> dict[str, Any] | None:
+    """The later of a library and C record; the library wins an exact tie."""
+    if library_record and candidate_record:
+        library_ts = str(library_record.get("ts") or library_record.get("date") or "")
+        candidate_ts = str(
+            candidate_record.get("ts") or candidate_record.get("date") or ""
+        )
+        if candidate_ts > library_ts:
+            return {**candidate_record, "from": "candidate"}
+        return {**library_record, "from": "source"}
+    if library_record:
+        return {**library_record, "from": "source"}
+    if candidate_record:
+        return {**candidate_record, "from": "candidate"}
+    return None
+
+
 def with_library_status(
     project: Project, items: list[dict[str, Any]]
 ) -> list[dict[str, Any]]:
@@ -385,22 +413,7 @@ def with_library_status(
         candidate_key = str(item.get("id") or "").strip().upper()
         library_record = reading.get(library_key) if library_key else None
         candidate_record = reading.get(candidate_key) if candidate_key else None
-        record = None
-        if library_record and candidate_record:
-            library_ts = str(
-                library_record.get("ts") or library_record.get("date") or ""
-            )
-            candidate_ts = str(
-                candidate_record.get("ts") or candidate_record.get("date") or ""
-            )
-            if candidate_ts > library_ts:
-                record = {**candidate_record, "from": "candidate"}
-            else:
-                record = {**library_record, "from": "source"}
-        elif library_record:
-            record = {**library_record, "from": "source"}
-        elif candidate_record:
-            record = {**candidate_record, "from": "candidate"}
+        record = _choose_record(library_record, candidate_record)
         return {
             **item,
             "in_library": library_key or None,
@@ -479,6 +492,42 @@ def with_library_status(
         return out
     finally:
         store.close()
+
+
+def effective_reading(
+    project: Project, candidates: list[dict[str, Any]] | None = None
+) -> EffectiveReading:
+    """The writer's reading, one record per work, as the list and briefing use it."""
+    commitments = CommitmentsStore(project)
+    statuses = commitments.reading_statuses()
+    by_source = {
+        key: {**record, "from": "source"}
+        for key, record in statuses.items()
+        if not str(record.get("source_key") or "").startswith("candidate:")
+    }
+    if candidates is None:
+        candidates = with_library_status(project, commitments.candidates())
+    unheld: dict[str, dict[str, Any]] = {}
+    for candidate in candidates:
+        candidate_id = str(candidate.get("id") or "").strip().upper()
+        if not candidate_id:
+            continue
+        candidate_record = statuses.get(candidate_id)
+        if candidate.get("in_library"):
+            chosen = _choose_record(
+                by_source.get(candidate["in_library"]), candidate_record
+            )
+            if chosen:
+                if chosen.get("from") == "candidate":
+                    by_source[candidate["in_library"]] = {
+                        **chosen,
+                        "candidate": candidate_id,
+                    }
+        elif candidate_record:
+            chosen = _choose_record(None, candidate_record)
+            if chosen:
+                unheld[candidate_id] = {**chosen, "candidate": candidate_id}
+    return EffectiveReading(by_source=by_source, unheld=unheld)
 
 
 def authors_label(authors: list[str]) -> str:

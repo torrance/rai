@@ -33,7 +33,7 @@ from .llm import (
     map_model_calls,
     prompt_current,
 )
-from .memory import CommitmentsStore, source_notes
+from .memory import source_notes
 from .provenance import (
     EpistemicStatus,
     Origin,
@@ -1238,12 +1238,22 @@ def card_diff(project: Project, cite_key: str) -> str:
 
 
 def read_card(project: Project, cite_key: str, part: str = "both") -> str:
-    reading = CommitmentsStore(project).reading_statuses().get(cite_key)
+    from .candidates import effective_reading
+
+    reading = effective_reading(project).by_source.get(cite_key)
+    status = reading["status"] if reading else "not recorded"
+    if reading:
+        scope = str(reading.get("scope") or "")
+        if scope == "recommended":
+            status += " (the recommended part)"
+        elif scope:
+            status += f" ({scope})"
+        if reading.get("note"):
+            status += f" ({reading['note']})"
     role = read_json(card_json_path(project, cite_key)).get("role")
     out = [
         "Writer's reading status: "
-        + (reading["status"] if reading else "not read")
-        + (f" ({reading['note']})" if reading and reading["note"] else "")
+        + status
         + ". Reading status records only what the writer has read."
         + (f" Source role: {role}." if role else "")
     ]

@@ -134,7 +134,9 @@ def _sources(project: Project) -> str:
         rows = store.sources()
         if not rows:
             return "No sources indexed yet. Run `rai ingest`."
-        reading = CommitmentsStore(project).reading_statuses(store)
+        from .candidates import effective_reading
+
+        effective = effective_reading(project)
         cited = _citation_counts(project)
         lines = [
             "| Cite key | Author (year) | Title | Kind | Role | Blocks / pages | "
@@ -154,7 +156,15 @@ def _sources(project: Project) -> str:
                 size = f"{counts['n']} / {pages or '-'}"
             authors = ", ".join(authors_list(source)) or "unknown author"
             year = source["year"] or "n.d."
-            status = reading.get(source["cite_key"], {}).get("status", "not read")
+            source_key = str(source["cite_key"] or source["key"] or "")
+            record = effective.by_source.get(source_key)
+            status = record["status"] if record else "not read"
+            if record:
+                scope = str(record.get("scope") or "")
+                if scope == "recommended":
+                    status += " (recommended part)"
+                elif scope:
+                    status += f" ({scope})"
             values = [
                 source["cite_key"] or f"src{source['id']}",
                 f"{authors} ({year})",
@@ -489,7 +499,7 @@ def read_notes(
             lines.append(line)
         return "\n".join(lines)
     if key == "reading":
-        from .candidates import with_library_status
+        from .candidates import effective_reading, with_library_status
 
         def status_label(record: dict) -> str:
             status = str(record.get("status") or "")
@@ -500,39 +510,35 @@ def read_notes(
                 return f"{status}, the recommended part"
             return f"{status}, {scope}"
 
-        items = commitments.reading_statuses()
         candidates = with_library_status(project, commitments.candidates())
+        effective = effective_reading(project, candidates)
+        by_id = {
+            str(candidate["id"]).strip().upper(): candidate for candidate in candidates
+        }
         lines: dict[str, str] = {}
-        for key, record in items.items():
-            if str(record.get("source_key") or "").startswith("candidate:"):
-                continue
-            text = f"{key}: {status_label(record)} ({record['date']})"
-            if record["note"]:
+        for key, record in effective.by_source.items():
+            label = key
+            if record.get("from") == "candidate":
+                candidate_id = str(record.get("candidate") or "")
+                label += f" (recorded as {candidate_id} before it was in your library)"
+            text = f"{label}: {status_label(record)} ({record['date']})"
+            if record.get("note"):
                 text += f" - {record['note']}"
             lines[key] = text
-        for candidate in candidates:
-            record = candidate.get("reading")
-            if not record:
-                continue
-            candidate_id = str(candidate["id"]).strip().upper()
-            if candidate["in_library"]:
-                key = candidate["in_library"]
-                label = key
-                if record.get("from") == "candidate":
-                    label += (
-                        f" (recorded as {candidate_id} before it was in your library)"
-                    )
-                text = f"{label}: {status_label(record)} ({record['date']})"
-                lines[key] = text
-            else:
-                title = candidate["library_title"] or candidate["title"] or "Untitled"
-                key = f"candidate:{candidate_id}"
-                lines[key] = (
-                    f"{candidate_id} (not in your library: {title}): "
-                    f"{status_label(record)} ({record['date']})"
-                )
-            if record["note"]:
-                lines[key] += f" - {record['note']}"
+        for candidate_id, record in effective.unheld.items():
+            candidate = by_id.get(candidate_id, {})
+            title = (
+                str(candidate.get("library_title") or candidate.get("title") or "")
+                or "Untitled"
+            )
+            key = f"candidate:{candidate_id}"
+            text = (
+                f"{candidate_id} (not in your library: {title}): "
+                f"{status_label(record)} ({record['date']})"
+            )
+            if record.get("note"):
+                text += f" - {record['note']}"
+            lines[key] = text
         if not lines:
             return (
                 "No writer reading status recorded: every source counts as not read. "

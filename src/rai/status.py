@@ -185,7 +185,6 @@ def compute(project: Project) -> Status:
             1 for n in nodes.values() if n.lifecycle != NodeLifecycle.ACTIVE
         )
 
-        reading = commitments.reading_statuses(store)
         annotated: dict[str, int] = {}
         for row in store.annotations():
             annotated[row["cite_key"]] = annotated.get(row["cite_key"], 0) + 1
@@ -193,7 +192,12 @@ def compute(project: Project) -> Status:
         s.annotated_sources = len(annotated)
         # Annotations are evidence of reading, never a reading status: the writer
         # alone declares that. Count the ones they have not yet declared.
-        s.annotated_unrecorded = sum(1 for key in annotated if key not in reading)
+        from .candidates import effective_reading
+
+        effective = effective_reading(project)
+        s.annotated_unrecorded = sum(
+            1 for key in annotated if key not in effective.by_source
+        )
 
         plan = pending_tend_plan(project)
         if plan is not None:

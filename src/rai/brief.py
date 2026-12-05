@@ -15,7 +15,7 @@ from html import escape
 from pathlib import Path
 from typing import Any
 
-from .candidates import candidate_section, with_library_status
+from .candidates import candidate_section, effective_reading, with_library_status
 from .cards import open_questions, read_json
 from .config import Project, estimate_tokens
 from .manuscript import chapter_json_path, draft_files
@@ -217,30 +217,19 @@ class ContextCompiler:
         return render_xml_block("library_inventory", "\n".join(lines), provenance=prov)
 
     def _reading_log_block(self, status: Status) -> str:
-        reading = self.commitments.reading_statuses()
-        candidates = with_library_status(self.project, self.commitments.candidates())
-        library_records = {
-            key: value
-            for key, value in reading.items()
-            if not str(value.get("source_key") or "").startswith("candidate:")
-        }
-        for candidate in candidates:
-            if candidate["in_library"] and candidate.get("reading"):
-                library_records[candidate["in_library"]] = candidate["reading"]
+        effective = effective_reading(self.project)
         read_count = sum(
             1
-            for item in library_records.values()
+            for item in effective.by_source.values()
             if item["status"] in {"read", "studied"}
         )
         skimmed = sum(
-            1 for item in library_records.values() if item["status"] == "skimmed"
+            1 for item in effective.by_source.values() if item["status"] == "skimmed"
         )
         outside = sum(
             1
-            for candidate in candidates
-            if not candidate["in_library"]
-            and candidate.get("reading")
-            and candidate["reading"]["status"] in {"read", "studied"}
+            for item in effective.unheld.values()
+            if item["status"] in {"read", "studied"}
         )
         if read_count or skimmed:
             line = (

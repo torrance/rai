@@ -2005,6 +2005,44 @@ def test_several_definite_matches_warn_and_reuse_the_lowest(project):
     assert len(CommitmentsStore(project).candidates()) == 2
 
 
+def test_effective_reading_reaches_card_sources_status_and_view(project):
+    add_source(
+        project,
+        key="zotero:L1",
+        cite_key="lafont2015",
+        title="Lafont Work",
+        authors=["C. Lafont"],
+        doi="10.1/lafont",
+    )
+    add_candidate(
+        project,
+        ref="10.1/lafont",
+        title="Lafont Work",
+        authors=["C. Lafont"],
+    )
+    CommitmentsStore(project).set_reading_status(
+        "C1", "read", scope="ch. 2", source_key="candidate:C1"
+    )
+    from rai.cards import read_card
+    from rai.status import compute
+
+    assert "Writer's reading status: read (ch. 2)" in read_card(project, "lafont2015")
+    assert "read (ch. 2)" in read_notes(project, "sources")
+    view = read_notes(project, "reading")
+    assert (
+        "lafont2015 (recorded as C1 before it was in your library): read, ch. 2" in view
+    )
+    assert "C1 (not in your library" not in view
+
+    store = Store(project)
+    source = store.source("lafont2015")
+    store.replace_annotations(
+        source["id"], [{"zotero_key": "A1", "kind": "highlight", "text": "x"}]
+    )
+    store.close()
+    assert compute(project).annotated_unrecorded == 0
+
+
 def test_saving_an_existing_work_without_reassess_keeps_the_assessment(project):
     first = candidates.save_candidate(
         project,
