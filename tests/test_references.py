@@ -16,7 +16,7 @@ from rai.store import Store
 runner = CliRunner()
 
 
-def seed(project, cite_key, title, year, *, doi="", blocks=None, authors=None):
+def seed(project, cite_key, title, year, *, doi="", blocks=None, authors=None, role=""):
     store = Store(project)
     try:
         rows = blocks or [{"seq": 0, "text": "Opening paragraph.", "page_index": 0}]
@@ -42,6 +42,9 @@ def seed(project, cite_key, title, year, *, doi="", blocks=None, authors=None):
             ],
             vectors=np.zeros((1, project.models.embedding_dims), dtype=np.float32),
         )
+        if role:
+            store.set_source_role(f"zotero:{cite_key.upper()}", role)
+            store.conn.commit()
     finally:
         store.close()
 
@@ -199,6 +202,99 @@ def test_a_book_is_not_its_own_citation(project, fake_ollama):
     rebuild_references(project, store)
     store.close()
     assert local_graph(project, "self2020")["local_backward"][0]["in_library"] is None
+
+
+def test_a_writer_notes_source_is_never_a_doi_target(project, fake_ollama):
+    seed(
+        project,
+        "notes2024",
+        "My Notes",
+        "2024",
+        doi="10.1234/x",
+        role="writer_notes",
+    )
+    seed(
+        project,
+        "citing2024",
+        "A Citing Book",
+        "2024",
+        blocks=[
+            {
+                "seq": 0,
+                "kind": "paragraph",
+                "heading_path": "Bibliography",
+                "text": "Jones, K. (2019). Algorithmic Management. London. "
+                "doi:10.1234/x",
+            },
+        ],
+    )
+    store = Store(project)
+    rebuild_references(project, store)
+    row = store.conn.execute(
+        "SELECT r.matched_source_id FROM references_out r "
+        "JOIN sources s ON s.id=r.source_id "
+        "WHERE s.cite_key='citing2024' AND r.doi='10.1234/x'"
+    ).fetchone()
+    store.close()
+    assert row is not None and row["matched_source_id"] is None
+
+
+def test_a_writer_notes_source_is_never_a_title_target(project, fake_ollama):
+    seed(
+        project,
+        "notes2024",
+        "Notes on Platform Labour and Its Discontents",
+        "2020",
+        role="writer_notes",
+    )
+    seed(
+        project,
+        "citing2024",
+        "A Citing Book",
+        "2024",
+        blocks=[
+            {
+                "seq": 0,
+                "kind": "paragraph",
+                "heading_path": "Bibliography",
+                "text": "Writer, A. (2020). Notes on Platform Labour and Its "
+                "Discontents. London: Press.",
+            },
+        ],
+    )
+    store = Store(project)
+    rebuild_references(project, store)
+    row = store.conn.execute(
+        "SELECT r.matched_source_id FROM references_out r "
+        "JOIN sources s ON s.id=r.source_id WHERE s.cite_key='citing2024'"
+    ).fetchone()
+    store.close()
+    assert row is not None and row["matched_source_id"] is None
+
+
+def test_a_writer_notes_source_still_cites_library_works(project, fake_ollama):
+    seed(project, "smith2020", "The Long Road of Platform Work", "2020")
+    seed(
+        project,
+        "notes2024",
+        "My Notes",
+        "2024",
+        role="writer_notes",
+        blocks=[
+            {
+                "seq": 0,
+                "kind": "paragraph",
+                "heading_path": "Bibliography",
+                "text": "Smith, J. (2020). The Long Road of Platform Work. "
+                "London: Verso.",
+            },
+        ],
+    )
+    store = Store(project)
+    rebuild_references(project, store)
+    store.close()
+    forward = local_graph(project, "smith2020")["local_forward"]
+    assert [f["cited_in"] for f in forward] == ["notes2024"]
 
 
 def test_trace_citations_adds_the_local_graph_even_when_openalex_cannot_help(

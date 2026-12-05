@@ -166,9 +166,11 @@ def rebuild_references(project: Project, store: Store) -> int:
     for entries elsewhere.
     """
     sources = store.sources()
-    titles = {s["id"]: (s["title"] or "").lower() for s in sources if s["title"]}
-    years = {s["id"]: str(s["year"] or "") for s in sources}
-    by_doi = {_norm_doi(s["doi"]): s["id"] for s in sources if s["doi"]}
+    # Writer notes can cite real works, but are never a work another source cites.
+    targets = [s for s in sources if str(s["role"] or "") != "writer_notes"]
+    titles = {s["id"]: (s["title"] or "").lower() for s in targets if s["title"]}
+    years = {s["id"]: str(s["year"] or "") for s in targets}
+    by_doi = {_norm_doi(s["doi"]): s["id"] for s in targets if s["doi"]}
     candidates = [
         c
         for c in CommitmentsStore(project).candidates()
@@ -181,7 +183,7 @@ def rebuild_references(project: Project, store: Store) -> int:
         if DOI.search(str(c.get("ref", "")))
     }
 
-    surnames = {s["id"]: author_surnames(authors_list(s)) for s in sources}
+    surnames = {s["id"]: author_surnames(authors_list(s)) for s in targets}
 
     def best(
         pool: dict[Any, str],
