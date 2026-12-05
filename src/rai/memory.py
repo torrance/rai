@@ -775,6 +775,18 @@ class CommitmentsStore:
                     cite_key = str(src["cite_key"] or cite_key).strip()
             finally:
                 store.close()
+        candidate_like = cite_key.upper()
+        if (
+            not resolved_source_key
+            and candidate_like[:1] == "C"
+            and candidate_like[1:].isdigit()
+        ):
+            return {
+                "error": (
+                    f"{cite_key!r} is a listed work; resolve it with "
+                    "candidates.reading_target() and pass its source_key."
+                )
+            }
         resolved_source_key = resolved_source_key or cite_key
         self._append(
             {

@@ -241,6 +241,22 @@ def test_reading_status_latest_wins_and_is_validated(project):
     assert "status must be" in cs.set_reading_status("x", "mostly")["error"]
 
 
+def test_a_bare_candidate_id_is_refused_without_a_source_key(project):
+    cs = CommitmentsStore(project)
+    before = len(cs._events())
+    refused = cs.set_reading_status("C21", "read")
+    assert "listed work" in refused["error"]
+    assert "reading_target" in refused["error"]
+    assert len(cs._events()) == before
+    assert "C21" not in cs.reading_statuses()
+
+    recorded = cs.set_reading_status("C21", "read", source_key="candidate:C21")
+    assert recorded["ok"]
+    record = cs.reading_statuses()["C21"]
+    assert record["source_key"] == "candidate:C21"
+    assert record["cite_key"] == "C21"
+
+
 def test_reading_scope_defaults_to_the_whole_work_and_is_kept(project):
     cs = CommitmentsStore(project)
     cs.set_reading_status("arendt1958", "read")
