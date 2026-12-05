@@ -552,13 +552,8 @@ def read_notes(
     if key == "sources":
         return _sources(project)
     if key == "candidates":
-        allowed = ("shortlisted", "maybe", "read", "dismissed", "possible_match")
-        if status and status not in allowed:
-            return (
-                f"Unknown candidate status {status!r}. Choose one of: "
-                f"{', '.join(allowed)}."
-            )
         from .candidates import (
+            SECTION_NAMES,
             _reading_lines,
             authors_label,
             candidate_metadata,
@@ -570,21 +565,28 @@ def read_notes(
             year_label,
         )
 
+        allowed = (*SECTION_NAMES, "possible_match")
+        if status and status not in allowed:
+            return (
+                f"Unknown candidate status {status!r}. Choose one of: "
+                f"{', '.join(allowed)}."
+            )
+
         items = with_library_status(project, commitments.candidates())
         if status == "possible_match":
             items = [c for c in items if c["possible_matches"]]
-        elif status in {"shortlisted", "maybe", "read", "dismissed"}:
+        elif status in SECTION_NAMES:
             items = [c for c in items if candidate_section(c) == status]
         if not items:
             if status:
                 return f"No candidates with status {status!r}."
             return "No candidates added yet."
-        if status in {"shortlisted", "maybe", "read", "dismissed"}:
+        if status in SECTION_NAMES:
             items = section_order(items, status)
         else:
             items = [
                 candidate
-                for section in ("shortlisted", "maybe", "read", "dismissed")
+                for section in SECTION_NAMES
                 for candidate in section_order(items, section)
             ]
         metadata_index = candidate_metadata_index(project)

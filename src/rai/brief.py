@@ -15,7 +15,12 @@ from html import escape
 from pathlib import Path
 from typing import Any
 
-from .candidates import candidate_section, effective_reading, with_library_status
+from .candidates import (
+    SECTION_NAMES,
+    candidate_section,
+    effective_reading,
+    with_library_status,
+)
 from .cards import open_questions, read_json
 from .config import Project, estimate_tokens
 from .manuscript import chapter_json_path, draft_files
@@ -268,12 +273,7 @@ class ContextCompiler:
             f"- Uncited empirical claims: {len(claims.get('uncited_empirical', []))}",
         ]
         candidates = with_library_status(self.project, self.commitments.candidates())
-        sections: dict[str, list[dict[str, Any]]] = {
-            "shortlisted": [],
-            "maybe": [],
-            "read": [],
-            "dismissed": [],
-        }
+        sections: dict[str, list[dict[str, Any]]] = {name: [] for name in SECTION_NAMES}
         for candidate in candidates:
             sections[candidate_section(candidate)].append(candidate)
         shortlisted = sections["shortlisted"]

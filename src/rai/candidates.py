@@ -376,6 +376,15 @@ def candidate_number(candidate: dict[str, Any]) -> int:
     return int(cid[1:]) if cid[:1] == "C" and cid[1:].isdigit() else 0
 
 
+READING_LIST_SECTIONS: tuple[tuple[str, str], ...] = (
+    ("shortlisted", "Shortlisted"),
+    ("maybe", "Maybe pile"),
+    ("read", "Read"),
+    ("dismissed", "Not shown again"),
+)
+SECTION_NAMES = tuple(name for name, _ in READING_LIST_SECTIONS)
+
+
 def candidate_section(candidate: dict[str, Any]) -> str:
     """The reading-list section this candidate belongs to."""
     if candidate.get("status") == "dismissed":
@@ -1177,12 +1186,7 @@ def render_reading_list(project: Project) -> Path:
     ]
     if not items:
         lines.append("No works added yet.")
-    for heading, name in (
-        ("Shortlisted", "shortlisted"),
-        ("Maybe pile", "maybe"),
-        ("Read", "read"),
-        ("Not shown again", "dismissed"),
-    ):
+    for name, heading in READING_LIST_SECTIONS:
         group = section_order(items, name)
         if not group:
             continue
