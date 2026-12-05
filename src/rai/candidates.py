@@ -1133,18 +1133,8 @@ def _library_source(project: Project, ref: str) -> dict[str, str] | None:
     try:
         row = store.source(wanted)
         if row is None:
-            row = store.source_by_doi_or_url(wanted, wanted)
-        if row is None:
             key = ref_key(wanted)
-            if key:
-                idents = store.source_identifiers()
-                for source in store.sources():
-                    if key in idents.get(int(source["id"]), []) or key in {
-                        ref_key(str(source["doi"] or "")),
-                        ref_key(str(source["url"] or "")),
-                    }:
-                        row = source
-                        break
+            row = library_index(store).by_key.get(key) if key else None
         if row is None:
             return None
         return {

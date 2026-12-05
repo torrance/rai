@@ -296,16 +296,26 @@ class Store:
     def sources(self) -> list[sqlite3.Row]:
         return list(self.conn.execute("SELECT * FROM sources ORDER BY cite_key, title"))
 
-    def source_by_doi_or_url(self, doi: str = "", url: str = "") -> sqlite3.Row | None:
+    def source_by_doi_or_url(
+        self,
+        doi: str = "",
+        url: str = "",
+        *,
+        include_writer_notes: bool = False,
+    ) -> sqlite3.Row | None:
+        role_filter = (
+            "" if include_writer_notes else " AND coalesce(role, '') != 'writer_notes'"
+        )
         if doi:
             row = self.conn.execute(
-                "SELECT * FROM sources WHERE lower(doi)=lower(?)", (doi,)
+                "SELECT * FROM sources WHERE lower(doi)=lower(?)" + role_filter,
+                (doi,),
             ).fetchone()
             if row:
                 return row
         if url:
             return self.conn.execute(
-                "SELECT * FROM sources WHERE url=?", (url,)
+                "SELECT * FROM sources WHERE url=?" + role_filter, (url,)
             ).fetchone()
         return None
 

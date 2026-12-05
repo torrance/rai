@@ -1814,7 +1814,57 @@ def test_saving_the_same_held_work_by_doi_reuses_the_source_entry(project):
     assert CommitmentsStore(project).candidates()[0]["ref"] == "source:zotero:L1"
 
 
-def test_a_writer_notes_source_cannot_be_added_by_doi(project):
+def test_writer_notes_do_not_match_external_doi_or_url(project):
+    add_source(
+        project,
+        key="local:notes",
+        cite_key="notes2024",
+        title="My notes",
+        authors=[],
+        doi="10.1/notes",
+        url="https://example.org/notes",
+        role="writer_notes",
+    )
+    store = Store(project)
+    assert store.source_by_doi_or_url("10.1/notes") is None
+    assert store.source_by_doi_or_url("https://example.org/notes") is None
+    assert store.source_by_doi_or_url("10.1/notes", include_writer_notes=True)
+
+    folder = project.candidates_dir / candidates.candidate_id("10.1/notes")
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "candidate.json").write_text(
+        json.dumps(
+            {
+                "ref": "10.1/notes",
+                "doi": "10.1/notes",
+                "url": "https://doi.org/10.1/notes",
+                "metadata": {"title": "Notes", "authors": [], "year": 2024},
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert candidates.read_candidate(project, "10.1/notes")["in_library"] is None
+
+    annotated = candidates._annotate_citation_work(
+        {
+            "id": "https://openalex.org/W1",
+            "doi": "https://doi.org/10.1/notes",
+            "display_name": "Notes",
+        },
+        store,
+        CommitmentsStore(project),
+    )
+    assert annotated["in_library"] is None
+    store.close()
+
+    result = candidates.save_candidate(
+        project, save_entry("10.1/notes", "Notes"), status="shortlisted"
+    )
+    assert result["ok"]
+    assert CommitmentsStore(project).candidates()[0]["ref"] == "10.1/notes"
+
+
+def test_a_writer_notes_source_cannot_be_added_by_cite_key(project):
     add_source(
         project,
         key="local:notes",
@@ -1825,7 +1875,7 @@ def test_a_writer_notes_source_cannot_be_added_by_doi(project):
         role="writer_notes",
     )
     result = candidates.save_candidate(
-        project, save_entry("10.9/notes", "My notes"), status="shortlisted"
+        project, save_entry("notes2024", "My notes"), status="shortlisted"
     )
     assert not result["ok"]
     assert "writer's own notes" in result["error"]
