@@ -775,14 +775,6 @@ class CommitmentsStore:
                     cite_key = str(src["cite_key"] or cite_key).strip()
             finally:
                 store.close()
-        candidate_id = cite_key.upper()
-        if (
-            not resolved_source_key
-            and candidate_id.startswith("C")
-            and candidate_id[1:].isdigit()
-        ):
-            resolved_source_key = f"candidate:{candidate_id}"
-            cite_key = candidate_id
         resolved_source_key = resolved_source_key or cite_key
         self._append(
             {

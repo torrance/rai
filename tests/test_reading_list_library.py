@@ -1558,7 +1558,7 @@ def test_a_direct_candidate_record_is_not_also_counted_as_a_library_record(proje
         authors=["D. Author"],
     )
     cs = CommitmentsStore(project)
-    cs.set_reading_status("C1", "read")
+    cs.set_reading_status("C1", "read", source_key="candidate:C1")
     view = read_notes(project, "reading")
     assert view.count("C1") == 1
     assert "C1 (not in your library: Direct Work): read" in view
@@ -2122,6 +2122,42 @@ def test_several_definite_matches_warn_and_reuse_the_lowest(project):
     assert result["ok"] and result["id"] == "C1"
     assert result["warnings"] == ["Also matched C2; reusing C1."]
     assert len(CommitmentsStore(project).candidates()) == 2
+
+
+def test_reading_target_resolves_held_unheld_and_library(project):
+    add_source(
+        project,
+        key="zotero:L1",
+        cite_key="lafont2015",
+        title="Lafont Work",
+        authors=["C. Lafont"],
+        doi="10.1/lafont",
+    )
+    add_candidate(
+        project,
+        ref="10.1/lafont",
+        title="Lafont Work",
+        authors=["C. Lafont"],
+    )
+    add_candidate(
+        project,
+        ref="https://example.org/unheld",
+        title="Unheld Work",
+        authors=["U. Author"],
+    )
+    held = candidates.reading_target(project, "C1")
+    assert held.source_key == "zotero:L1"
+    assert held.cite_key == "lafont2015"
+    assert held.listed
+    unheld = candidates.reading_target(project, "C2")
+    assert unheld.source_key == "candidate:C2"
+    assert unheld.cite_key == "C2"
+    assert unheld.listed
+    library = candidates.reading_target(project, "lafont2015")
+    assert library.source_key == "zotero:L1"
+    assert library.cite_key == "lafont2015"
+    assert library.listed
+    assert candidates.reading_target(project, "nobody") is None
 
 
 def test_effective_reading_reaches_card_sources_status_and_view(project):

@@ -242,6 +242,15 @@ class EffectiveReading:
     unheld: dict[str, dict[str, Any]]
 
 
+@dataclass(frozen=True)
+class ReadingTarget:
+    """Where a reading record belongs, and whether the work is listed."""
+
+    source_key: str
+    cite_key: str
+    listed: bool
+
+
 def library_index(store: Store) -> LibraryIndex:
     """Matchable library sources by identifier, title+authors, and immutable key."""
     by_key: dict[str, Any] = {}
@@ -529,6 +538,51 @@ def effective_reading(
             if chosen:
                 unheld[candidate_id] = {**chosen, "candidate": candidate_id}
     return EffectiveReading(by_source=by_source, unheld=unheld)
+
+
+def reading_target(project: Project, work: str) -> ReadingTarget | None:
+    """Resolve a cite key, library key or C id to where a reading record belongs."""
+    work = str(work or "").strip()
+    candidate_id = work.upper()
+    candidate = None
+    if candidate_id.startswith("C") and candidate_id[1:].isdigit():
+        candidate = CommitmentsStore(project).find_candidate(candidate_id)
+    if candidate is not None:
+        candidate_id = str(candidate["id"]).strip().upper()
+        annotated = with_library_status(project, [candidate])[0]
+        source = None
+        if annotated["in_library"]:
+            store = Store(project)
+            try:
+                source = store.source(annotated["in_library"])
+            finally:
+                store.close()
+        if source is not None:
+            source_key = str(source["key"] or "")
+            cite_key = str(
+                source["cite_key"] or annotated["in_library"] or candidate_id
+            )
+        else:
+            source_key = f"candidate:{candidate_id}"
+            cite_key = candidate_id
+        return ReadingTarget(source_key=source_key, cite_key=cite_key, listed=True)
+
+    store = Store(project)
+    try:
+        source = store.source(work)
+        if source is None:
+            return None
+        source_key = str(source["key"] or "")
+        cite_key = str(source["cite_key"] or work)
+    finally:
+        store.close()
+    listed = any(
+        candidate_match["in_library"] in {cite_key, source_key}
+        for candidate_match in with_library_status(
+            project, CommitmentsStore(project).candidates()
+        )
+    )
+    return ReadingTarget(source_key=source_key, cite_key=cite_key, listed=listed)
 
 
 def authors_label(authors: list[str]) -> str:

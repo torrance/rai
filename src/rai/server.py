@@ -987,55 +987,18 @@ def make_server(project: Project) -> FastMCP:
         """
         work = str(work or "").strip()
         scope = normalise_scope(scope)
-        candidate_id = work.upper()
-        candidate = None
-        if candidate_id.startswith("C") and candidate_id[1:].isdigit():
-            candidate = commitments().find_candidate(candidate_id)
-        listed = candidate is not None
-        if candidate is not None:
-            candidate_id = str(candidate["id"]).strip().upper()
-            annotated = cand.with_library_status(project, [candidate])[0]
-            source = None
-            if annotated["in_library"]:
-                s = store()
-                try:
-                    source = s.source(annotated["in_library"])
-                finally:
-                    s.close()
-            if source is not None:
-                source_key = str(source["key"] or "")
-                resolved_cite_key = str(
-                    source["cite_key"] or annotated["in_library"] or candidate_id
-                )
-            else:
-                source_key = f"candidate:{candidate_id}"
-                resolved_cite_key = candidate_id
-        else:
-            s = store()
-            try:
-                source = s.source(work)
-            finally:
-                s.close()
-            if source is None:
-                err = f"No library source or listed work {work!r}."
-                return _wrap_result(
-                    writer_record_provenance(),
-                    {"error": err},
-                    warnings=[err],
-                )
-            source_key = str(source["key"] or "")
-            resolved_cite_key = str(source["cite_key"] or work)
-            listed = any(
-                candidate_match["in_library"]
-                in {resolved_cite_key, str(source["key"] or "")}
-                for candidate_match in cand.with_library_status(
-                    project, commitments().candidates()
-                )
+        target = cand.reading_target(project, work)
+        if target is None:
+            err = f"No library source or listed work {work!r}."
+            return _wrap_result(
+                writer_record_provenance(),
+                {"error": err},
+                warnings=[err],
             )
-        if scope == "recommended" and not listed:
+        if scope == "recommended" and not target.listed:
             err = (
                 "'recommended' is only for a listed work; "
-                f"{resolved_cite_key!r} is not on the reading list."
+                f"{target.cite_key!r} is not on the reading list."
             )
             return _wrap_result(
                 writer_record_provenance(),
@@ -1043,18 +1006,18 @@ def make_server(project: Project) -> FastMCP:
                 warnings=[err],
             )
         res = commitments().set_reading_status(
-            resolved_cite_key,
+            target.cite_key,
             status,
             note,
             scope=scope,
-            source_key=source_key,
+            source_key=target.source_key,
             writer_utterance=writer_utterance,
             agent=agent,
         )
         if _recorded(res):
             cand.render_reading_list(project)
             _after_record(project)
-        return _wrap_result(writer_record_provenance(source_key=source_key), res)
+        return _wrap_result(writer_record_provenance(source_key=target.source_key), res)
 
     @mcp.tool()
     def wrap_session(

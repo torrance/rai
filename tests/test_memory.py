@@ -251,13 +251,6 @@ def test_reading_scope_defaults_to_the_whole_work_and_is_kept(project):
     assert cs.reading_statuses()["arendt1958"]["scope"] == "recommended"
 
 
-def test_a_candidate_reading_record_defaults_to_the_candidate_key(project):
-    cs = CommitmentsStore(project)
-    cs.set_reading_status("c1", "read")
-    record = cs.reading_statuses()["C1"]
-    assert record["source_key"] == "candidate:C1"
-
-
 def test_reading_status_keeps_the_event_timestamp(project):
     cs = CommitmentsStore(project)
     cs.set_reading_status("arendt1958", "read")
