@@ -559,12 +559,13 @@ def read_notes(
                 f"{', '.join(allowed)}."
             )
         from .candidates import (
+            _reading_lines,
             authors_label,
             candidate_metadata,
             candidate_metadata_index,
-            candidate_number,
             candidate_ref_label,
             candidate_section,
+            section_order,
             with_library_status,
             year_label,
         )
@@ -578,10 +579,14 @@ def read_notes(
             if status:
                 return f"No candidates with status {status!r}."
             return "No candidates added yet."
-        order = {"shortlisted": 0, "maybe": 1, "read": 2, "dismissed": 3}
-        items = sorted(
-            items, key=lambda c: (order[candidate_section(c)], candidate_number(c))
-        )
+        if status in {"shortlisted", "maybe", "read", "dismissed"}:
+            items = section_order(items, status)
+        else:
+            items = [
+                candidate
+                for section in ("shortlisted", "maybe", "read", "dismissed")
+                for candidate in section_order(items, section)
+            ]
         metadata_index = candidate_metadata_index(project)
         lines = [
             "Candidate assessment fields are prior assessments, not memory; the "
@@ -613,8 +618,12 @@ def read_notes(
                 line += f". {meta['venue']}"
             line += (
                 f"; assessment basis: {c['read_depth'] or '-'}; "
-                f"recommended: {c['verdict'] or '-'}"
+                f"recommended: {str(c['verdict'] or '-')[:160]}"
             )
+            if c.get("reading"):
+                line += "; " + "; ".join(
+                    _reading_lines(c["reading"], candidate_section(c), markdown=False)
+                )
             if c["note"]:
                 line += f" (note: {c['note']})"
             lines.append(line)

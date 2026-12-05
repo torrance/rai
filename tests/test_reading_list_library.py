@@ -2155,6 +2155,26 @@ def test_effective_reading_reaches_card_sources_status_and_view(project):
     assert compute(project).annotated_unrecorded == 0
 
 
+def test_candidate_view_orders_progress_and_shows_reading(project):
+    candidates.save_candidate(
+        project,
+        save_entry("10.1/first", "First Work", verdict="read in full"),
+        status="shortlisted",
+    )
+    candidates.save_candidate(
+        project,
+        save_entry("10.1/second", "Second Work", verdict="read chapter 2"),
+        status="shortlisted",
+    )
+    CommitmentsStore(project).set_reading_status(
+        "C2", "read", scope="ch. 2", source_key="candidate:C2"
+    )
+    view = read_notes(project, "candidates", status="shortlisted")
+    assert view.index("C2 [") < view.index("C1 [")
+    assert "your reading: read so far: ch. 2" in view
+    assert "recommended: read chapter 2" in view
+
+
 def test_saving_an_existing_work_without_reassess_keeps_the_assessment(project):
     first = candidates.save_candidate(
         project,

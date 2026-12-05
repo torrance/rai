@@ -961,20 +961,24 @@ def _reading_date(value: str) -> str:
     return f"{day.day} {_MONTHS[day.month - 1]} {day.year}"
 
 
-def _reading_lines(reading: dict[str, Any], section: str) -> list[str]:
+def _reading_lines(
+    reading: dict[str, Any], section: str, *, markdown: bool = True
+) -> list[str]:
     """The writer's reading record, worded for its section."""
     status = str(reading.get("status") or "")
     scope = str(reading.get("scope") or "")
     when = _reading_date(str(reading.get("date") or ""))
     if section == "read":
         what = "the recommended part" if scope == "recommended" else "the whole work"
-        line = f"**You read:** {what} — {status}"
+        label = "**You read:**" if markdown else "you read:"
+        line = f"{label} {what} — {status}"
         if when:
             line += f", {when}"
         lines = [line]
         note = str(reading.get("note") or "").strip()
         if note:
-            lines.append(f"**Your note:** {note}")
+            note_label = "**Your note:**" if markdown else "your note:"
+            lines.append(f"{note_label} {note}")
         return lines
     if status == "not read":
         word = status
@@ -986,10 +990,38 @@ def _reading_lines(reading: dict[str, Any], section: str) -> list[str]:
         word = f"{status}: {scope}"
     else:
         word = status
-    line = f"**Your reading:** {word}"
+    label = "**Your reading:**" if markdown else "your reading:"
+    line = f"{label} {word}"
     if when:
         line += f" ({when})"
     return [line]
+
+
+def section_order(
+    candidates: list[dict[str, Any]], section: str
+) -> list[dict[str, Any]]:
+    """Candidates of one section in reading-list order."""
+    group = [
+        candidate for candidate in candidates if candidate_section(candidate) == section
+    ]
+    if section in {"shortlisted", "maybe"}:
+        return sorted(
+            group,
+            key=lambda c: (
+                0 if reading_in_progress(c.get("reading")) else 1,
+                candidate_number(c),
+            ),
+        )
+    if section == "read":
+        return sorted(
+            group,
+            key=lambda c: (
+                str((c.get("reading") or {}).get("date") or ""),
+                -candidate_number(c),
+            ),
+            reverse=True,
+        )
+    return sorted(group, key=candidate_number)
 
 
 def _candidate_entry_lines(
@@ -1077,37 +1109,13 @@ def render_reading_list(project: Project) -> Path:
     ]
     if not items:
         lines.append("No works added yet.")
-    groups: dict[str, list[dict[str, Any]]] = {
-        "shortlisted": [],
-        "maybe": [],
-        "read": [],
-        "dismissed": [],
-    }
-    for candidate in items:
-        groups[candidate_section(candidate)].append(candidate)
-    for name in ("shortlisted", "maybe"):
-        groups[name].sort(
-            key=lambda c: (
-                0 if reading_in_progress(c.get("reading")) else 1,
-                candidate_number(c),
-            )
-        )
-    # Newest reading date first; within a date, keep the C-id order.
-    groups["read"].sort(
-        key=lambda c: (
-            str((c.get("reading") or {}).get("date") or ""),
-            -candidate_number(c),
-        ),
-        reverse=True,
-    )
-    groups["dismissed"].sort(key=candidate_number)
     for heading, name in (
         ("Shortlisted", "shortlisted"),
         ("Maybe pile", "maybe"),
         ("Read", "read"),
         ("Not shown again", "dismissed"),
     ):
-        group = groups[name]
+        group = section_order(items, name)
         if not group:
             continue
         lines += [f"## {heading} ({len(group)})", ""]

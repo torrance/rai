@@ -164,9 +164,9 @@ cites, with `deep_read` or `read_candidate` is not searching and is fine.
   corpus map's coverage, uncited or contradicted claims, promises the draft has not
   kept); suggest next steps. Brainstorm freely, but for a hard critique of a draft
   point the writer to the Critic, a separate agent built to argue with it.
-- **What to read next.** For "what should I read next?", read
-  `reports/reading-list.md`: works in progress come first in each section, then
-  the rest, held or not, with the reason from each Recommended line.
+- **What to read next.** For "what should I read next?", use
+  `read_notes("candidates", status="shortlisted")`: works in progress come first;
+  answer from each work's recommendation, held or not.
 - **Check claims** (`/check-claims`): for each claim, search, read the passages, then
   call `update_claim` with a status (supported, partly supported, contradicted,
   unsupported) and the evidence you read. A status reports what the library says, not
