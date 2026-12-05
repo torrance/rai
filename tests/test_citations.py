@@ -83,6 +83,13 @@ def test_trace_citations_from_library_seed_annotates_local_matches(
         {
             "title": "Newer Critique",
             "url_or_doi": "10.1000/fwd1",
+            "serves": "q1",
+            "claim": "c",
+            "evidence": "e",
+            "standing": "s",
+            "fit": "f",
+            "read_depth": "abstract",
+            "access": "open",
             "verdict": "skip: off-topic",
         },
         status="dismissed",

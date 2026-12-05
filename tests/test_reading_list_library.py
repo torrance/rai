@@ -1981,6 +1981,28 @@ def test_saving_after_a_different_judgement_creates_a_new_entry(project):
     assert CommitmentsStore(project).candidates()[1]["ref"] == "source:zotero:O1"
 
 
+def test_batch_save_updates_a_held_work_with_only_reference_and_status(project):
+    add_source(
+        project,
+        key="zotero:L1",
+        cite_key="lafont2015",
+        title="Lafont Work",
+        authors=["C. Lafont"],
+        doi="10.1/lafont",
+    )
+    add_candidate(
+        project,
+        ref="10.1/lafont",
+        title="Lafont Work",
+        authors=["C. Lafont"],
+    )
+    result = candidates.save_candidates(
+        project, [{"url_or_doi": "lafont2015", "status": "maybe"}]
+    )
+    assert result["saved"] == 1 and result["errors"] == 0
+    assert CommitmentsStore(project).candidates()[0]["status"] == "maybe"
+
+
 def test_a_writer_notes_source_cannot_be_added_as_a_work(project):
     add_source(
         project,

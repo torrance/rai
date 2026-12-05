@@ -11,6 +11,22 @@ from rai.memory import CommitmentsStore
 runner = CliRunner()
 
 
+def assessed(title: str, ref: str, **overrides) -> dict:
+    return {
+        "title": title,
+        "url_or_doi": ref,
+        "serves": "q1",
+        "claim": "c",
+        "evidence": "e",
+        "standing": "s",
+        "fit": "f",
+        "read_depth": "full text",
+        "access": "open",
+        "verdict": "read in full",
+        **overrides,
+    }
+
+
 def test_status_and_brief_on_empty_project(project):
     for cmd in (["status"], ["brief"]):
         result = runner.invoke(app, ["--project", str(project.root), *cmd])
@@ -205,14 +221,14 @@ def test_saved_candidate_keeps_bibliographic_metadata_in_the_reading_list(
 def test_save_candidate_records_the_status_and_writers_words(project):
     short = candidates.save_candidate(
         project,
-        {"title": "S", "url_or_doi": "10.1/s"},
+        assessed("S", "10.1/s"),
         status="shortlisted",
         writer_utterance="add S to my shortlist",
         agent="peer",
     )
     maybe = candidates.save_candidate(
         project,
-        {"title": "M", "url_or_doi": "10.1/m"},
+        assessed("M", "10.1/m"),
         status="maybe",
         writer_utterance="put M on the maybe pile",
         agent="peer",
@@ -260,7 +276,7 @@ def test_a_candidate_already_in_the_library_keeps_its_section(project):
     store.close()
     candidates.save_candidate(
         project,
-        {"title": "Couriers and the clock", "url_or_doi": "10.1/X"},
+        assessed("Couriers and the clock", "10.1/X"),
         status="shortlisted",
     )
     text = project.reading_list.read_text()
@@ -336,7 +352,7 @@ def test_a_work_read_by_openalex_and_saved_by_doi_is_one_candidate(
     candidates.read_candidate(project, "W777")
     first = candidates.save_candidate(
         project,
-        {"title": "Alias Work", "url_or_doi": "10.1234/alias"},
+        assessed("Alias Work", "10.1234/alias"),
         status="shortlisted",
         agent="peer",
     )

@@ -414,7 +414,18 @@ def test_save_candidate_surfaces_a_multiple_match_warning(project):
 def test_save_candidate_builds_the_reading_list(project):
     from rai.candidates import save_candidate
 
-    entry = {"title": "A paper", "url_or_doi": "10.1/abc", "verdict": "skip: old"}
+    entry = {
+        "title": "A paper",
+        "url_or_doi": "10.1/abc",
+        "serves": "q1",
+        "claim": "c",
+        "evidence": "e",
+        "standing": "s",
+        "fit": "f",
+        "read_depth": "abstract",
+        "access": "closed",
+        "verdict": "skip: old",
+    }
     first = save_candidate(project, entry, status="shortlisted")
     assert first["ok"] and first["id"] == "C1"
     again = save_candidate(
@@ -503,6 +514,44 @@ def test_judge_library_match_tool_records_the_writers_answer(project):
     assert "error" in empty["data"]
 
 
+def test_save_candidates_updates_an_existing_work_without_restating_fields(project):
+    from rai.candidates import save_candidate, save_candidates
+    from rai.memory import CommitmentsStore
+
+    save_candidate(
+        project,
+        {
+            "title": "Work",
+            "url_or_doi": "10.1/work",
+            "serves": "q1",
+            "claim": "c",
+            "evidence": "e",
+            "standing": "s",
+            "fit": "f",
+            "read_depth": "full text",
+            "access": "open",
+            "verdict": "read in full",
+        },
+        status="shortlisted",
+    )
+    result = save_candidates(project, [{"url_or_doi": "10.1/work", "status": "maybe"}])
+    assert result["saved"] == 1 and result["errors"] == 0
+    candidate = CommitmentsStore(project).candidates()[0]
+    assert candidate["status"] == "maybe"
+    assert candidate["verdict"] == "read in full"
+
+    spaced = save_candidate(
+        project, {"url_or_doi": "10.1/work"}, status=" shortlisted "
+    )
+    assert spaced["ok"] and spaced["status"] == "shortlisted"
+
+    missing = save_candidates(
+        project, [{"url_or_doi": "10.1/new", "status": "shortlisted"}]
+    )
+    assert missing["errors"] == 1
+    assert "Missing required fields for a new work" in missing["results"][0]["error"]
+
+
 def test_save_candidates_batch_reports_each_entry(project):
     from rai.candidates import save_candidates
     from rai.memory import CommitmentsStore
@@ -531,7 +580,11 @@ def test_save_candidates_batch_reports_each_entry(project):
                 "writer_utterance": "entry words",
             },
             candidate("10.1/b", "B"),
-            {"title": "Missing fields"},
+            {
+                "title": "Missing fields",
+                "url_or_doi": "10.1/c",
+                "status": "shortlisted",
+            },
             {**candidate("10.1/d", "D"), "status": ""},
         ],
         status="maybe",

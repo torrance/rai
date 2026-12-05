@@ -217,7 +217,20 @@ def test_deep_read_candidate_source_ref_uses_the_library(
     from rai import candidates as cand
 
     cand.save_candidate(
-        project, {"title": "Riders", "url_or_doi": "writer2024"}, status="shortlisted"
+        project,
+        {
+            "title": "Riders",
+            "url_or_doi": "writer2024",
+            "serves": "q1",
+            "claim": "c",
+            "evidence": "e",
+            "standing": "s",
+            "fit": "f",
+            "read_depth": "full text",
+            "access": "library",
+            "verdict": "read in full",
+        },
+        status="shortlisted",
     )
 
     def fake_chat_json(proj, system, user, schema, *, stage="reading"):

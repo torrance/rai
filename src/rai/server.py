@@ -1410,14 +1410,16 @@ def make_server(project: Project) -> FastMCP:
         shortlist", `maybe` for "the maybe pile" or "don't let me forget it", and
         `dismissed` only for "don't show me this again" or equally explicit words.
         If the writer hasn't answered, don't call this: an unanswered offer
-        records nothing. Each entry needs save_candidate's assessment fields
-        (title, url_or_doi, serves, claim, evidence, standing, fit, read_depth,
-        access, verdict). An entry's url_or_doi may be a library cite key when the
-        writer wants a work they already hold on the list. Returns one result per
-        entry in input order, plus saved, duplicate and error counts. Record one
-        work per entry; never bundle several works into one id. Candidate
-        assessment fields are prior assessments, not memory: re-read before
-        discussing their content. reassess: set true only to replace the
+        records nothing. A work not yet on the list needs save_candidate's
+        assessment fields (title, url_or_doi, serves, claim, evidence, standing,
+        fit, read_depth, access, verdict). An entry for an already-listed work may
+        carry only url_or_doi and status and keeps its stored assessment. An
+        entry's url_or_doi may be a library cite key when the writer wants a work
+        they already hold on the list. Returns one result per entry in input
+        order, plus saved, duplicate and error counts. Record one work per entry;
+        never bundle several works into one id. Candidate assessment fields are
+        prior assessments, not memory: re-read before discussing their content.
+        reassess: set true only to replace the
         recommendation of works already on the list, after the writer has agreed
         to the change. Otherwise an existing work keeps its assessment, and only
         the status is applied; an entry may override the call-level flag with its

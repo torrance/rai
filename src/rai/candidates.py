@@ -23,6 +23,7 @@ from .config import Project, estimate_tokens
 from .extract import extract, extract_html_string
 from .memory import (
     CANDIDATE_BIB_FIELDS,
+    CANDIDATE_DECISIONS,
     CANDIDATE_FIELDS,
     CommitmentsStore,
     normalise_bib,
@@ -1155,6 +1156,30 @@ def _library_source(project: Project, ref: str) -> dict[str, str] | None:
         store.close()
 
 
+CANDIDATE_REQUIRED = ("url_or_doi", *CANDIDATE_FIELDS)
+
+
+def _missing_for_new(
+    project: Project,
+    entry: dict[str, Any],
+    ref: str,
+    aliases: set[str],
+) -> dict[str, Any] | None:
+    """Reject incomplete fields only when this call would create a new entry."""
+    if CommitmentsStore(project).find_candidate(ref, aliases=aliases) is not None:
+        return None
+    missing = [
+        field for field in CANDIDATE_REQUIRED if not str(entry.get(field, "")).strip()
+    ]
+    if not missing:
+        return None
+    return {
+        "ok": False,
+        "error": "Missing required fields for a new work: " + ", ".join(missing) + ".",
+        "title": str(entry.get("title", "")).strip(),
+    }
+
+
 def _save_one(
     project: Project,
     entry: dict[str, Any],
@@ -1166,6 +1191,10 @@ def _save_one(
     reassess: bool = False,
 ) -> dict[str, Any]:
     """Resolve a library source, then add or reuse its list entry."""
+    status = str(status or "").strip()
+    if status not in CANDIDATE_DECISIONS:
+        allowed = ", ".join(CANDIDATE_DECISIONS)
+        return {"ok": False, "error": f"status must be one of {allowed}"}
     warning = ""
     source = _library_source(project, str(entry.get("url_or_doi") or ""))
     if source is not None:
@@ -1200,13 +1229,18 @@ def _save_one(
                 **entry,
                 "url_or_doi": existing_ref or f"source:{source_key}",
             }
+            ref = str(entry["url_or_doi"])
+            aliases = candidate_aliases(project, ref)
+            missing = _missing_for_new(project, entry, ref, aliases)
+            if missing:
+                return missing
             result = CommitmentsStore(project).add_candidate(
                 _with_cached_metadata(project, entry),
                 status=status,
                 note=note,
                 writer_utterance=writer_utterance,
                 agent=agent,
-                aliases=candidate_aliases(project, existing_ref),
+                aliases=aliases,
                 reassess=reassess,
             )
             if result.get("duplicate"):
@@ -1244,13 +1278,18 @@ def _save_one(
                 ),
             }
         entry = {**entry, "url_or_doi": f"source:{source_key}"}
+    ref = str(entry.get("url_or_doi") or "")
+    aliases = candidate_aliases(project, ref)
+    missing = _missing_for_new(project, entry, ref, aliases)
+    if missing:
+        return missing
     result = CommitmentsStore(project).add_candidate(
         _with_cached_metadata(project, entry),
         status=status,
         note=note,
         writer_utterance=writer_utterance,
         agent=agent,
-        aliases=candidate_aliases(project, str(entry.get("url_or_doi") or "")),
+        aliases=aliases,
         reassess=reassess,
     )
     if warning:
@@ -1287,9 +1326,6 @@ def save_candidate(
     return result
 
 
-CANDIDATE_REQUIRED = ("url_or_doi", *CANDIDATE_FIELDS)
-
-
 def save_candidates(
     project: Project,
     entries: list[dict[str, Any]],
@@ -1309,21 +1345,6 @@ def save_candidates(
     for entry in entries:
         if not isinstance(entry, dict):
             results.append({"ok": False, "error": "Each candidate must be an object."})
-            errors += 1
-            continue
-        missing = [
-            field
-            for field in CANDIDATE_REQUIRED
-            if not str(entry.get(field, "")).strip()
-        ]
-        if missing:
-            results.append(
-                {
-                    "ok": False,
-                    "error": "Missing required fields: " + ", ".join(missing) + ".",
-                    "title": str(entry.get("title", "")).strip(),
-                }
-            )
             errors += 1
             continue
         entry_status = str(entry.get("status") or status or "").strip()
