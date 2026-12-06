@@ -15,14 +15,32 @@ from typing import Any
 import numpy as np
 
 from .config import Project, parse_ref
+from .embed import embed_query
 from .history import history_dir, read_turns, session_index, turn_path
-from .store import Store
+from .search import RRF_K, fts_query
+from .store import VEC_K_MAX, Store
 
 log = logging.getLogger("rai.history_index")
 
 TURN_PART_CHARS = 1500
 EMBED_BATCH = 64
 DIGEST_DIR = "history_digests"
+POOL = 50
+SEARCH_DEGRADED = (
+    "Meaning-based search is unavailable (embedding service unreachable); these "
+    "are keyword matches only."
+)
+DIGEST_NOTE = "A model's summary: open the turns before relying on it."
+SAID_BY = {
+    "writer": "the writer, in their own words on that date",
+    "peer": (
+        "Peer, an AI agent (possibly you in an earlier session): a suggestion or "
+        "reading, not evidence"
+    ),
+    "critic": "Critic, an AI agent: an objection or reading, not evidence",
+    "agent": "an AI agent: a suggestion or reading, not evidence",
+    "tool": "a tool's output at that time; things may have changed since",
+}
 
 
 def _hash(text: str) -> str:
@@ -270,9 +288,7 @@ def _sync_digests(project: Project, store: Store) -> None:
             log.warning("Could not read digest %s: %s", path, exc)
             seen.add(key)
             continue
-        digest = data.get("digest") if isinstance(data, dict) else None
-        if not isinstance(digest, dict):
-            digest = data if isinstance(data, dict) else {}
+        digest = _digest_body(data) or {}
         text = digest_index_text(digest)
         seen.add(key)
         if not text:
@@ -428,6 +444,478 @@ def sync_history_index(
     finally:
         if owns:
             active.close()
+
+
+def _filters(
+    speaker: str, since: str, until: str, session: str
+) -> tuple[str, list[str]]:
+    """A SQL fragment for ``history_turns`` aliased as ``h``."""
+    clauses: list[str] = []
+    args: list[str] = []
+    if speaker.strip():
+        clauses.append("h.speaker = ?")
+        args.append(speaker.strip().lower())
+    else:
+        clauses.append("h.speaker != 'tool'")
+    if since.strip():
+        clauses.append("substr(h.ts, 1, 10) >= ?")
+        args.append(since.strip())
+    if until.strip():
+        clauses.append("substr(h.ts, 1, 10) <= ?")
+        args.append(until.strip())
+    if session.strip():
+        clauses.append("h.session = ?")
+        args.append(session.strip().upper())
+    return " AND " + " AND ".join(clauses), args
+
+
+def _exact_hits(store: Store, query: str, where: str, args: list[str]) -> list[int]:
+    query = query.strip()
+    if not query:
+        return []
+    escaped = query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    rows = store.conn.execute(
+        "SELECT h.rowid AS id FROM history_turns h "
+        "WHERE h.text LIKE ? ESCAPE '\\'" + where + " ORDER BY h.ts DESC LIMIT ?",
+        (f"%{escaped}%", *args, POOL),
+    ).fetchall()
+    return [int(row["id"]) for row in rows]
+
+
+def _vector_hits(
+    store: Store, qvec: np.ndarray, where: str, args: list[str]
+) -> list[int]:
+    blob = np.asarray(qvec, dtype=np.float32).tobytes()
+    if store.has_vec:
+        rows = store.conn.execute(
+            "SELECT v.rowid AS id FROM history_turns_vec v "
+            "JOIN history_turns h ON h.rowid = v.rowid "
+            "WHERE v.embedding MATCH ? AND k = ?" + where + " ORDER BY v.distance",
+            (blob, min(POOL * 4, VEC_K_MAX), *args),
+        ).fetchall()
+        return [int(row["id"]) for row in rows][:POOL]
+    rows = store.conn.execute(
+        "SELECT h.rowid AS id, h.embedding FROM history_turns h "
+        "WHERE h.embedding IS NOT NULL" + where,
+        args,
+    ).fetchall()
+    if not rows:
+        return []
+    matrix = np.stack(
+        [np.frombuffer(row["embedding"], dtype=np.float32) for row in rows]
+    )
+    order = np.argsort(-(matrix @ qvec))[:POOL]
+    return [int(rows[i]["id"]) for i in order]
+
+
+def _keyword_hits(store: Store, query: str, where: str, args: list[str]) -> list[int]:
+    match = fts_query(query)
+    if not match:
+        return []
+    rows = store.conn.execute(
+        "SELECT h.rowid AS id FROM history_turns_fts f "
+        "JOIN history_turns h ON h.rowid = f.rowid "
+        "WHERE history_turns_fts MATCH ?"
+        + where
+        + " ORDER BY bm25(history_turns_fts) LIMIT ?",
+        (match, *args, POOL),
+    ).fetchall()
+    return [int(row["id"]) for row in rows]
+
+
+def _rrf(lists: list[list[int]]) -> list[int]:
+    scores: dict[int, float] = {}
+    for hits in lists:
+        for rank, rowid in enumerate(hits):
+            scores[rowid] = scores.get(rowid, 0.0) + 1.0 / (RRF_K + rank + 1)
+    return sorted(scores, key=scores.get, reverse=True)
+
+
+def _dedupe_by_turn(store: Store, ranked: list[int]) -> list[Any]:
+    out = []
+    seen: set[tuple[str, int]] = set()
+    for rowid in ranked:
+        row = store.conn.execute(
+            "SELECT rowid, session, turn, ts, speaker, text FROM history_turns "
+            "WHERE rowid=?",
+            (rowid,),
+        ).fetchone()
+        if row is None:
+            continue
+        key = (str(row["session"]), int(row["turn"]))
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(row)
+        if len(out) >= POOL:
+            break
+    return out
+
+
+def _clip_search(text: str, limit: int = 600) -> str:
+    return text if len(text) <= limit else text[: limit - 3].rstrip() + "..."
+
+
+def _hit(row: Any) -> dict[str, Any]:
+    turn = int(row["turn"])
+    session = str(row["session"])
+    return {
+        "ref": f"{session} T{turn}",
+        "date": str(row["ts"])[:10],
+        "speaker": str(row["speaker"]),
+        "said_by": SAID_BY.get(str(row["speaker"]), SAID_BY["agent"]),
+        "text": _clip_search(str(row["text"])),
+        "read": (
+            f"read_history(session='{session}', from_turn={max(1, turn - 3)}, "
+            f"to_turn={turn + 3})"
+        ),
+        "later_matches": [],
+    }
+
+
+def _speaker_group(speaker: str) -> str:
+    if speaker == "writer":
+        return "writer"
+    if speaker == "tool":
+        return "tool"
+    return "agent"
+
+
+def _add_later_matches(hits: list[dict[str, Any]], rows: list[Any]) -> None:
+    for hit, row in zip(hits, rows, strict=False):
+        group = _speaker_group(str(row["speaker"]))
+        later: list[str] = []
+        for other in rows:
+            if (
+                str(other["session"]),
+                int(other["turn"]),
+            ) == (str(row["session"]), int(row["turn"])):
+                continue
+            if _speaker_group(str(other["speaker"])) != group:
+                continue
+            if str(other["ts"]) <= str(row["ts"]):
+                continue
+            ref = f"{other['session']} T{int(other['turn'])}"
+            if ref not in later:
+                later.append(ref)
+            if len(later) >= 3:
+                break
+        hit["later_matches"] = later
+
+
+def _digest_body(data: Any) -> dict[str, Any] | None:
+    """The digest fields, accepting a wrapped or bare digest object."""
+    if not isinstance(data, dict):
+        return None
+    digest = data.get("digest")
+    return digest if isinstance(digest, dict) else data
+
+
+def _digest_data(project: Project, session: str) -> dict[str, Any] | None:
+    path = project.state_dir / DIGEST_DIR / f"{session}.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return _digest_body(data)
+
+
+def _digest_date(project: Project, session: str) -> str:
+    try:
+        record = session_index(project).get(session, {})
+    except (OSError, ValueError):
+        record = {}
+    date = str(record.get("created") or "")[:10]
+    if date:
+        return date
+    try:
+        turns = read_turns(project, session)
+    except (OSError, ValueError):
+        return ""
+    return str(turns[0].ts)[:10] if turns else ""
+
+
+def _digest_vector_hits(store: Store, qvec: np.ndarray) -> list[int]:
+    blob = np.asarray(qvec, dtype=np.float32).tobytes()
+    if store.has_vec:
+        rows = store.conn.execute(
+            "SELECT v.rowid AS id FROM history_digest_vec v "
+            "WHERE v.embedding MATCH ? AND k = ? ORDER BY v.distance",
+            (blob, min(12, VEC_K_MAX)),
+        ).fetchall()
+        return [int(row["id"]) for row in rows]
+    rows = store.conn.execute(
+        "SELECT rowid AS id, embedding FROM history_digest_rows "
+        "WHERE embedding IS NOT NULL"
+    ).fetchall()
+    if not rows:
+        return []
+    matrix = np.stack(
+        [np.frombuffer(row["embedding"], dtype=np.float32) for row in rows]
+    )
+    order = np.argsort(-(matrix @ qvec))[:12]
+    return [int(rows[i]["id"]) for i in order]
+
+
+def _digest_keyword_hits(store: Store, query: str) -> list[int]:
+    match = fts_query(query)
+    if not match:
+        return []
+    rows = store.conn.execute(
+        "SELECT f.rowid AS id FROM history_digest_fts f "
+        "WHERE history_digest_fts MATCH ? "
+        "ORDER BY bm25(history_digest_fts) LIMIT 12",
+        (match,),
+    ).fetchall()
+    return [int(row["id"]) for row in rows]
+
+
+def _digest_hits(
+    store: Store,
+    project: Project,
+    query: str,
+    *,
+    qvec: np.ndarray | None = None,
+    warnings: list[str] | None = None,
+    limit: int = 3,
+) -> list[dict[str, Any]]:
+    vec: list[int] = []
+    if qvec is not None:
+        try:
+            vec = _digest_vector_hits(store, qvec)
+        except Exception:  # noqa: BLE001 - keyword search must survive
+            if warnings is not None:
+                warnings.append(SEARCH_DEGRADED)
+    ranked = _rrf([vec, _digest_keyword_hits(store, query)])
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for rowid in ranked:
+        row = store.conn.execute(
+            "SELECT key FROM history_digest_rows WHERE rowid=?", (rowid,)
+        ).fetchone()
+        if row is None:
+            continue
+        session = str(row["key"])
+        if session in seen:
+            continue
+        seen.add(session)
+        digest = _digest_data(project, session)
+        if digest is None:
+            continue
+        out.append(
+            {
+                "session": session,
+                "date": _digest_date(project, session),
+                "title": str(digest.get("title") or ""),
+                "summary": str(digest.get("summary") or ""),
+                "note": DIGEST_NOTE,
+            }
+        )
+        if len(out) >= limit:
+            break
+    return out
+
+
+def search_history(
+    project: Project,
+    query: str,
+    *,
+    mode: str = "hybrid",
+    speaker: str = "",
+    since: str = "",
+    until: str = "",
+    session: str = "",
+    limit: int = 8,
+) -> dict[str, Any]:
+    """Search turns of earlier conversations, with date and speaker attached."""
+    limit = max(1, min(int(limit or 8), 20))
+    mode = (mode or "hybrid").strip().lower()
+    if mode not in {"hybrid", "exact", "semantic"}:
+        mode = "hybrid"
+    query = query.strip()
+    if not query:
+        return {"hits": [], "sessions": [], "warnings": []}
+    store = Store(project)
+    try:
+        sync = sync_history_index(project, store, embed=False)
+        warnings = [sync["warning"]] if sync.get("warning") else []
+        where, args = _filters(speaker, since, until, session)
+        qvec: np.ndarray | None = None
+        if mode == "exact":
+            ranked = _exact_hits(store, query, where, args)
+        else:
+            vec: list[int] = []
+            keyword: list[int] = []
+            try:
+                qvec = embed_query(project, query)
+                vec = _vector_hits(store, qvec, where, args)
+            except Exception:  # noqa: BLE001 - keyword search must survive
+                warnings.append(SEARCH_DEGRADED)
+            if mode == "hybrid" or (mode == "semantic" and not vec):
+                keyword = _keyword_hits(store, query, where, args)
+            ranked = _rrf([vec, keyword])
+        rows = _dedupe_by_turn(store, ranked)
+        hits = [_hit(row) for row in rows[:limit]]
+        _add_later_matches(hits, rows)
+        return {
+            "hits": hits,
+            "sessions": _digest_hits(
+                store, project, query, qvec=qvec, warnings=warnings, limit=3
+            ),
+            "warnings": warnings,
+        }
+    finally:
+        store.close()
+
+
+def _turn_dict(turn: Any, session: str, *, include_tool_output: bool) -> dict[str, Any]:
+    if turn.forgotten:
+        text = "[forgotten at the writer's request]"
+    elif turn.speaker == "tool" and not include_tool_output:
+        text = turn.text[:300]
+    else:
+        text = turn.text
+    stamp = turn.ts
+    return {
+        "ref": f"{session} T{turn.turn}",
+        "date": stamp[:10],
+        "time": stamp[11:19] if len(stamp) >= 19 else stamp,
+        "speaker": turn.speaker,
+        "said_by": SAID_BY.get(turn.speaker, SAID_BY["agent"]),
+        "text": text,
+    }
+
+
+def read_history(
+    project: Project,
+    session: str,
+    from_turn: int = 0,
+    to_turn: int = 0,
+    *,
+    include_tool_output: bool = False,
+) -> dict[str, Any]:
+    """Read one session's turns verbatim, or its digest and first 20 turns."""
+    handle = session.strip().upper()
+    try:
+        index = session_index(project)
+    except (OSError, ValueError) as exc:
+        log.warning("Could not read the history session index: %s", exc)
+        return {"error": f"Could not read the history index: {exc}"}
+    if handle not in index:
+        return {"error": f"No session {handle}. Use list_sessions."}
+    try:
+        turns = read_turns(project, handle)
+    except (OSError, ValueError) as exc:
+        return {"error": f"Could not read {handle}: {exc}"}
+
+    if from_turn <= 0 and to_turn <= 0:
+        return {
+            "digest": _digest_data(project, handle),
+            "turns": [
+                _turn_dict(turn, handle, include_tool_output=include_tool_output)
+                for turn in turns[:20]
+            ],
+        }
+
+    start = max(1, int(from_turn or 1))
+    end = int(to_turn or 0)
+    if end < start:
+        end = start + 39
+    warning = ""
+    if end - start + 1 > 40:
+        cut = start + 39
+        if cut < len(turns):
+            end = cut
+            next_end = min(cut + 40, len(turns))
+            warning = (
+                f"Next: read_history(session='{handle}', from_turn={cut + 1}, "
+                f"to_turn={next_end})"
+            )
+        else:
+            end = min(end, len(turns))
+    selected = [turn for turn in turns if start <= turn.turn <= end]
+    result: dict[str, Any] = {
+        "turns": [
+            _turn_dict(turn, handle, include_tool_output=include_tool_output)
+            for turn in selected
+        ]
+    }
+    if warning:
+        result["warning"] = warning
+    return result
+
+
+def _turn_dates(turns: list[Any]) -> tuple[str, str]:
+    dates = [str(turn.ts)[:10] for turn in turns if turn.ts]
+    return (dates[0], dates[-1]) if dates else ("", "")
+
+
+def list_sessions(
+    project: Project, *, since: str = "", until: str = "", limit: int = 20
+) -> dict[str, Any]:
+    """List earlier sessions, newest first, with their digest titles."""
+    limit = max(1, min(int(limit or 20), 100))
+    try:
+        index = session_index(project)
+    except (OSError, ValueError) as exc:
+        log.warning("Could not read the history session index: %s", exc)
+        return {
+            "sessions": [],
+            "total": 0,
+            "warning": f"Could not read the history index: {exc}",
+        }
+    rows: list[dict[str, Any]] = []
+    warnings: list[str] = []
+    for handle, record in index.items():
+        try:
+            turns = read_turns(project, handle)
+        except (OSError, ValueError) as exc:
+            log.warning("Could not read %s: %s", handle, exc)
+            warnings.append(f"Could not read {handle}: {exc}")
+            continue
+        if not turns:
+            continue
+        first_date, last_date = _turn_dates(turns)
+        if since.strip() and last_date < since.strip():
+            continue
+        if until.strip() and first_date > until.strip():
+            continue
+        digest = _digest_data(project, handle)
+        named = {turn.speaker for turn in turns}
+        for turn in turns:
+            called_by = (turn.tool or {}).get("called_by")
+            if called_by:
+                named.add(str(called_by))
+        agents = [
+            speaker for speaker in ("peer", "critic", "agent") if speaker in named
+        ]
+        rows.append(
+            {
+                "session": handle,
+                "first_date": first_date,
+                "last_date": last_date,
+                "agents": agents,
+                "turns": len(turns),
+                "title": str(
+                    (digest or {}).get("title") or record.get("title") or handle
+                ),
+                "summary": str((digest or {}).get("summary") or ""),
+                "digest": "yes" if digest is not None else "pending",
+                "_last": str(turns[-1].ts or record.get("created") or ""),
+            }
+        )
+    rows.sort(key=lambda row: row["_last"], reverse=True)
+    total = len(rows)
+    result: dict[str, Any] = {
+        "sessions": [
+            {key: value for key, value in row.items() if key != "_last"}
+            for row in rows[:limit]
+        ],
+        "total": total,
+    }
+    if warnings:
+        result["warning"] = "; ".join(warnings)
+    return result
 
 
 def history_index_problem(project: Project) -> str:

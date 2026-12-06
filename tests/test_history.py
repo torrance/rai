@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 
 import rai.history as history
+import rai.history_index as history_index
 from rai.history import (
     ingest_sessions,
     parse_export,
@@ -12,6 +13,7 @@ from rai.history import (
     session_index,
     turn_path,
 )
+from rai.history_index import read_history, search_history
 from rai.opencode_sessions import SessionInfo
 
 
@@ -184,3 +186,103 @@ def test_sessions_without_writer_turns_are_skipped(project, monkeypatch):
     assert report.new_sessions == 0 and report.new_turns == 0
     assert session_index(project) == {}
     assert not turn_path(project, "S1").exists()
+
+
+def test_exact_search_labels_speaker_and_date(project, fake_ollama, monkeypatch):
+    created = datetime(2026, 1, 1, 9, tzinfo=UTC)
+    data = export(
+        user("Centre chapter 2 on deactivation.", ms(created)),
+        peer(
+            text("Recording that."),
+            tool(
+                "rai_record_decision",
+                {"text": "Centre chapter 2 on deactivation"},
+                '{"ok": true, "id": "D4"}',
+            ),
+            t=ms(created) + 5000,
+        ),
+        sid="ses_a",
+    )
+    fake_open_code(monkeypatch, [session("ses_a", created, created)], {"ses_a": data})
+    ingest_sessions(project)
+
+    result = search_history(project, "Centre chapter 2 on deactivation", mode="exact")
+
+    assert result["hits"]
+    hit = result["hits"][0]
+    assert hit["ref"] == "S1 T1"
+    assert hit["date"] == "2026-01-01"
+    assert hit["speaker"] == "writer"
+    assert hit["said_by"] == history_index.SAID_BY["writer"]
+    assert hit["read"].startswith("read_history(session='S1'")
+    assert all(other["speaker"] != "tool" for other in result["hits"])
+    spaced = search_history(
+        project, "  Centre chapter 2 on deactivation  ", mode="exact"
+    )
+    assert spaced["hits"] and spaced["hits"][0]["ref"] == "S1 T1"
+
+    peer_only = search_history(
+        project, "Centre chapter 2 on deactivation", mode="exact", speaker="peer"
+    )
+    assert peer_only["hits"] == []
+
+
+def test_hybrid_search_survives_without_embeddings(project, fake_ollama, monkeypatch):
+    created = datetime(2026, 1, 1, 9, tzinfo=UTC)
+    data = export(user("The riders described deactivation.", ms(created)), sid="ses_a")
+    fake_open_code(monkeypatch, [session("ses_a", created, created)], {"ses_a": data})
+    ingest_sessions(project)
+    monkeypatch.setattr(
+        history_index,
+        "embed_query",
+        lambda project, query: (_ for _ in ()).throw(RuntimeError("no ollama")),
+    )
+
+    result = search_history(project, "deactivation")
+
+    assert result["hits"]
+    assert history_index.SEARCH_DEGRADED in result["warnings"]
+
+
+def test_later_matches_point_to_newer_turns(project, fake_ollama, monkeypatch):
+    older = datetime(2026, 1, 1, 9, tzinfo=UTC)
+    newer = datetime(2026, 1, 2, 9, tzinfo=UTC)
+    exports = {
+        "ses_older": export(
+            user("Deactivation is the main threat.", ms(older)), sid="ses_older"
+        ),
+        "ses_newer": export(
+            user("Deactivation came up again today.", ms(newer)), sid="ses_newer"
+        ),
+    }
+    fake_open_code(
+        monkeypatch,
+        [session("ses_older", older, older), session("ses_newer", newer, newer)],
+        exports,
+    )
+    ingest_sessions(project)
+
+    result = search_history(project, "Deactivation", mode="exact")
+    hits = {hit["ref"]: hit for hit in result["hits"]}
+
+    assert "S1 T1" in hits and "S2 T1" in hits
+    assert "S2 T1" in hits["S1 T1"]["later_matches"]
+
+
+def test_read_history_caps_the_window(project, fake_ollama, monkeypatch):
+    created = datetime(2026, 1, 1, 9, tzinfo=UTC)
+    messages = [
+        user(f"Thought number {number}.", ms(created) + number * 1000)
+        for number in range(1, 101)
+    ]
+    data = export(*messages, sid="ses_a")
+    fake_open_code(monkeypatch, [session("ses_a", created, created)], {"ses_a": data})
+    ingest_sessions(project)
+
+    result = read_history(project, "S1", from_turn=1, to_turn=100)
+
+    assert len(result["turns"]) == 40
+    assert result["turns"][0]["ref"] == "S1 T1"
+    assert result["turns"][-1]["ref"] == "S1 T40"
+    assert "warning" in result
+    assert "from_turn=41" in result["warning"]

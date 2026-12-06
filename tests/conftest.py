@@ -104,6 +104,7 @@ def fake_ollama(monkeypatch):
         monkeypatch.setattr(f"{module}.embed_texts", embed_texts, raising=False)
     monkeypatch.setattr("rai.search.embed_query", embed_query)
     monkeypatch.setattr("rai.memory.embed_query", embed_query, raising=False)
+    monkeypatch.setattr("rai.history_index.embed_query", embed_query, raising=False)
     return embed_texts
 
 

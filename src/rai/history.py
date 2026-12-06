@@ -30,7 +30,7 @@ import re
 import tempfile
 from collections.abc import Iterator
 from dataclasses import asdict, dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -129,6 +129,9 @@ def parse_export(
             return
         estimated = when is None
         stamp = when or last_time
+        if stamp is not None:
+            stamp = stamp.replace(tzinfo=UTC) if stamp.tzinfo is None else stamp
+            stamp = stamp.astimezone(UTC)
         turns.append(
             HistoryTurn(
                 turn=len(turns) + 1,
