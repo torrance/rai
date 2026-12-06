@@ -139,35 +139,11 @@ def test_provenance_and_reading_rules_are_in_the_templates():
     agents = (TEMPLATE_DIR / "AGENTS.md").read_text()
     assert "Reading status belongs to the writer only" in agents
     assert "Provenance and epistemic boundaries" in agents
-    assert "prior assessments, not memory" in agents
+    assert "prior assessments" in agents
     peer = flat((AGENTS / "peer.md").read_text())
-    assert "never call `set_reading_status` for your own reading" in peer
-    assert "prior assessments, not memory" in peer
+    assert 'Follow "Provenance and epistemic boundaries"' in peer
     critic = flat((AGENTS / "critic.md").read_text())
-    assert "prior assessments, not memory" in critic
-
-
-def test_working_note_permissions_split_by_agent():
-    def allows(agent: str, action: str) -> bool:
-        return any(
-            rule["action"] == action and rule["effect"] == "allow"
-            for rule in frontmatter(AGENTS / f"{agent}.md")["permissions"]
-        )
-
-    writes = (
-        "rai_save_note",
-        "rai_save_notes",
-        "rai_revise_note",
-        "rai_set_note_status",
-        "rai_tend_memory",
-    )
-    reads = ("rai_read_notes", "rai_read_note", "rai_search_notes")
-    for action in writes + reads:
-        assert allows("peer", action), f"peer cannot {action}"
-    for action in reads:
-        assert allows("critic", action), f"critic cannot {action}"
-    for action in writes:
-        assert not allows("critic", action), f"critic can {action}"
+    assert 'Follow "Provenance and epistemic boundaries"' in critic
 
 
 def test_no_subagent_is_enabled(project):
@@ -275,7 +251,20 @@ def test_every_server_tool_is_given_to_at_least_one_agent(project):
         for r in frontmatter(path)["permissions"]
         if r["action"].startswith("rai_") and r["effect"] == "allow"
     }
-    assert tools - granted == set(), f"no agent can use: {sorted(tools - granted)}"
+    # Tools still served during the transition; the notes machinery goes next.
+    retired = {
+        "read_note",
+        "revise_note",
+        "save_note",
+        "save_notes",
+        "search_notes",
+        "set_note_status",
+        "tend_memory",
+        "wrap_session",
+    }
+    assert tools - granted - retired == set(), (
+        f"no agent can use: {sorted(tools - granted - retired)}"
+    )
     assert granted - tools == set(), (
         f"agents are granted tools that don't exist: {sorted(granted - tools)}"
     )
@@ -328,49 +317,6 @@ def test_writes_need_a_request_or_explicit_approval():
     assert "write it only when the writer asks or agrees" in critic
 
 
-def test_wrap_asks_for_the_three_parts_and_both_primary_agents_can_record_them():
-    wrap = (COMMANDS / "wrap.md").read_text()
-    for part in ("wrap_session", "discussed", "understandings", "left_off"):
-        assert part in wrap, part
-    for name in ("peer", "critic"):
-        allowed = {
-            r["action"]
-            for r in frontmatter(AGENTS / f"{name}.md")["permissions"]
-            if r["effect"] == "allow"
-        }
-        assert "rai_wrap_session" in allowed, name
-
-
-def test_remember_and_wrap_return_note_writing_to_the_conversational_agent():
-    remember = COMMANDS / "remember.md"
-    assert frontmatter(remember)["agent"] == "peer"
-    text = remember.read_text()
-    for needed in (
-        "search_notes",
-        "save_notes",
-        "revise_note",
-        'author="writer"',
-        "writer_utterance",
-        "(yours)",
-        "(mine)",
-    ):
-        assert needed in text, needed
-    allowed = {
-        r["action"]
-        for r in frontmatter(AGENTS / "peer.md")["permissions"]
-        if r["effect"] == "allow"
-    }
-    assert {"rai_search_notes", "rai_save_notes", "rai_revise_note"} <= allowed
-
-    wrap = (COMMANDS / "wrap.md").read_text()
-    assert "keep, edit or skip" in wrap and "at most three" in wrap
-    assert "Do NOT create" not in wrap and "/remember" in wrap
-    peer = flat((AGENTS / "peer.md").read_text())
-    # The two no longer disagree about creating notes at /wrap.
-    assert "during `/wrap`" not in peer
-    assert "keeps a proposal at the end of `/wrap`" in peer
-
-
 RECORDING_TOOLS = {
     "peer": [
         "update_claim",
@@ -382,12 +328,6 @@ RECORDING_TOOLS = {
         "save_candidates",
         "decide_candidate",
         "judge_library_match",
-        "save_note",
-        "save_notes",
-        "revise_note",
-        "set_note_status",
-        "wrap_session",
-        "tend_memory",
     ],
     "critic": [
         "raise_objections",
@@ -399,7 +339,6 @@ RECORDING_TOOLS = {
         "save_candidates",
         "decide_candidate",
         "judge_library_match",
-        "wrap_session",
     ],
 }
 
@@ -428,17 +367,27 @@ def test_agent_prompts_do_not_leak_implementation_vocabulary():
             assert word not in body, word
 
 
-def test_the_critic_may_wrap_but_not_write_other_notes():
-    critic = flat((AGENTS / "critic.md").read_text())
-    allowed = {
-        r["action"]
-        for r in frontmatter(AGENTS / "critic.md")["permissions"]
-        if r["effect"] == "allow"
-    }
-    assert "rai_wrap_session" in allowed
-    assert not allowed & {"rai_save_note", "rai_save_notes", "rai_revise_note"}
-    assert "the only working note you may create" in critic
-    assert "never create or revise them" in critic
+def test_agents_get_history_tools_and_memory_rules():
+    for name in ("peer", "critic"):
+        allowed = {
+            r["action"]
+            for r in frontmatter(AGENTS / f"{name}.md")["permissions"]
+            if r["effect"] == "allow"
+        }
+        assert {
+            "rai_list_sessions",
+            "rai_search_history",
+            "rai_read_history",
+        } <= allowed, name
+        assert not allowed & {
+            "rai_wrap_session",
+            "rai_tend_memory",
+            "rai_save_note",
+            "rai_search_notes",
+        }, name
+    agents = (TEMPLATE_DIR / "AGENTS.md").read_text()
+    assert "Memory: what you can know about earlier conversations" in agents
+    assert "When things disagree" in agents
 
 
 def test_the_old_craft_guidance_is_back():

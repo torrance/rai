@@ -63,35 +63,27 @@ from .usage import log_tool_call
 from .verify import verify_quote as _verify_quote
 
 INSTRUCTIONS = """\
-rai gives you this project's library, two-plane working memory, and typed
-ToolResult envelopes carrying origin, epistemic_status, and voice metadata:
-- Maps point, sources prove. Cards (read_card) and briefs carry pipeline_summary
-  (orientation_only); read_location, verify_quote, and verified passages from
-  deep_read carry primary_source_excerpt.
-- search_passages is the project's semantic + keyword passage search over the
-  ingested library. Zotero tools find metadata or known items without semantic
-  passage search.
-- For broad questions over long library works or long external candidates (C*,
-  DOI, URL), call deep_read: it runs bounded reading on [models].reading with
-  automatic quotation verification and returns strict ToolResult envelopes.
-- Use trace_citations to follow forward (citing) and backward (reference)
-  citation links from a library cite_key, candidate C*, DOI, or OpenAlex ID.
-- Agents are peer (default, research + working memory) and critic (adversarial
-  draft interrogation, raises objections without editing working memory).
-- Cite verbatim passages as [@cite_key, location], copied from verified output.
-- The writer never edits .rai/ directly. Record writer dispositions immediately
-  (resolve_objection, record_decision, revoke_decision, set_reading_status,
-  save_candidate, save_candidates, decide_candidate, judge_library_match) and
-  confirm in one line.
-  Reading status belongs to the writer only; neither peer nor critic has a
-  reading status.
-- /wrap summarises the conversation with wrap_session (which stages sleep-time
-  tending proposals when warranted). /tend inspects and reviews staged
-  proposals via tend_memory only with explicit writer approval.
-- Knowledge nodes (save_note, save_notes, revise_note, set_note_status) store
-  agent_memory synthesis. Search with search_notes first and revise over
-  duplicating.
+rai gives you this project's library, the writer's records, and the full history of
+earlier conversations. Structured results carry provenance: origin, epistemic_status
+and voice.
+- Maps point, sources prove. Cards, maps, digests and summaries are orientation.
+  read_location, verify_quote and verified deep_read passages are the sources' words.
+- search_passages searches the library's text. The Zotero tools find metadata or
+  known items.
+- For broad questions over long works or long external candidates (C*, DOI, URL),
+  call deep_read.
+- trace_citations follows citation links from a cite key, C*, DOI or OpenAlex ID.
+- Earlier conversations: list_sessions, search_history, read_history. Every turn says
+  who said it and when. The writer's turns show what they thought on that date;
+  agents' turns are suggestions that may be wrong. Session digests are a model's
+  index: read the turns before relying on them. The current conversation is not in
+  the history yet.
+- Record writer dispositions immediately, in their words (resolve_objection,
+  record_decision, revoke_decision, set_reading_status, save_candidate,
+  save_candidates, decide_candidate, judge_library_match), and confirm in one line.
+  Reading status belongs to the writer only.
 """
+
 
 log = logging.getLogger("rai.server")
 
