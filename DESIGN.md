@@ -120,7 +120,7 @@ A digest is a model's index entry for one session, written by `history_digest.py
 
 ### Links
 
-`sync_links` matches each commitments event that carries a `writer_utterance` (decisions, revocations, reading status, objection dispositions, candidate decisions and library judgements) against writer turns within 24 hours, using `rapidfuzz.fuzz.partial_ratio`; the best score at 90 or above is kept. The result is one row per linked event in `history_links`. It is derived and rebuilt each time. `links_for` returns the newest link per record; `link_for` exposes one record's newest as `"S14 T32"`.
+`sync_links` matches each commitments event that carries a `writer_utterance` (decisions, revocations, reading status, objection dispositions, candidate decisions and library judgements) against writer turns within 24 hours, using `rapidfuzz.fuzz.partial_ratio`; the best score at 90 or above is kept. The result is one row per linked event in `history_links`. It is derived and rebuilt each time, unless a session cannot be read: then it is left untouched and the caller gets a warning. `links_for` returns the newest link per record; `link_for` exposes one record's newest as `"S14 T32"`.
 
 ### When things happen
 
