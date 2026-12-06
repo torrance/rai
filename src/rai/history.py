@@ -294,43 +294,49 @@ def handle_for(project: Project, opencode_id: str) -> str | None:
     return None
 
 
-def _ensure_handle(project: Project, info: SessionInfo) -> tuple[str, bool]:
-    """The session's handle, and whether this call created it.
+def _ensure_handles(project: Project, infos: list[SessionInfo]) -> dict[str, str]:
+    """Handles for these sessions, assigning new ones in the order given.
 
-    The lock makes the lookup and the append one step, so two ingest runs cannot
-    give the same OpenCode session two handles.
+    One lock and one index read for the whole batch, so a first ingest can assign
+    handles to every session in creation order before its limit is applied.
     """
+    if not infos:
+        return {}
     with _lock(project):
         index = session_index(project)
-        for handle, record in index.items():
-            if record.get("opencode_id") == info.id:
-                return handle, False
+        by_id = {
+            str(record.get("opencode_id")): handle
+            for handle, record in index.items()
+            if record.get("opencode_id")
+        }
         numbers = [int(h[1:]) for h in index if re.fullmatch(r"S\d+", h)]
         # A turn file without a readable index line still owns its handle: never
         # reuse it for a different session.
         for path in history_dir(project).glob("S*.jsonl"):
             if re.fullmatch(r"S\d+", path.stem):
                 numbers.append(int(path.stem[1:]))
-        handle = f"S{max(numbers, default=0) + 1}"
-        _append_jsonl(
-            sessions_path(project),
-            [
-                {
-                    "event": "add",
-                    "handle": handle,
-                    "opencode_id": info.id,
-                    "created": info.created.isoformat() if info.created else "",
-                    "title": info.title,
-                    "ts": now(),
-                }
-            ],
-        )
-        return handle, True
-
-
-def _assign_handle(project: Project, info: SessionInfo) -> str:
-    """Give a new session the next ``S<n>``; reuse its handle if it has one."""
-    return _ensure_handle(project, info)[0]
+        next_number = max(numbers, default=0) + 1
+        events: list[dict[str, Any]] = []
+        handles: dict[str, str] = {}
+        for info in infos:
+            handle = by_id.get(info.id)
+            if handle is None:
+                handle = f"S{next_number}"
+                next_number += 1
+                by_id[info.id] = handle
+                events.append(
+                    {
+                        "event": "add",
+                        "handle": handle,
+                        "opencode_id": info.id,
+                        "created": info.created.isoformat() if info.created else "",
+                        "title": info.title,
+                        "ts": now(),
+                    }
+                )
+            handles[info.id] = handle
+        _append_jsonl(sessions_path(project), events)
+        return handles
 
 
 def digest_covers(digest: Any, last_turn: int) -> bool:
@@ -534,7 +540,9 @@ def _updated_key(info: SessionInfo) -> float:
 
 
 def _created_key(info: SessionInfo) -> float:
-    return info.created.timestamp() if info.created else float("-inf")
+    if info.created:
+        return info.created.timestamp()
+    return info.updated.timestamp() if info.updated else float("inf")
 
 
 def ingest_sessions(project: Project, *, limit: int | None = None) -> IngestReport:
@@ -556,6 +564,11 @@ def ingest_sessions(project: Project, *, limit: int | None = None) -> IngestRepo
 
     cache = _load_ingest_cache(project)
     changed = [s for s in sessions if not _unchanged(cache, s)]
+    try:
+        handles = _ensure_handles(project, sorted(changed, key=_created_key))
+    except (OSError, ValueError) as exc:
+        report.unavailable = f"Could not write the history: {exc}"
+        return report
     if limit is not None:
         changed = sorted(changed, key=_updated_key, reverse=True)[: max(0, int(limit))]
     changed.sort(key=_created_key)
@@ -575,9 +588,11 @@ def ingest_sessions(project: Project, *, limit: int | None = None) -> IngestRepo
             cache[info.id] = stamp
             dirty = True
             continue
-        handle: str | None = None
+        handle = handles.get(info.id)
+        if handle is None:
+            log.warning("No handle was assigned to session %s", info.id)
+            continue
         try:
-            handle, is_new = _ensure_handle(project, info)
             if handle in forgotten_sessions(project):
                 gone = forgotten_turns(project, handle)
                 with _lock(project):
@@ -590,8 +605,8 @@ def ingest_sessions(project: Project, *, limit: int | None = None) -> IngestRepo
                         if handle not in report.mismatched:
                             report.mismatched.append(handle)
                         continue
-                    changed, _ = _blank_turns(stored, gone)
-                    if changed:
+                    healed, _ = _blank_turns(stored, gone)
+                    if healed:
                         _write_turns(path, stored)
                     _blank_turns(parsed, gone)
             added = append_turns(project, handle, parsed)
@@ -604,7 +619,7 @@ def ingest_sessions(project: Project, *, limit: int | None = None) -> IngestRepo
             log.warning("Could not store session %s: %s", info.id, exc)
             report.unavailable = f"Could not write the history: {exc}"
             continue
-        if is_new:
+        if info.id not in cache and added > 0:
             report.new_sessions += 1
         report.new_turns += added
         cache[info.id] = stamp

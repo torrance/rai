@@ -20,6 +20,7 @@ from rai.history import (
     read_turns,
     reparse_session,
     session_index,
+    sessions_path,
     turn_path,
 )
 from rai.history_index import list_sessions, read_history, search_history
@@ -115,8 +116,10 @@ def test_parse_export_numbers_turns_and_keeps_speakers():
 def test_ingest_is_append_only_and_idempotent(project, monkeypatch):
     older = datetime(2026, 1, 1, 9, tzinfo=UTC)
     newer = datetime(2026, 1, 2, 9, tzinfo=UTC)
+    newest = datetime(2026, 1, 3, 9, tzinfo=UTC)
     first = session("ses_older", older, older)
     second = session("ses_newer", newer, newer)
+    third = session("ses_newest", newest, newest)
     exports = {
         "ses_older": export(
             user("The older thought.", ms(older)),
@@ -127,24 +130,37 @@ def test_ingest_is_append_only_and_idempotent(project, monkeypatch):
             user("The newer thought.", ms(newer)),
             sid="ses_newer",
         ),
+        "ses_newest": export(
+            user("The newest thought.", ms(newest)),
+            sid="ses_newest",
+        ),
     }
-    fake_open_code(monkeypatch, [second, first], exports)
+    fake_open_code(monkeypatch, [third, second, first], exports)
+
+    partial = ingest_sessions(project, limit=1)
+
+    assert partial.new_sessions == 1 and partial.new_turns == 1
+    index = session_index(project)
+    assert index["S1"]["opencode_id"] == "ses_older"
+    assert index["S2"]["opencode_id"] == "ses_newer"
+    assert index["S3"]["opencode_id"] == "ses_newest"
+    assert read_turns(project, "S1") == []
+    assert read_turns(project, "S2") == []
 
     report = ingest_sessions(project)
 
     assert report.new_sessions == 2
     assert report.new_turns == 3
-    index = session_index(project)
-    assert index["S1"]["opencode_id"] == "ses_older"
-    assert index["S2"]["opencode_id"] == "ses_newer"
     before = {
         handle: turn_path(project, handle).read_text(encoding="utf-8")
         for handle in index
     }
+    before_index = sessions_path(project).read_text(encoding="utf-8")
 
     again = ingest_sessions(project)
 
     assert again.new_sessions == 0 and again.new_turns == 0
+    assert sessions_path(project).read_text(encoding="utf-8") == before_index
     assert {
         handle: turn_path(project, handle).read_text(encoding="utf-8")
         for handle in index
@@ -162,6 +178,7 @@ def test_ingest_is_append_only_and_idempotent(project, monkeypatch):
     assert len(read_turns(project, "S1")) == 4
     assert session_index(project)["S1"]["opencode_id"] == "ses_older"
     assert session_index(project)["S2"]["opencode_id"] == "ses_newer"
+    assert session_index(project)["S3"]["opencode_id"] == "ses_newest"
 
 
 def test_ingest_refuses_a_changed_prefix(project, monkeypatch):
@@ -193,7 +210,8 @@ def test_sessions_without_writer_turns_are_skipped(project, monkeypatch):
     report = ingest_sessions(project)
 
     assert report.new_sessions == 0 and report.new_turns == 0
-    assert session_index(project) == {}
+    assert session_index(project)["S1"]["opencode_id"] == "ses_agent"
+    assert read_turns(project, "S1") == []
     assert not turn_path(project, "S1").exists()
 
 
