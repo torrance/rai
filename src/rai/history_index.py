@@ -701,7 +701,7 @@ def _digest_hits(
                 "title": str(digest.get("title") or ""),
                 "summary": str(digest.get("summary") or "") if covered else "",
                 "digest": "yes" if covered else "pending",
-                "note": DIGEST_NOTE if covered else NO_DIGEST_NOTE,
+                "digest_note": DIGEST_NOTE if covered else NO_DIGEST_NOTE,
             }
         )
         if len(out) >= limit:

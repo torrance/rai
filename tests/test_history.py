@@ -613,7 +613,8 @@ def test_search_marks_a_non_covering_digest_pending(project, fake_ollama, monkey
     session_hit = next(item for item in result["sessions"] if item["session"] == "S1")
     assert session_hit["digest"] == "pending"
     assert session_hit["summary"] == ""
-    assert session_hit["note"] == history_index.NO_DIGEST_NOTE
+    assert session_hit["digest_note"] == history_index.NO_DIGEST_NOTE
+    assert "note" not in session_hit
 
     (directory / "S1.json").write_text(
         json.dumps(
@@ -631,7 +632,8 @@ def test_search_marks_a_non_covering_digest_pending(project, fake_ollama, monkey
     session_hit = next(item for item in covered["sessions"] if item["session"] == "S1")
     assert session_hit["digest"] == "yes"
     assert session_hit["summary"] == "A current summary."
-    assert session_hit["note"] == history_index.DIGEST_NOTE
+    assert session_hit["digest_note"] == history_index.DIGEST_NOTE
+    assert "note" not in session_hit
 
 
 def test_only_quiet_sessions_need_a_digest(project, monkeypatch):
