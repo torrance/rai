@@ -25,11 +25,20 @@ Peer, tool calls and an agent switch):
 from __future__ import annotations
 
 import json
+import logging
+import re
+from collections.abc import Iterator
 from dataclasses import asdict, dataclass
 from datetime import datetime
+from pathlib import Path
 from typing import Any
 
-from .opencode_sessions import _parse_time
+from .config import Project
+from .memory import ledger_lock
+from .opencode_sessions import SessionInfo, _parse_time
+from .store import now
+
+log = logging.getLogger("rai.history")
 
 AGENTS = {"peer", "critic"}
 TOOL_ARGS_CHARS = 2000
@@ -189,3 +198,168 @@ def _tool_line(tool: dict[str, Any]) -> str:
     args = " ".join(tool["args"].split())[:300]
     result = " ".join(tool["result"].split())[:300]
     return f"{tool['name']}({args}) -> {result}".strip()
+
+
+class HistoryMismatch(RuntimeError):
+    """The stored turns are not a prefix of the export."""
+
+    def __init__(self, handle: str) -> None:
+        self.handle = handle
+        super().__init__(
+            f"The stored turns of {handle} are not a prefix of its export. "
+            f"Run `rai history sync --reparse {handle}` to rebuild it."
+        )
+
+
+def history_dir(project: Project) -> Path:
+    return project.ledger_dir / "history"
+
+
+def sessions_path(project: Project) -> Path:
+    return history_dir(project) / "sessions.jsonl"
+
+
+def turn_path(project: Project, handle: str) -> Path:
+    if not re.fullmatch(r"S\d+", handle):
+        raise ValueError(f"Invalid session handle {handle!r}.")
+    return history_dir(project) / f"{handle}.jsonl"
+
+
+def _lock(project: Project) -> Iterator[None]:
+    # The lock lives in .rai/locks/ only when the path's parent is the ledger.
+    return ledger_lock(history_dir(project))
+
+
+def _append_jsonl(path: Path, records: list[dict[str, Any]]) -> None:
+    """Append records verbatim: the history owns its own timestamps."""
+    if not records:
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    text = "".join(json.dumps(record, ensure_ascii=False) + "\n" for record in records)
+    with path.open("a+b") as fh:
+        # A crash can leave the last line without its newline; never glue a new
+        # record onto it.
+        fh.seek(0, 2)
+        if fh.tell():
+            fh.seek(-1, 2)
+            if fh.read(1) != b"\n":
+                fh.write(b"\n")
+        fh.write(text.encode("utf-8"))
+
+
+def _read_jsonl(path: Path) -> list[dict[str, Any]]:
+    if not path.exists():
+        return []
+    out = []
+    for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        if not line.strip():
+            continue
+        try:
+            value = json.loads(line)
+        except json.JSONDecodeError:
+            log.warning("Ignoring unreadable line %s of %s", number, path)
+            continue
+        if isinstance(value, dict):
+            out.append(value)
+        else:
+            log.warning("Ignoring non-object line %s of %s", number, path)
+    return out
+
+
+def session_index(project: Project) -> dict[str, dict[str, Any]]:
+    """The session index, replayed from ``sessions.jsonl``: handle -> record."""
+    index: dict[str, dict[str, Any]] = {}
+    for event in _read_jsonl(sessions_path(project)):
+        handle = str(event.get("handle") or "")
+        if event.get("event") == "add" and handle:
+            index[handle] = event
+    return index
+
+
+def handle_for(project: Project, opencode_id: str) -> str | None:
+    for handle, record in session_index(project).items():
+        if record.get("opencode_id") == opencode_id:
+            return handle
+    return None
+
+
+def _assign_handle(project: Project, info: SessionInfo) -> str:
+    """Give a new session the next ``S<n>``; reuse its handle if it has one.
+
+    The lock makes the lookup and the append one step, so two ingest runs cannot
+    give the same OpenCode session two handles.
+    """
+    with _lock(project):
+        index = session_index(project)
+        for handle, record in index.items():
+            if record.get("opencode_id") == info.id:
+                return handle
+        numbers = [int(h[1:]) for h in index if re.fullmatch(r"S\d+", h)]
+        # A turn file without a readable index line still owns its handle: never
+        # reuse it for a different session.
+        for path in history_dir(project).glob("S*.jsonl"):
+            if re.fullmatch(r"S\d+", path.stem):
+                numbers.append(int(path.stem[1:]))
+        handle = f"S{max(numbers, default=0) + 1}"
+        _append_jsonl(
+            sessions_path(project),
+            [
+                {
+                    "event": "add",
+                    "handle": handle,
+                    "opencode_id": info.id,
+                    "created": info.created.isoformat() if info.created else "",
+                    "title": info.title,
+                    "ts": now(),
+                }
+            ],
+        )
+        return handle
+
+
+def read_turns(project: Project, handle: str) -> list[HistoryTurn]:
+    turns: list[HistoryTurn] = []
+    for record in _read_jsonl(turn_path(project, handle)):
+        try:
+            turns.append(
+                HistoryTurn(
+                    turn=int(record["turn"]),
+                    ts=str(record.get("ts") or ""),
+                    speaker=str(record.get("speaker") or ""),
+                    text=str(record.get("text") or ""),
+                    ts_estimated=bool(record.get("ts_estimated", False)),
+                    tool=record.get("tool")
+                    if isinstance(record.get("tool"), dict)
+                    else None,
+                    forgotten=bool(record.get("forgotten", False)),
+                    v=int(record.get("v", 1)),
+                )
+            )
+        except (KeyError, TypeError, ValueError):
+            log.warning("Ignoring an unreadable turn in %s", turn_path(project, handle))
+            continue
+    return turns
+
+
+def _same_turn(a: HistoryTurn, b: HistoryTurn) -> bool:
+    return a.speaker == b.speaker and (a.forgotten or a.text == b.text)
+
+
+def append_turns(project: Project, handle: str, parsed: list[HistoryTurn]) -> int:
+    """Append the turns past what is stored. Returns how many were added.
+
+    The export is the whole session every time, so only turns past the stored
+    count are new. If the stored turns are not a prefix of the export (OpenCode
+    changed the transcript, or the parser changed), nothing is written: raise
+    HistoryMismatch and let the caller report it.
+    """
+    with _lock(project):
+        stored = read_turns(project, handle)
+        if len(parsed) < len(stored) or not all(
+            _same_turn(s, p) for s, p in zip(stored, parsed, strict=False)
+        ):
+            raise HistoryMismatch(handle)
+        new = parsed[len(stored) :]
+        if new:
+            _append_jsonl(turn_path(project, handle), [t.to_json() for t in new])
+        return len(new)
