@@ -124,12 +124,7 @@ def test_every_agent_denies_drafts_last_and_never_allows_them():
 
 def test_commands_point_at_existing_agents():
     agents = {p.stem for p in AGENTS.glob("*.md")}
-    assert {p.stem for p in COMMANDS.glob("*.md")} == {
-        "check-claims",
-        "remember",
-        "tend",
-        "wrap",
-    }
+    assert {p.stem for p in COMMANDS.glob("*.md")} == {"check-claims"}
     for path in COMMANDS.glob("*.md"):
         agent = frontmatter(path).get("agent")
         assert agent is None or agent in agents
@@ -251,20 +246,7 @@ def test_every_server_tool_is_given_to_at_least_one_agent(project):
         for r in frontmatter(path)["permissions"]
         if r["action"].startswith("rai_") and r["effect"] == "allow"
     }
-    # Tools still served during the transition; the notes machinery goes next.
-    retired = {
-        "read_note",
-        "revise_note",
-        "save_note",
-        "save_notes",
-        "search_notes",
-        "set_note_status",
-        "tend_memory",
-        "wrap_session",
-    }
-    assert tools - granted - retired == set(), (
-        f"no agent can use: {sorted(tools - granted - retired)}"
-    )
+    assert tools - granted == set(), f"no agent can use: {sorted(tools - granted)}"
     assert granted - tools == set(), (
         f"agents are granted tools that don't exist: {sorted(granted - tools)}"
     )
@@ -367,7 +349,7 @@ def test_agent_prompts_do_not_leak_implementation_vocabulary():
             assert word not in body, word
 
 
-def test_agents_get_history_tools_and_memory_rules():
+def test_agents_get_history_tools_and_memory_rules(project):
     for name in ("peer", "critic"):
         allowed = {
             r["action"]
@@ -388,6 +370,42 @@ def test_agents_get_history_tools_and_memory_rules():
     agents = (TEMPLATE_DIR / "AGENTS.md").read_text()
     assert "Memory: what you can know about earlier conversations" in agents
     assert "When things disagree" in agents
+
+    import hashlib
+    import json
+
+    from rai.render import sync_project
+
+    retired = ".opencode/commands/tend.md"
+    path = project.root / retired
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("retired command", encoding="utf-8")
+    (project.state_dir / "sync.json").write_text(
+        json.dumps(
+            {
+                "files": {
+                    retired: {"sha": hashlib.sha256(b"retired command").hexdigest()}
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    result = sync_project(project)
+    assert retired in result.removed and not path.exists()
+
+    path.write_text("edited by the writer", encoding="utf-8")
+    (project.state_dir / "sync.json").write_text(
+        json.dumps(
+            {
+                "files": {
+                    retired: {"sha": hashlib.sha256(b"retired command").hexdigest()}
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    result = sync_project(project)
+    assert retired in result.retired_kept and path.exists()
 
 
 def test_the_old_craft_guidance_is_back():

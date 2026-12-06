@@ -24,7 +24,7 @@ from rai.cli import _print_report, app
 from rai.config import ZoteroSettings
 from rai.corpus_map import _inventory
 from rai.ingest import IngestReport, ingest_zotero
-from rai.memory import CommitmentsStore, verify_citations_against_library
+from rai.memory import CommitmentsStore
 from rai.notes import read_notes
 from rai.server import make_server
 from rai.status import compute
@@ -384,21 +384,6 @@ def test_print_report_lists_held_sources_and_truncates(capsys):
     assert "12 held without text" in out
     assert "k9, …" in out
     assert "k10" not in out
-
-
-def test_citation_verification_keeps_a_quote_for_a_metadata_only_source(
-    project, monkeypatch
-):
-    setup(project, monkeypatch, [item()])
-    run(project)
-    entries, warnings = verify_citations_against_library(
-        project,
-        [{"cite_key": "thompson1963", "quote": "a quotation", "loc": "p. 1"}],
-    )
-    assert entries[0].quote == "a quotation"
-    assert entries[0].match_note == "unverified" and not entries[0].verified
-    assert any("held without text" in warning for warning in warnings)
-    assert any("kept" in warning for warning in warnings)
 
 
 def test_inspect_and_status_name_held_sources(project, monkeypatch):

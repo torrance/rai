@@ -157,8 +157,9 @@ def test_every_rai_allow_rule_matches_a_real_tool(scratch_project):
         "deep_read",
         "read_card",
         "read_notes",
-        "read_note",
-        "search_notes",
+        "list_sessions",
+        "search_history",
+        "read_history",
         "refresh_card",
         "refresh_chapter",
         "read_candidate",
@@ -171,13 +172,7 @@ def test_every_rai_allow_rule_matches_a_real_tool(scratch_project):
         "resolve_objection",
         "set_reading_status",
         "trace_citations",
-        "wrap_session",
-        "tend_memory",
         "update_claim",
-        "save_note",
-        "save_notes",
-        "revise_note",
-        "set_note_status",
     }
     assert allowed["critic"] >= {
         "search_passages",
@@ -186,8 +181,9 @@ def test_every_rai_allow_rule_matches_a_real_tool(scratch_project):
         "deep_read",
         "read_card",
         "read_notes",
-        "read_note",
-        "search_notes",
+        "list_sessions",
+        "search_history",
+        "read_history",
         "refresh_chapter",
         "read_candidate",
         "read_candidate_section",
@@ -200,17 +196,11 @@ def test_every_rai_allow_rule_matches_a_real_tool(scratch_project):
         "raise_objections",
         "set_reading_status",
         "trace_citations",
-        "wrap_session",
     }
     assert "update_claim" not in allowed["critic"]
     assert "raise_objections" not in allowed["peer"]
     assert not allowed["critic"] & {
-        "save_note",
-        "save_notes",
-        "revise_note",
-        "set_note_status",
         "refresh_card",
-        "tend_memory",
     }
     assert set().union(*allowed.values()) == tools, "a tool no agent can use"
 

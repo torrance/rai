@@ -18,7 +18,7 @@ from . import candidates as cand
 from .chunk import make_units, marked_text
 from .config import Project, estimate_tokens
 from .llm import chat_json, load_prompt, map_model_calls
-from .memory import CommitmentsStore, source_notes
+from .memory import CommitmentsStore
 from .provenance import (
     EpistemicStatus,
     Origin,
@@ -109,9 +109,6 @@ class DeepReadPayload(BaseModel):
     caveats: list[str] = Field(default_factory=list)
     further_reading: list[str] = Field(default_factory=list)
     table_of_contents: list[dict[str, Any]] = Field(default_factory=list)
-    # Working notes that already discuss this source (K* ids, agent synthesis
-    # unless the note is the writer's).
-    related_notes: list[str] = Field(default_factory=list)
     # Units the question pointed to but that were not read, roughly best first;
     # units that failed to read are appended, so the agent can ask for more.
     skipped_units: list[dict[str, Any]] = Field(default_factory=list)
@@ -477,7 +474,6 @@ def _deep_read_units(
             }
             for s in skipped
         ],
-        related_notes=[n.id for n in source_notes(project, cite_key)][:5],
     )
     return ToolResult(
         provenance=_library_provenance(source_key),
@@ -611,7 +607,6 @@ def _deep_read_library(
         caveats=_strings_of(raw, "caveats"),
         further_reading=_strings_of(raw, "further_reading"),
         table_of_contents=toc,
-        related_notes=[n.id for n in source_notes(project, cite_key)][:5],
     )
     return ToolResult(
         provenance=_library_provenance(source_key), data=payload, warnings=warnings

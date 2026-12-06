@@ -55,7 +55,7 @@ def load_prompt(name: str) -> str:
 # Which prompts each generated artefact is built from. Keys are the ``kind``
 # the store records for notes, plus "unit" for the per-unit reading cache.
 # Editing a prompt invalidates only the artefacts listed against it, so tuning
-# (say) tend_plan.md or deep_read.md never forces the library to be re-read.
+# (say) deep_read.md never forces the library to be re-read.
 ARTEFACT_PROMPTS: dict[str, tuple[str, ...]] = {
     "unit": ("card_unit",),
     "card": ("card_unit", "card_combine", "card_merge"),

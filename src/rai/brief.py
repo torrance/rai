@@ -8,7 +8,6 @@ and agent words.
 
 from __future__ import annotations
 
-import logging
 import re
 from html import escape
 from pathlib import Path
@@ -548,11 +547,9 @@ class ContextCompiler:
         lines = [
             "- read_notes: corpus_map, manuscript_map, chapter_note (file=), "
             "claims, objections, decisions, reading, sources, candidates, "
-            "pairings, notes, pending_tend",
-            "- read_note (id) and search_notes: working notes are prior "
-            "synthesis (agent_memory), not source evidence",
+            "sessions, annotations, pairings",
             '- read_notes("pairings"): sources already cited together in '
-            "notes, claims or reports",
+            "claims or reports",
             "- read_card: a source's card (orientation_only); confirm text "
             "with read_location / deep_read and quotes with verify_quote",
             "- Writer decisions reach you only through conversation: record "
@@ -705,13 +702,4 @@ def build_brief(project: Project) -> str:
     text = ContextCompiler(project).compile()
     project.brief_path.parent.mkdir(parents=True, exist_ok=True)
     project.brief_path.write_text(text, encoding="utf-8")
-    # Every change to memory or decisions rebuilds the briefing, so this is where
-    # the browsable view in reports/memory/ is kept current too. A problem
-    # rendering it must never stop the briefing.
-    try:
-        from .memory_render import render_memory
-
-        render_memory(project)
-    except Exception:  # noqa: BLE001
-        logging.getLogger("rai.brief").exception("could not render reports/memory")
     return text

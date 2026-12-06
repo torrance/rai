@@ -140,28 +140,6 @@ CREATE TABLE IF NOT EXISTS notes (
 
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
 
--- Knowledge nodes are stored in .rai/ledger/knowledge.jsonl. These tables are
--- only a derived, rebuildable search index over that ledger.
-CREATE TABLE IF NOT EXISTS knowledge_nodes (
-  rowid INTEGER PRIMARY KEY,
-  node_id TEXT UNIQUE NOT NULL,
-  kind TEXT NOT NULL,
-  title TEXT NOT NULL,
-  abstract TEXT NOT NULL,
-  body TEXT NOT NULL,
-  lifecycle TEXT NOT NULL,
-  sources_json TEXT NOT NULL,
-  links_json TEXT NOT NULL,
-  revised TEXT NOT NULL,
-  content_hash TEXT NOT NULL,
-  embed_hash TEXT NOT NULL,
-  embedding BLOB
-);
-
-CREATE VIRTUAL TABLE IF NOT EXISTS knowledge_nodes_fts USING fts5(
-  node_id UNINDEXED, title, abstract, body, tokenize='porter unicode61'
-);
-
 -- Conversation history lives in .rai/ledger/history/. These tables are only a
 -- derived, rebuildable index over it.
 CREATE TABLE IF NOT EXISTS history_turns (
@@ -242,10 +220,6 @@ class Store:
         if self.has_vec:
             self.conn.execute(
                 "CREATE VIRTUAL TABLE IF NOT EXISTS chunks_vec "
-                f"USING vec0(embedding float[{self.dims}])"
-            )
-            self.conn.execute(
-                "CREATE VIRTUAL TABLE IF NOT EXISTS knowledge_nodes_vec "
                 f"USING vec0(embedding float[{self.dims}])"
             )
             self.conn.execute(

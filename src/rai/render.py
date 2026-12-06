@@ -23,6 +23,11 @@ from .config import (
 )
 
 PAPER_SEARCH_PIN = "paper-search-mcp==0.1.4"
+RETIRED = [
+    ".opencode/commands/remember.md",
+    ".opencode/commands/tend.md",
+    ".opencode/commands/wrap.md",
+]
 MODEL_LINE = re.compile(r"^model:.*$", re.MULTILINE)
 
 
@@ -88,6 +93,8 @@ class SyncResult:
     unchanged: list[str] = field(default_factory=list)
     kept: list[str] = field(default_factory=list)  # your edits; nothing new from rai
     conflicts: list[str] = field(default_factory=list)  # both changed
+    removed: list[str] = field(default_factory=list)  # retired files removed
+    retired_kept: list[str] = field(default_factory=list)  # retired but edited
     drift: list[str] = field(default_factory=list)  # with check=True: what would change
 
 
@@ -204,6 +211,23 @@ def sync_project(
                 path.write_text(patched, encoding="utf-8")
             alt.write_text(rendered, encoding="utf-8")
             result.conflicts.append(rel)
+
+    for rel in RETIRED:
+        path = project.root / rel
+        last = records.get(rel)
+        if not path.exists():
+            records.pop(rel, None)
+            continue
+        current = path.read_text(encoding="utf-8")
+        if force or (last and last.get("sha") == _sha(current)):
+            if check:
+                result.drift.append(rel)
+            else:
+                path.unlink()
+                records.pop(rel, None)
+                result.removed.append(rel)
+        else:
+            result.retired_kept.append(rel)
 
     if not check:
         _save_records(project, records)

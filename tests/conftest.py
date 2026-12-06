@@ -104,10 +104,9 @@ def fake_ollama(monkeypatch):
     def embed_query(project, query):
         return fake_vectors([query])[0]
 
-    for module in ("rai.embed", "rai.ingest", "rai.cards", "rai.memory"):
+    for module in ("rai.embed", "rai.ingest", "rai.cards"):
         monkeypatch.setattr(f"{module}.embed_texts", embed_texts, raising=False)
     monkeypatch.setattr("rai.search.embed_query", embed_query)
-    monkeypatch.setattr("rai.memory.embed_query", embed_query, raising=False)
     monkeypatch.setattr("rai.history_index.embed_query", embed_query, raising=False)
     return embed_texts
 

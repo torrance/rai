@@ -9,7 +9,7 @@ import re
 import shutil
 import subprocess
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated
 
 import httpx
 import typer
@@ -289,7 +289,7 @@ def doctor() -> None:
         from .memory import ledger_problems_by_file
 
         broken = ledger_problems_by_file(project)
-        for ledger in ("commitments.jsonl", "knowledge.jsonl"):
+        for ledger in ("commitments.jsonl",):
             lines = broken.get(ledger, [])
             all_ok &= _ok(
                 f"{ledger} has no problems",
@@ -377,6 +377,8 @@ def sync(
         return
     for rel in result.written:
         say(f"updated {rel}")
+    for rel in result.removed:
+        say(f"removed {rel}")
     for rel in result.conflicts:
         typer.secho(
             f"{rel} was edited by hand, so it was left alone; "
@@ -385,7 +387,14 @@ def sync(
         )
     if result.kept:
         say(f"kept your edits to {', '.join(result.kept)}")
-    if not (result.written or result.conflicts):
+    if result.retired_kept:
+        typer.secho(
+            "Retired but edited by you, so left in place: "
+            + ", ".join(result.retired_kept),
+            fg="yellow",
+        )
+    changed = result.written or result.removed or result.conflicts
+    if not (changed or result.retired_kept):
         say("already up to date")
     raise typer.Exit(1 if result.conflicts else 0)
 
@@ -565,29 +574,44 @@ def status() -> None:
     c = s.claims
     say(f"Claims: {c.get('total', 0)} " + str(c.get("by_status", {})))
     say(f"Unresolved objections: {s.open_objections}; decisions: {s.decisions}")
+    from .history import ingest_sessions
+    from .history_digest import digest_candidates
+    from .history_index import history_index_problem
+    from .store import Store
+
+    report = ingest_sessions(project)
+    if report.unavailable:
+        typer.secho(report.unavailable, fg="yellow")
+    for handle in report.mismatched:
+        typer.secho(
+            f"{handle} changed since it was stored. "
+            f"Run `rai history sync --reparse {handle}`.",
+            fg="yellow",
+        )
+    from .history_index import history_sessions
+
+    sessions, history_warnings = history_sessions(project)
+    for warning in history_warnings:
+        typer.secho(warning, fg="yellow")
+    turn_count = sum(len(row["turns"]) for row in sessions)
+    waiting = len(digest_candidates(project))
+    store = Store(project)
+    try:
+        missing = store.conn.execute(
+            "SELECT count(*) FROM history_turns "
+            "WHERE speaker != 'tool' AND embedding IS NULL"
+        ).fetchone()[0]
+    finally:
+        store.close()
     say(
-        f"Knowledge nodes: {s.active_notes} active, "
-        f"{s.deleted_notes} archived/superseded"
+        f"History: {len(sessions)} sessions, {turn_count} turns; "
+        f"{waiting} waiting for a digest; {missing} turns without vectors."
     )
-    if s.pending_tend_ops:
-        typer.secho(
-            f"Pending tend proposals: {s.pending_tend_ops} (run `rai tend`)",
-            fg="cyan",
-        )
-    if s.notes_with_unverified_evidence:
-        typer.secho(
-            "Active knowledge nodes with unverified stored evidence: "
-            + ", ".join(s.notes_with_unverified_evidence)
-            + " (`rai show note K`; `rai check` re-verifies quotations)",
-            fg="yellow",
-        )
-    if s.notes_citing_missing_sources:
-        typer.secho(
-            "Knowledge nodes cite sources no longer in the library: "
-            + ", ".join(s.notes_citing_missing_sources)
-            + " (the nodes are kept; recheck their evidence)",
-            fg="yellow",
-        )
+    problem = history_index_problem(project)
+    if problem and not problem.startswith("History search index is missing vectors"):
+        typer.secho(problem, fg="yellow")
+    for warning in s.question_warnings:
+        typer.secho(warning, fg="yellow")
     for problem in s.ledger_problems:
         typer.secho(f"LEDGER: {problem}", fg="red")
     if s.ledger_problems:
@@ -596,16 +620,6 @@ def status() -> None:
             "with git (it is never repaired automatically); otherwise follow the "
             "guidance above, then run `rai status` again.",
             fg="red",
-        )
-    if s.note_index_problem:
-        typer.secho(s.note_index_problem, fg="yellow")
-    for warning in s.question_warnings:
-        typer.secho(warning, fg="yellow")
-    if s.foreign_memory_files:
-        typer.secho(
-            "Files in reports/memory/ that rai did not write (left alone; it only "
-            "removes its own): " + ", ".join(s.foreign_memory_files),
-            fg="yellow",
         )
     if s.unknown_citations:
         typer.secho(
@@ -619,22 +633,6 @@ def status() -> None:
 
     for line in format_usage(usage_summary(project)):
         say(line)
-    from .opencode_sessions import OpenCodeUnavailable, unwrapped_sessions
-
-    try:
-        pending = unwrapped_sessions(project)
-    except (OpenCodeUnavailable, OSError):
-        pending = []  # OpenCode is not available: say nothing
-    if pending:
-        shown = ", ".join(
-            f"{p.id} ({p.title or 'untitled'}, "
-            f"{p.updated.date() if p.updated else '?'})"
-            for p in pending
-        )
-        say(
-            f"{len(pending)} session(s) ended without /wrap: {shown}. "
-            "Recover with `rai wrap --from-session <id>`."
-        )
     drift = sync_project(project, check=True).drift
     if drift:
         typer.secho(
@@ -655,47 +653,27 @@ def show(
         typer.Argument(
             help="brief, corpus_map, manuscript_map, chapter_note, claims, "
             "objections, decisions, reading, sources, candidates, sessions, "
-            "pairings, notes, note or pending_tend"
+            "annotations or pairings"
         ),
     ],
-    target: Annotated[str, typer.Argument(help="For note: the id, e.g. K7")] = "",
     file: Annotated[str, typer.Option(help="A draft file (for chapter_note)")] = "",
     status: Annotated[
         str,
         typer.Option(
             help="For objections: open, will_address, ...; for candidates: "
-            "shortlisted, maybe, read, dismissed, possible_match; for "
-            "notes: active, deleted, all"
+            "shortlisted, maybe, read, dismissed, possible_match"
         ),
     ] = "",
     limit: Annotated[
         int,
-        typer.Option(
-            help="For sessions, notes or pairings: how many (sessions default 5, "
-            "pairings 12)"
-        ),
+        typer.Option(help="For sessions or pairings: how many (sessions default 5)"),
     ] = 0,
     source: Annotated[
-        str, typer.Option(help="For notes: only those citing this cite key")
+        str, typer.Option(help="For annotations: only this cite key")
     ] = "",
-    history: Annotated[
-        bool, typer.Option("--history", help="For note: show its event history")
-    ] = False,
-    include_deleted: Annotated[
-        bool,
-        typer.Option("--include-deleted", help="For note: allow an archived note"),
-    ] = False,
 ) -> None:
-    """Print one of the project's internal notes. You never need to; you can."""
-    from .notes import note_history_text
-
+    """Print one of the project's internal records. You never need to; you can."""
     project = _project()
-    if what.strip().lower() == "note" and history:
-        if not target.strip():
-            say("note needs an id (for example N7).")
-            return
-        say(note_history_text(project, target))
-        return
     say(
         read_notes(
             project,
@@ -703,8 +681,6 @@ def show(
             file=file,
             status=status,
             limit=limit,
-            note_id=target,
-            include_deleted=include_deleted,
             source=source,
         )
     )
@@ -713,22 +689,14 @@ def show(
 @app.command()
 def check(
     files: Annotated[
-        list[Path] | None, typer.Argument(help="Note files to check")
+        list[Path] | None, typer.Argument(help="Report files to check")
     ] = None,
-    all_notes: Annotated[
-        bool,
-        typer.Option("--all", help="Also check quotations in deleted working notes"),
-    ] = False,
 ) -> None:
-    """Verify every cited quotation in reports/, source cards and working notes."""
+    """Verify every cited quotation in reports/ and source cards."""
     from .check import check_quotes
 
     project = _project()
-    results = check_quotes(
-        project,
-        [f.resolve() for f in files] if files else None,
-        include_deleted=all_notes,
-    )
+    results = check_quotes(project, [f.resolve() for f in files] if files else None)
     bad = 0
     for r in results:
         colour = {"exact": "green", "near": "yellow", "elsewhere": "yellow"}.get(
@@ -867,10 +835,9 @@ def refresh(
     from .corpus_map import build_map
     from .ingest import ingest_local, ingest_zotero
     from .manuscript import build_manuscript
-    from .memory import CommitmentsStore, sync_knowledge_index
+    from .memory import CommitmentsStore
     from .status import compute
     from .store import Store, is_metadata_only
-    from .tending import TendEngine
     from .zotero import ZoteroError
 
     project = _project()
@@ -908,16 +875,12 @@ def refresh(
         )
         say(f"{key}: removed the card ({reason})")
     stale = stale_sources(project, store)
-    updated_keys: list[str] = []
     for n, source in enumerate(stale, start=1):
         say(f"card [{n}/{len(stale)}] {source['cite_key']}")
         build_card(project, store, source, say=say)
-        updated_keys.append(source["cite_key"])
     for source in stale_project_notes(project, store):
         say(f"project note {source['cite_key']}")
         build_project_note(project, store, source, say=say)
-        if source["cite_key"] not in updated_keys:
-            updated_keys.append(source["cite_key"])
     store.close()
     render_reading_list(project)
     after = {
@@ -935,10 +898,6 @@ def refresh(
         say(f"{cid} is now in your library as {after[cid]}")
     if compute(project).corpus_map_stale:
         build_map(project, say=say)
-    note_result = sync_knowledge_index(project)
-    if note_result.get("warning"):
-        typer.secho(note_result["warning"], fg="yellow")
-    TendEngine(project).tend_after_refresh(updated_keys=updated_keys or None, say=say)
     build_brief(project)
     from .history_digest import run_background
 
@@ -1165,326 +1124,6 @@ def history_search(
         )
 
 
-note_app = typer.Typer(help="Add, edit or archive your own working notes.")
-app.add_typer(note_app, name="note")
-
-NOTE_TEMPLATE = (
-    "---\n"
-    "title: {title}\n"
-    "kind: {kind}   # concept_note | tension | source_bridge | thread\n"
-    "sources: {sources}\n"
-    "abstract: {abstract}\n"
-    "{links}"
-    "---\n"
-    "{body}\n"
-)
-
-
-def _edit_text(text: str) -> str:
-    """Open text in $EDITOR and return what was saved."""
-    import shlex
-    import subprocess
-    import tempfile
-
-    editor = os.environ.get("EDITOR") or os.environ.get("VISUAL") or "vi"
-    with tempfile.NamedTemporaryFile(
-        "w+", suffix=".md", delete=False, encoding="utf-8"
-    ) as fh:
-        fh.write(text)
-        path = fh.name
-    try:
-        subprocess.run([*shlex.split(editor), path], check=True)
-        return Path(path).read_text(encoding="utf-8")
-    finally:
-        Path(path).unlink(missing_ok=True)
-
-
-def _parse_note(text: str) -> tuple[dict[str, Any], str]:
-    import yaml
-
-    match = re.match(r"^---\n(.*?)\n---\n?(.*)$", text, re.DOTALL)
-    if not match:
-        raise typer.BadParameter("The note needs the --- front matter block.")
-    return (yaml.safe_load(match.group(1)) or {}), match.group(2).strip()
-
-
-def _after_note_change(project: Project) -> None:
-    from .brief import build_brief
-    from .memory import sync_knowledge_index
-
-    sync_knowledge_index(project)
-    build_brief(project)
-
-
-@note_app.command("add")
-def note_add() -> None:
-    """Write a note of your own. It is kept as yours, in your words."""
-    from .memory import KnowledgeStore
-
-    project = _project()
-    text = _edit_text(
-        NOTE_TEMPLATE.format(
-            title="", kind="concept_note", sources="[]", abstract="", links="", body=""
-        )
-    )
-    meta, body = _parse_note(text)
-    title, abstract = (
-        str(meta.get("title") or "").strip(),
-        str(meta.get("abstract") or "").strip(),
-    )
-    if not title or not abstract:
-        typer.secho("A note needs a title and an abstract; nothing saved.", fg="red")
-        raise typer.Exit(1)
-    result = KnowledgeStore(project).create_node(
-        title=title,
-        abstract=abstract,
-        body=body,
-        kind=str(meta.get("kind") or "concept_note"),
-        sources=list(meta.get("sources") or []),
-        links=meta.get("links") or None,
-        author="writer",
-        recorded_by="cli",
-        writer_utterance=body or abstract,
-        confirmed_by_writer=True,
-    )
-    if not result.get("ok"):
-        typer.secho(str(result.get("error")), fg="red")
-        raise typer.Exit(1)
-    _after_note_change(project)
-    say(f"Saved {result['id']}.")
-    for warning in result.get("warnings") or []:
-        typer.secho(warning, fg="yellow")
-
-
-@note_app.command("edit")
-def note_edit(note_id: str) -> None:
-    """Edit a note in your editor; you are asked whether it becomes yours."""
-    import yaml
-
-    from .memory import KnowledgeStore
-
-    project = _project()
-    ks = KnowledgeStore(project)
-    node = ks.node(note_id)
-    if node is None:
-        typer.secho(f"No note {note_id!r}.", fg="red")
-        raise typer.Exit(1)
-    links = (
-        "links: " + yaml.safe_dump(node.links, default_flow_style=True).strip() + "\n"
-        if node.links
-        else ""
-    )
-    before = NOTE_TEMPLATE.format(
-        title=node.title,
-        kind=node.kind.value,
-        sources=yaml.safe_dump(node.sources, default_flow_style=True).strip(),
-        abstract=node.abstract,
-        links=links,
-        body=node.body,
-    )
-    after = _edit_text(before)
-    if after.strip() == before.strip():
-        say("No changes.")
-        return
-    meta, body = _parse_note(after)
-    # Editing a note is not claiming it. Only say it is yours if it is.
-    mine = node.author == "writer" and node.confirmed_by_writer
-    if not mine:
-        mine = typer.confirm(
-            "Make this note yours (your idea, not the agent's)?", default=False
-        )
-    result = ks.revise_node(
-        node.id,
-        kind=str(meta.get("kind") or node.kind.value),
-        title=str(meta.get("title") or "").strip() or None,
-        abstract=str(meta.get("abstract") or "").strip() or None,
-        body=body,
-        sources=list(meta.get("sources") or []),
-        links=meta.get("links") or None,
-        # If it stays an agent's note, the edit is the writer's endorsement.
-        author="writer" if mine else node.author,
-        recorded_by="cli",
-        writer_utterance=body if body != node.body else "",
-        confirmed_by_writer=True,
-    )
-    if not result.get("ok"):
-        typer.secho(str(result.get("error")), fg="red")
-        raise typer.Exit(1)
-    _after_note_change(project)
-    say(f"Updated {node.id}.")
-    for warning in result.get("warnings") or []:
-        typer.secho(warning, fg="yellow")
-
-
-@note_app.command("archive")
-def note_archive(
-    note_id: str,
-    note: Annotated[str, typer.Option("--note", help="Why it is archived")] = "",
-) -> None:
-    """Archive a note: it leaves search and the briefing but stays in history."""
-    from .memory import KnowledgeStore
-
-    project = _project()
-    result = KnowledgeStore(project).archive_node(note_id, note)
-    if not result.get("ok"):
-        typer.secho(str(result.get("error")), fg="red")
-        raise typer.Exit(1)
-    _after_note_change(project)
-    say(f"Archived {result['id']}.")
-
-
-def _link_sessions(project: Project) -> None:
-    """Link wrapped episodes to their OpenCode sessions. Quiet when OpenCode is
-    not available: this is a convenience, never a requirement."""
-    from .opencode_sessions import OpenCodeUnavailable, link_unrecorded_episodes
-
-    try:
-        link_unrecorded_episodes(project)
-    except (OpenCodeUnavailable, OSError):
-        pass
-
-
-@app.command()
-def wrap(
-    from_file: Annotated[
-        Path | None,
-        typer.Option(
-            "--from-file",
-            help="A transcript: JSON or JSON lines of {role, text} turns, or the "
-            "output of `opencode session export <id>`",
-        ),
-    ] = None,
-    from_session: Annotated[
-        str | None,
-        typer.Option(
-            "--from-session",
-            help="An OpenCode session id, or `latest` (the most recent session "
-            "that did not run /wrap)",
-        ),
-    ] = None,
-    session: Annotated[str, typer.Option("--session", help="The session id")] = "",
-    force: Annotated[
-        bool,
-        typer.Option("--force", help="Recover a session even if it ran /wrap"),
-    ] = False,
-) -> None:
-    """Recover a session that ended without /wrap, from its transcript.
-
-    Records a summary episode (labelled as written by a model, not by you) and
-    queues any apparent commitments as questions for you, quoting your own
-    words. It never records a decision.
-    """
-    from .brief import build_brief
-    from .opencode_sessions import (
-        OpenCodeUnavailable,
-        called_wrap,
-        export_session,
-        export_turns,
-        project_sessions,
-        recorded_sessions,
-    )
-    from .wrap_recover import (
-        exported_session_id,
-        load_transcript,
-        recover_session,
-    )
-
-    project = _project()
-    if (from_file is None) == (from_session is None):
-        typer.secho("Give exactly one of --from-file and --from-session.", fg="red")
-        raise typer.Exit(1)
-
-    def refuse_if_recorded(session_id: str) -> None:
-        from .memory import KnowledgeStore
-
-        for ep in KnowledgeStore(project).episodes(include_superseded=True):
-            if session_id and ep["session"] == session_id:
-                typer.secho(
-                    f"Session {session_id} is already recorded as {ep['id']}.", fg="red"
-                )
-                raise typer.Exit(1)
-
-    if from_session is not None:
-        _link_sessions(project)
-        try:
-            if from_session == "latest":
-                from datetime import UTC, datetime, timedelta
-
-                from .opencode_sessions import verdict
-
-                done = recorded_sessions(project)
-                quiet_since = datetime.now(UTC) - timedelta(minutes=10)
-                told = False
-                found = None
-                for s in project_sessions(project):
-                    if s.id in done:
-                        continue
-                    if s.updated is not None and s.updated > quiet_since:
-                        # It may still be open elsewhere, and a /wrap there would
-                        # then record a second episode for it.
-                        if not told:
-                            say(
-                                f"Skipping {s.id}: it was active in the last 10 "
-                                "minutes and may still be open. Name it explicitly "
-                                "to recover it."
-                            )
-                            told = True
-                        continue
-                    try:
-                        data = export_session(project, s.id)
-                    except OpenCodeUnavailable:
-                        continue  # one session that will not export is not the end
-                    # Only a session that did not run /wrap and was not slight.
-                    if verdict(data) == (False, True):
-                        found = (s.id, data, export_turns(data))
-                        break
-                if found is None:
-                    typer.secho(
-                        "No session without /wrap to recover (every recent session "
-                        "ran it, is slight, is still active, or is already recorded).",
-                        fg="red",
-                    )
-                    raise typer.Exit(1)
-                session, data, turns = found
-            else:
-                session = from_session
-                refuse_if_recorded(session)
-                data = export_session(project, session)
-                turns = export_turns(data)
-                if called_wrap(data) and not force:
-                    typer.secho(
-                        "This session ran /wrap; nothing to recover (--force to "
-                        "recover it anyway).",
-                        fg="red",
-                    )
-                    raise typer.Exit(1)
-        except OpenCodeUnavailable as exc:
-            typer.secho(str(exc), fg="red")
-            typer.secho(
-                "Use --from-file with `opencode session export <id> > file.json`.",
-                fg="red",
-            )
-            raise typer.Exit(1) from exc
-    else:
-        assert from_file is not None
-        turns = load_transcript(from_file)
-        # An export names its own session.
-        session = session or exported_session_id(from_file)
-        refuse_if_recorded(session)
-
-    if not turns:
-        typer.secho("No turns found in that session.", fg="red")
-        raise typer.Exit(1)
-    result = recover_session(project, turns, session=session)
-    if not result.get("ok"):
-        typer.secho(str(result.get("error")), fg="red")
-        raise typer.Exit(1)
-    build_brief(project)
-    say(f"Recorded {result['id']} from {len(turns)} turns.")
-    if result["questions"]:
-        say(f"{result['questions']} question(s) wait for you (`rai tend`).")
-
-
 @app.command()
 def refs(
     key: Annotated[str, typer.Argument(help="A library source's cite key")],
@@ -1517,108 +1156,6 @@ def audit() -> None:
     say(format_audit(report))
     if not report.ok:
         raise typer.Exit(1)
-
-
-@app.command()
-def tend(
-    approve_all: Annotated[
-        bool, typer.Option("--approve-all", help="Approve all pending proposals")
-    ] = False,
-    dismiss: Annotated[
-        bool, typer.Option("--dismiss", help="Discard the pending tend plan")
-    ] = False,
-    approve: Annotated[
-        list[str] | None,
-        typer.Option("--approve", help="Approve specific op id(s), e.g. T1"),
-    ] = None,
-    skip: Annotated[
-        list[str] | None,
-        typer.Option("--skip", help="Skip specific op id(s), e.g. T2"),
-    ] = None,
-    yes: Annotated[
-        bool,
-        typer.Option(
-            "--yes", "-y", help="With --approve-all: do not ask for confirmation"
-        ),
-    ] = False,
-    rollup_episodes: Annotated[
-        bool,
-        typer.Option(
-            "--rollup-episodes",
-            help="Fold old session summaries into one episode per month (no model)",
-        ),
-    ] = False,
-    older_than: Annotated[
-        int,
-        typer.Option("--older-than", help="With --rollup-episodes: age in days"),
-    ] = 45,
-) -> None:
-    """Inspect, approve, or dismiss staged memory-tending proposals."""
-    from .tending import (
-        apply_tend_plan,
-        dismiss_tend_plan,
-        format_tend_plan,
-        pending_tend_plan,
-    )
-
-    project = _project()
-    if yes and not approve_all:
-        typer.secho("--yes has no effect without --approve-all.", fg="yellow")
-    if rollup_episodes:
-        from .brief import build_brief
-        from .memory import KnowledgeStore, sync_knowledge_index
-
-        rolled = KnowledgeStore(project).rollup_episodes(older_than)
-        if not rolled:
-            say(f"No month has two or more sessions older than {older_than} days.")
-            return
-        for item in rolled:
-            if item.get("ok"):
-                say(
-                    f"Rolled up {len(item['superseded'])} entries in "
-                    f"{item['month']} into {item['id']}."
-                )
-            else:
-                typer.secho(f"{item['month']}: {item.get('error')}", fg="red")
-        sync_knowledge_index(project)
-        build_brief(project)
-        return
-    if dismiss:
-        res = dismiss_tend_plan(project)
-        say(f"Dismissed {res['dismissed']} tending proposal(s).")
-        return
-    plan = pending_tend_plan(project)
-    if plan is None:
-        say("No pending tending proposals.")
-        return
-    if approve_all:
-        # A bulk approval changes memory in ways the writer has not looked at
-        # one by one, so show everything and ask first.
-        say(format_tend_plan(plan, verbose=True, project=project))
-        count = sum(
-            1
-            for op in plan.operations
-            if op.status == "pending" and op.action != "ask_writer"
-        )
-        if not yes and not typer.confirm(f"\nApply all {count} operation(s)?"):
-            say("Nothing applied.")
-            return
-    if approve_all or approve or skip:
-        decisions = {}
-        for oid in approve or []:
-            decisions[oid.strip().upper()] = {"action": "approve"}
-        for oid in skip or []:
-            decisions[oid.strip().upper()] = {"action": "skip"}
-        res = apply_tend_plan(project, decisions=decisions, approve_all=approve_all)
-        say(
-            f"Applied {res['applied']}, skipped {res['skipped']}, "
-            f"answered {res['answered']}, {res['remaining']} remaining."
-        )
-        for err in res["errors"]:
-            typer.secho(err, fg="red")
-        return
-    say(format_tend_plan(plan, verbose=True, project=project))
-    say("\nRun `rai tend --approve-all`, `--approve T1`, `--skip T2`, or `--dismiss`.")
 
 
 @app.command()
@@ -1700,19 +1237,10 @@ def open_session() -> None:
             fg="yellow",
         )
     # Always rebuild: the briefing is what the session starts from, and it can
-    # be stale after edits, a refresh or a tending run since it was written.
+    # be stale after edits or a refresh since it was written.
     build_brief(project)
     for line in since_last_session(project):
         say(line)
-    from .opencode_sessions import OpenCodeUnavailable, cached_unwrapped
-
-    _link_sessions(project)
-    try:
-        waiting = len(cached_unwrapped(project))  # the cache only: no exports
-    except (OpenCodeUnavailable, OSError):
-        waiting = 0
-    if waiting:
-        say(f"{waiting} earlier session(s) ended without /wrap; see `rai status`.")
     try:
         spawn_background(project)
     except OSError as exc:

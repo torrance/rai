@@ -3,12 +3,6 @@ import json
 import anyio
 
 from rai.server import make_server
-from rai.tending import (
-    TendOperation,
-    TendPlan,
-    pending_tend_plan,
-    save_pending_tend_plan,
-)
 
 
 def test_server_exposes_the_tools(project):
@@ -26,12 +20,6 @@ def test_server_exposes_the_tools(project):
         "search_history",
         "read_history",
         "read_notes",
-        "read_note",
-        "search_notes",
-        "save_note",
-        "save_notes",
-        "revise_note",
-        "set_note_status",
         "refresh_card",
         "refresh_chapter",
         "update_claim",
@@ -42,8 +30,6 @@ def test_server_exposes_the_tools(project):
         "set_reading_status",
         "decide_candidate",
         "judge_library_match",
-        "wrap_session",
-        "tend_memory",
         "read_candidate",
         "read_candidate_section",
         "save_candidate",
@@ -655,93 +641,6 @@ def test_save_candidates_tool_accepts_a_batch(project):
     assert "Batch paper" in project.reading_list.read_text()
 
 
-def test_tend_memory_tool_inspects_approves_and_dismisses(project, fake_ollama):
-    from rai.memory import KnowledgeStore
-
-    server = make_server(project)
-    save_pending_tend_plan(
-        project,
-        TendPlan(
-            plan_id="TP1",
-            trigger="wrap",
-            next_op=3,
-            operations=[
-                TendOperation(
-                    op_id="T1",
-                    action="create_node",
-                    rationale="Synthesise key debate.",
-                    title="Constraint vs abolition",
-                    abstract="Core institutional distinction.",
-                ),
-                TendOperation(
-                    op_id="T2",
-                    action="create_node",
-                    rationale="Redundant note.",
-                    title="Skipped note",
-                    abstract="Not needed.",
-                ),
-            ],
-        ),
-    )
-    inspected = payload(call(server, "tend_memory", action="inspect"))
-    assert inspected["provenance"]["origin"] == "agent_memory"
-    assert len(inspected["data"]["operations"]) == 2
-
-    approved = payload(
-        call(
-            server,
-            "tend_memory",
-            action="approve",
-            op_ids=["T1"],
-            edits={"T1": {"abstract": "Refined distinction."}},
-        )
-    )
-    assert approved["data"]["applied"] == 1
-    assert approved["data"]["remaining"] == 1
-    nodes = KnowledgeStore(project).list_nodes()
-    assert len(nodes) == 1 and nodes[0].abstract == "Refined distinction."
-
-    dismissed = payload(call(server, "tend_memory", action="dismiss"))
-    assert dismissed["data"]["dismissed"] == 1
-    assert pending_tend_plan(project) is None
-    # The file stays so that op ids are never reused.
-    kept = json.loads(project.pending_tend_path.read_text(encoding="utf-8"))
-    assert kept["operations"] == [] and kept["next_op"] == 3
-
-
-def test_tend_memory_approve_requires_explicit_op_ids(project):
-    from rai.memory import KnowledgeStore
-    from rai.tending import TendOperation, TendPlan, save_pending_tend_plan
-
-    server = make_server(project)
-    save_pending_tend_plan(
-        project,
-        TendPlan(
-            plan_id="TP-x",
-            trigger="manual",
-            operations=[
-                TendOperation(
-                    op_id="T1",
-                    action="create_node",
-                    rationale="r",
-                    title="Sneaky",
-                    abstract="Should not be created without an explicit approval.",
-                )
-            ],
-        ),
-    )
-    res = payload(call(server, "tend_memory", action="approve"))
-    assert res["data"]["ok"] is False
-    assert "op_ids" in res["data"]["error"]
-    assert res["warnings"]
-    assert KnowledgeStore(project).list_nodes() == []
-
-    res = payload(call(server, "tend_memory", action="approve", op_ids=["T1"]))
-    assert res["data"]["applied"] == 1
-    assert [n.title for n in KnowledgeStore(project).list_nodes()] == ["Sneaky"]
-
-
-# Every recording tool rebuilds the briefing -------------------------------------
 def _brief(project):
     return project.brief_path.read_text(encoding="utf-8")
 
@@ -980,45 +879,3 @@ def test_search_passages_has_no_warning_when_embedding_works(project, fake_ollam
     env = payload(call(make_server(project), "search_passages", query="flexibility"))
     assert env["data"] and not env.get("warnings")
     assert "degraded" not in env["data"][0]
-
-
-def test_saving_notes_during_an_outage_waits_on_the_service_only_once(
-    project, monkeypatch
-):
-    import rai.embed as embed
-
-    attempts: list[int] = []
-    up = [False]
-    dims = project.models.embedding_dims
-
-    def request(project, batch, interactive=False):
-        attempts.append(1)
-        if not up[0]:
-            raise RuntimeError("Ollama embeddings failed: ReadTimeout")
-        return [[1.0] * dims for _ in batch]
-
-    monkeypatch.setattr(embed, "_ollama_request", request)
-    clock = [1000.0]
-
-    class FakeTime:
-        monotonic = staticmethod(lambda: clock[0])
-
-    monkeypatch.setattr(embed, "time", FakeTime)
-    server = make_server(project)
-
-    first = payload(call(server, "save_note", title="One", abstract="a."))
-    second = payload(call(server, "save_note", title="Two", abstract="b."))
-    assert first["data"]["ok"] and second["data"]["ok"]  # saved, keyword-indexed
-    assert len(attempts) == 1  # the second did not wait on the dead service
-    # A search embeds its query too, and does not wait either.
-    payload(call(server, "search_notes", query="One"))
-    assert len(attempts) == 1
-
-    clock[0] += 61
-    call(server, "save_note", title="Four", abstract="d.")
-    assert len(attempts) == 2  # tried again after a minute
-
-    up[0] = True  # the service is back: the backlog is embedded and the pause lifts
-    clock[0] += 61
-    call(server, "save_note", title="Five", abstract="e.")
-    assert embed._FAILED_AT == {}

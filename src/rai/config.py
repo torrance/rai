@@ -293,14 +293,6 @@ class Project:
         return self.ledger_dir / "commitments.jsonl"
 
     @property
-    def knowledge_path(self) -> Path:
-        return self.ledger_dir / "knowledge.jsonl"
-
-    @property
-    def pending_tend_path(self) -> Path:
-        return self.state_dir / "pending_tend.json"
-
-    @property
     def sources_notes_dir(self) -> Path:
         return self.state_dir / "sources"
 

@@ -20,16 +20,7 @@ from .config import Project, load_project
 from .deep_read import deep_read as _deep_read
 from .logs import setup_logging
 from .manuscript import DRAFT_SUFFIXES, build_manuscript
-from .memory import (
-    CommitmentsStore,
-    KnowledgeStore,
-    agent_author,
-    draft_rel,
-    normalise_scope,
-    notes_by_source,
-    search_knowledge,
-    sync_knowledge_index,
-)
+from .memory import CommitmentsStore, draft_rel, normalise_scope
 from .provenance import (
     EpistemicStatus,
     Origin,
@@ -51,13 +42,6 @@ from .store import (
     Store,
     is_metadata_only,
     read_unavailable_message,
-)
-from .tending import (
-    TendEngine,
-    apply_tend_plan,
-    dismiss_tend_plan,
-    format_tend_plan,
-    pending_tend_plan,
 )
 from .usage import log_tool_call
 from .verify import verify_quote as _verify_quote
@@ -105,31 +89,6 @@ def _source_role(src: Any) -> str:
         return str(src["role"] or "")
     except (KeyError, IndexError, TypeError):
         return ""
-
-
-def _node_authorship(
-    agent: str, author: str, writer_utterance: str
-) -> tuple[dict[str, Any], str]:
-    """Authorship fields for a note an agent is saving, or an error message.
-
-    A note is the writer's only when the agent says so and quotes the writer.
-    """
-    if str(author or "").strip().lower() == "writer":
-        if not str(writer_utterance or "").strip():
-            return {}, (
-                "A note authored by the writer needs writer_utterance: their "
-                "exact words. If the idea is yours, leave author as agent."
-            )
-        return (
-            {
-                "author": "writer",
-                "recorded_by": agent,
-                "writer_utterance": writer_utterance,
-                "confirmed_by_writer": True,
-            },
-            "",
-        )
-    return {"author": agent_author(agent), "recorded_by": agent}, ""
 
 
 SEARCH_DEGRADED_WARNING = (
@@ -192,19 +151,6 @@ def make_server(project: Project) -> FastMCP:
     def commitments() -> CommitmentsStore:
         return CommitmentsStore(project)
 
-    def knowledge() -> KnowledgeStore:
-        return KnowledgeStore(project)
-
-    def reindex_notes() -> str:
-        try:
-            result = sync_knowledge_index(project)
-            return str(result.get("warning", ""))
-        except Exception as exc:  # noqa: BLE001 - a node is still saved
-            return (
-                "The node was saved, but the search index could not be updated "
-                f"({exc}); run `rai refresh`."
-            )
-
     @mcp.tool()
     def search_passages(
         query: str,
@@ -253,12 +199,7 @@ def make_server(project: Project) -> FastMCP:
             }
             # Whose words each hit holds. One response can mix a book and the
             # writer's own notes, so the label belongs to the hit.
-            by_source = notes_by_source(project)
             for hit in hits:
-                related = by_source.get(hit.get("cite_key"), [])
-                if related:
-                    # Prior thinking about this source, at the moment it is relevant.
-                    hit["related_notes"] = related[:3]
                 if kind != "card":
                     marks = s.conn.execute(
                         "SELECT comment FROM writer_annotations WHERE source_id=? "
@@ -517,38 +458,19 @@ def make_server(project: Project) -> FastMCP:
         file: str = "",
         status: str = "",
         limit: int = 0,
-        note_id: str = "",
-        include_deleted: bool = False,
         source: str = "",
-        kind: str = "",
     ) -> str:
-        """Read one of the project's internal notes.
+        """Read one of the project's internal records.
 
         what: brief | corpus_map | manuscript_map | chapter_note (with file=, a
         draft path) | claims | objections (optionally file=, and status= open,
         will_address, answered, dismissed or unresolved) | decisions | reading |
         sources | candidates (optionally status= shortlisted, maybe, read,
-        dismissed or possible_match) |
-        sessions (summaries of past conversations, newest
-        first; limit= how many, default 5) | pairings (library sources already
-        cited together in notes, claims or reports) | notes (knowledge nodes;
-        status= active, superseded, archived or all; source= filters by cite key;
-        session summaries are left out unless status=all or kind=episode; kind=
-        concept_note, tension, source_bridge, thread or episode) |
-        note (with note_id=, e.g. K7; include_deleted=True for an archived or
-        superseded node) | pending_tend (staged memory-tending proposals).
+        dismissed or possible_match) | sessions (past conversations, newest
+        first; limit= how many, default 5) | annotations (source= filters by cite
+        key) | pairings (library sources cited together in claims or reports).
         """
-        return notes_view.read_notes(
-            project,
-            what,
-            file,
-            status,
-            limit,
-            note_id,
-            include_deleted,
-            source,
-            kind,
-        )
+        return notes_view.read_notes(project, what, file, status, limit, source)
 
     @mcp.tool()
     def list_sessions(
@@ -659,327 +581,6 @@ def make_server(project: Project) -> FastMCP:
             if value
         ]
         return _wrap_result(history_provenance(), result, warnings=warnings or None)
-
-    @mcp.tool()
-    def read_note(note_id: str, include_deleted: bool = False) -> str:
-        """Read one knowledge node in full, including evidence and links.
-
-        Archived or superseded nodes need include_deleted=True.
-        """
-        return notes_view.read_note(project, note_id, include_deleted)
-
-    @mcp.tool()
-    def search_notes(
-        query: str,
-        limit: int = 8,
-        include_deleted: bool = False,
-        kind: str = "",
-        include_sessions: bool = False,
-    ) -> dict[str, Any]:
-        """Semantic + keyword search over working notes (returns ToolResult).
-
-        Use this before writing a node, to find one to revise instead of
-        duplicating it. Nodes are prior agent synthesis, not source evidence.
-
-        Session summaries are left out, because there are many and they would
-        crowd the notes out: pass include_sessions=True to search them too (or
-        read_notes("sessions") to read them in order). kind restricts the search to
-        one kind: concept_note, tension, source_bridge, thread or episode.
-        """
-        prov = agent_memory_provenance()
-        try:
-            hits = search_knowledge(
-                project,
-                query,
-                limit=min(limit, 20),
-                kind=kind,
-                exclude_kinds=() if include_sessions else ("episode",),
-                include_inactive=include_deleted,
-            )
-            return _wrap_result(prov, hits)
-        except (ValueError, RuntimeError) as exc:
-            return _wrap_result(prov, [{"error": str(exc)}], warnings=[str(exc)])
-
-    @mcp.tool()
-    def save_note(
-        title: str,
-        abstract: str,
-        body: str = "",
-        sources: list[str] | None = None,
-        evidence: list[dict] | None = None,
-        links: dict | None = None,
-        kind: str = "concept_note",
-        agent: str = "",
-        author: str = "agent",
-        writer_utterance: str = "",
-    ) -> dict[str, Any]:
-        """Record one knowledge node. Only when the writer asks you to.
-
-        title: a short handle. abstract: a one- or two-sentence gist, maintained
-        as the node changes. body: free-form, as long as it needs to be. sources:
-        cite keys or candidate ids the node is about. evidence: list of
-        {"cite_key", "location", "quote"?}; quotations are checked against the
-        library before they are stored. links: {"nodes": [...], "decisions":
-        [...], "anchors": [...], "questions": [...]}. kind: concept_note |
-        tension | source_bridge | thread. agent: your own name, "peer" or
-        "critic". author: "agent" (default) for your own synthesis, or "writer"
-        when the note records the writer's own idea, with their exact words in
-        writer_utterance. Never mark your own synthesis as the writer's. Returns
-        a ToolResult with the new id.
-        """
-        stamp, problem = _node_authorship(agent, author, writer_utterance)
-        if problem:
-            return _wrap_result(
-                agent_memory_provenance(),
-                {"ok": False, "error": problem},
-                warnings=[problem],
-            )
-        result = knowledge().create_node(
-            title=title,
-            abstract=abstract,
-            body=body,
-            kind=kind,
-            sources=sources,
-            citations=evidence,
-            links=links,
-            **stamp,
-        )
-        if result.get("ok"):
-            warning = reindex_notes()
-            if warning:
-                result.setdefault("warnings", []).append(warning)
-            _after_record(project)
-        return _wrap_result(
-            agent_memory_provenance(),
-            result,
-            warnings=list(result.get("warnings") or []),
-        )
-
-    def _note_text(value: Any) -> str:
-        return value.strip() if isinstance(value, str) else ""
-
-    def _missing_field(entry: dict, field: str) -> str:
-        """Explain a missing required field, including where it actually is."""
-        label = (
-            "A note needs a title"
-            if field == "title"
-            else "A note needs an abstract: a one- or two-sentence gist"
-        )
-        places = []
-        for key, value in entry.items():
-            if isinstance(value, dict) and _note_text(value.get(field)):
-                places.append(f"{key}.{field}")
-            elif isinstance(value, list):
-                for index, item in enumerate(value):
-                    if isinstance(item, dict) and _note_text(item.get(field)):
-                        places.append(f"{key}[{index}].{field}")
-        message = f"{label} as a sibling of the other note fields."
-        message += " Received keys: " + ", ".join(sorted(map(str, entry))) + "."
-        if places:
-            message += f" Found {field!r} under {places[0]}."
-        return message
-
-    @mcp.tool()
-    def save_notes(notes: list[dict], agent: str = "") -> dict[str, Any]:
-        """Record several knowledge nodes in one call (returns ToolResult).
-
-        Each entry has the same fields as save_note; agent is your own name
-        ("peer" or "critic"). Returns per-entry results
-        plus saved and errors counts inside data.
-        """
-        if not notes:
-            return _wrap_result(
-                agent_memory_provenance(),
-                {"ok": False, "error": "No notes supplied."},
-                warnings=["No notes supplied."],
-            )
-        results = []
-        saved = errors = 0
-        ks = knowledge()
-        for entry in notes:
-            if not isinstance(entry, dict):
-                results.append({"ok": False, "error": "Each note must be an object."})
-                errors += 1
-                continue
-            title = _note_text(entry.get("title"))
-            abstract = _note_text(entry.get("abstract"))
-            if not title or not abstract:
-                results.append(
-                    {
-                        "ok": False,
-                        "error": _missing_field(
-                            entry, "title" if not title else "abstract"
-                        ),
-                    }
-                )
-                errors += 1
-                continue
-            stamp, problem = _node_authorship(
-                agent,
-                _note_text(entry.get("author")) or "agent",
-                _note_text(entry.get("writer_utterance")),
-            )
-            if problem:
-                results.append({"ok": False, "error": problem})
-                errors += 1
-                continue
-            result = ks.create_node(
-                title=title,
-                abstract=abstract,
-                body=_note_text(entry.get("body")),
-                kind=_note_text(entry.get("kind")) or "concept_note",
-                sources=entry.get("sources"),
-                citations=entry.get("evidence") or entry.get("citations"),
-                links=entry.get("links"),
-                **stamp,
-            )
-            if result.get("ok"):
-                saved += 1
-            else:
-                errors += 1
-            results.append(result)
-        warning = reindex_notes() if saved else ""
-        if saved:
-            _after_record(project)
-        return _wrap_result(
-            agent_memory_provenance(),
-            {
-                "ok": True,
-                "saved": saved,
-                "errors": errors,
-                "results": results,
-                "warning": warning,
-            },
-            warnings=[warning] if warning else None,
-        )
-
-    @mcp.tool()
-    def revise_note(
-        note_id: str,
-        title: str | None = None,
-        abstract: str | None = None,
-        body: str | None = None,
-        sources: list[str] | None = None,
-        evidence: list[dict] | None = None,
-        links: dict | None = None,
-        kind: str | None = None,
-        agent: str = "",
-        writer_utterance: str = "",
-        make_writer_note: bool = False,
-    ) -> dict[str, Any]:
-        """Append a revised version of an active knowledge node, keeping history.
-
-        A note the writer authored stays theirs: you may add to its body (send
-        the existing body followed by your addition) but not retitle it or change
-        its abstract unless they tell you to (writer_utterance, their words).
-        For a note you wrote, writer_utterance records that the writer reviewed
-        and agreed with your change; the note stays yours. Only
-        make_writer_note=True, which needs their words in writer_utterance and is
-        for when the writer says the idea is theirs, makes it the writer's.
-
-        Supply only the fields that change; the rest are kept. Archived or
-        superseded nodes cannot be revised: create a new node and link the old
-        one. agent: your own name, "peer" or "critic". Returns a ToolResult.
-        """
-        said = writer_utterance.strip()
-        if make_writer_note and not said:
-            err = "make_writer_note needs the writer's exact words in writer_utterance."
-            return _wrap_result(
-                agent_memory_provenance(),
-                {"ok": False, "error": err},
-                warnings=[err],
-            )
-        current = knowledge().node(note_id)
-        theirs = (
-            current is not None
-            and current.author == "writer"
-            and current.confirmed_by_writer
-        )
-        if said and (make_writer_note or theirs):
-            stamp: dict[str, Any] = {
-                "author": "writer",
-                "recorded_by": agent,
-                "writer_utterance": writer_utterance,
-                "confirmed_by_writer": True,
-            }
-        elif said and current is not None:
-            # They agreed with the agent's note or change: endorsed, not authored.
-            stamp = {
-                "author": current.author,
-                "recorded_by": agent,
-                "writer_utterance": writer_utterance,
-                "confirmed_by_writer": True,
-            }
-        else:
-            stamp = {"author": agent_author(agent), "recorded_by": agent}
-        result = knowledge().revise_node(
-            note_id,
-            kind=kind,
-            title=title,
-            abstract=abstract,
-            body=body,
-            sources=sources,
-            citations=evidence,
-            links=links,
-            **stamp,
-        )
-        if result.get("ok"):
-            warning = reindex_notes()
-            if warning:
-                result.setdefault("warnings", []).append(warning)
-            _after_record(project)
-        return _wrap_result(
-            agent_memory_provenance(),
-            result,
-            warnings=list(result.get("warnings") or []),
-        )
-
-    @mcp.tool()
-    def set_note_status(
-        note_id: str, status: str, note: str = "", writer_utterance: str = ""
-    ) -> dict[str, Any]:
-        """Move a knowledge node to the archive. Accepts 'deleted' or 'archived'.
-
-        Archived nodes stay in the ledger, are readable with include_deleted=True,
-        and cannot be reactivated or revised. A note the writer authored is
-        archived only when they say so: pass their words as writer_utterance.
-        Returns a ToolResult.
-        """
-        normalized = str(status).strip().lower()
-        if normalized not in {"deleted", "archived"}:
-            err = (
-                "Only status='deleted' or 'archived' is accepted. "
-                "Inactive nodes cannot be reactivated; create a new node instead."
-            )
-            return _wrap_result(
-                agent_memory_provenance(),
-                {"ok": False, "error": err},
-                warnings=[err],
-            )
-        target = knowledge().node(note_id)
-        if target is not None and target.author == "writer":
-            if not writer_utterance.strip():
-                err = (
-                    f"{target.id} is the writer's own note: archive it only when the "
-                    "writer says so, and pass their words as writer_utterance."
-                )
-                return _wrap_result(
-                    agent_memory_provenance(),
-                    {"ok": False, "error": err},
-                    warnings=[err],
-                )
-            note = f'{note} (the writer said: "{writer_utterance.strip()}")'.strip()
-        result = knowledge().archive_node(note_id, note)
-        if result.get("ok"):
-            warning = reindex_notes()
-            if warning:
-                result.setdefault("warnings", []).append(warning)
-            _after_record(project)
-        return _wrap_result(
-            agent_memory_provenance(),
-            result,
-            warnings=list(result.get("warnings") or []),
-        )
 
     @mcp.tool()
     def raise_objections(
@@ -1122,163 +723,6 @@ def make_server(project: Project) -> FastMCP:
             cand.render_reading_list(project)
             _after_record(project)
         return _wrap_result(writer_record_provenance(source_key=target.source_key), res)
-
-    @mcp.tool()
-    def wrap_session(
-        discussed: str,
-        understandings: list[str | dict[str, str]],
-        left_off: str,
-        agent: str = "",
-        reports: list[str] | None = None,
-        replaces: str = "",
-        notes: list[str] | None = None,
-        title: str = "",
-        session: str = "",
-    ) -> dict[str, Any]:
-        """Record a summary of this conversation (what /wrap asks for).
-
-        session: normally omitted; rai finds the session itself.
-
-        understandings: each is {"text": "...", "author": "writer" | "agent"},
-        saying whose idea it was; a plain string means the author is unknown.
-
-        title: 3-8 words naming the session's main topic.
-
-        Stores an episodic KnowledgeNode, runs sleep-time tending analysis when
-        warranted to stage candidate memory consolidations, and rebuilds the
-        session briefing. Returns a ToolResult envelope.
-        """
-        # Neither the agent nor this server knows which OpenCode session is calling,
-        # and asking OpenCode from inside a tool call can stall: its service may not
-        # answer `session list` while it waits for this call to finish. So no lookup
-        # is made here. The session is linked to the episode afterwards, by time,
-        # the next time `rai status`, `rai open` or `rai wrap` runs.
-        res = TendEngine(project).wrap_session(
-            discussed=discussed,
-            understandings=understandings,
-            left_off=left_off,
-            agent=agent,
-            reports=reports,
-            replaces=replaces,
-            note_ids=notes,
-            title=title,
-            session=session.strip(),
-        )
-        return _wrap_result(
-            agent_memory_provenance(),
-            res,
-            warnings=list(res.get("warnings") or []),
-        )
-
-    @mcp.tool()
-    def tend_memory(
-        action: str = "inspect",
-        op_ids: list[str] | None = None,
-        edits: dict[str, Any] | None = None,
-        episode_id: str = "",
-    ) -> dict[str, Any]:
-        """Inspect, analyze, approve, skip, or dismiss sleep-time tending plans.
-
-        action:
-        - "inspect": show currently staged operations in .rai/pending_tend.json.
-        - "analyze": run tending analysis (around episode_id or overlapping active
-          K* nodes) and stage a fresh TendPlan.
-        - "approve": apply the op_ids the writer has confirmed, with optional
-          per-op edits dict. op_ids is required: show the writer each operation
-          first and never approve in bulk. Approving an ask_writer op only marks
-          it answered; to record a decision, call record_decision with the
-          writer's own words.
-        - "skip": mark op_ids (or all pending ops if omitted) as skipped.
-        - "dismiss": clear all pending tending proposals without applying them.
-        Returns a ToolResult envelope.
-        """
-        act = action.strip().lower()
-        prov = agent_memory_provenance()
-        if act == "inspect":
-            plan = pending_tend_plan(project)
-            payload = (
-                {
-                    **plan.model_dump(mode="json"),
-                    "summary": format_tend_plan(plan),
-                    "detail": format_tend_plan(plan, verbose=True, project=project),
-                }
-                if plan is not None
-                else {"operations": [], "summary": format_tend_plan(None)}
-            )
-            return _wrap_result(prov, payload)
-
-        if act == "analyze":
-            plan = TendEngine(project).plan_manual(episode_id=episode_id)
-            if plan is None:
-                return _wrap_result(
-                    prov,
-                    {
-                        "ok": True,
-                        "operations": [],
-                        "summary": "No tending proposals generated.",
-                    },
-                )
-            return _wrap_result(
-                prov,
-                {
-                    **plan.model_dump(mode="json"),
-                    "summary": format_tend_plan(plan),
-                    "detail": format_tend_plan(plan, verbose=True, project=project),
-                },
-            )
-
-        if act == "dismiss":
-            return _wrap_result(prov, dismiss_tend_plan(project))
-
-        if act in {"approve", "skip"}:
-            plan = pending_tend_plan(project)
-            if plan is None:
-                return _wrap_result(
-                    prov,
-                    {"ok": True, "applied": 0, "skipped": 0, "errors": []},
-                )
-            decisions: dict[str, dict[str, Any]] | None = None
-            target_ids = list(op_ids or [])
-            if act == "approve" and not target_ids:
-                err = (
-                    "approve needs op_ids; show the writer each operation and "
-                    "approve only those they confirm."
-                )
-                return _wrap_result(prov, {"ok": False, "error": err}, warnings=[err])
-            if not target_ids and act == "skip":
-                target_ids = [
-                    op.op_id for op in plan.operations if op.status == "pending"
-                ]
-            if target_ids:
-                decisions = {}
-                for oid in target_ids:
-                    if act == "skip":
-                        decisions[oid] = {"action": "skip"}
-                    else:
-                        op_edits: dict[str, Any] = {}
-                        if isinstance(edits, dict):
-                            if oid in edits and isinstance(edits[oid], dict):
-                                op_edits = dict(edits[oid])
-                            elif len(target_ids) == 1:
-                                op_edits = dict(edits)
-                        decisions[oid] = {
-                            "action": "edit" if op_edits else "approve",
-                            "edits": op_edits,
-                        }
-            # Never approve_all from the MCP server: only the writer, at the
-            # CLI, may sweep a whole plan.
-            res = apply_tend_plan(project, decisions=decisions)
-            return _wrap_result(
-                prov,
-                res,
-                warnings=list(res.get("errors") or []),
-            )
-
-        err = (
-            f"Unknown tend_memory action {action!r}. "
-            "Use inspect, analyze, approve, skip, or dismiss."
-        )
-        return _wrap_result(prov, {"ok": False, "error": err}, warnings=[err])
 
     @mcp.tool()
     def decide_candidate(

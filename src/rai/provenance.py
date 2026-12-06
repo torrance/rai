@@ -38,7 +38,6 @@ class EpistemicStatus(StrEnum):
     UNVERIFIED = "unverified"
     ORIENTATION_ONLY = "orientation_only"
     SYNTHESIS = "synthesis"
-    SUPERSEDED = "superseded"
     HISTORICAL = "historical"
 
 
@@ -59,7 +58,6 @@ class Author(StrEnum):
     CRITIC = "critic"
     AGENT = "agent"  # an agent, unknown which (none was named)
     PIPELINE = "pipeline"  # a pipeline stage; the stage goes in model_stage
-    TEND = "tend"  # the background tending planner
     HARNESS = "harness"  # deterministic rai text
 
 
@@ -216,6 +214,7 @@ def agent_memory_provenance(
     source_key: str | None = None,
     warning: str | None = None,
 ) -> Provenance:
+    """An AI agent's words, such as the Critic's objections."""
     return Provenance(
         origin=Origin.AGENT_MEMORY,
         epistemic_status=epistemic_status,

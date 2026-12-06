@@ -21,8 +21,6 @@ EXPECTED_PROMPTS = {
     "deep_read",
     "history_digest",
     "manuscript_map",
-    "tend_plan",
-    "wrap_recover",
 }
 
 
@@ -30,7 +28,7 @@ def test_every_artefact_prompt_exists_and_none_is_forgotten():
     named = {name for names in llm.ARTEFACT_PROMPTS.values() for name in names}
     assert named <= EXPECTED_PROMPTS
     # Prompts no stored artefact is built from: editing them invalidates nothing.
-    assert EXPECTED_PROMPTS - named == {"deep_read", "tend_plan", "wrap_recover"}
+    assert EXPECTED_PROMPTS - named == {"deep_read"}
 
 
 def test_prompt_version_depends_only_on_the_named_prompts(tmp_path, monkeypatch):
@@ -39,10 +37,6 @@ def test_prompt_version_depends_only_on_the_named_prompts(tmp_path, monkeypatch)
     monkeypatch.setattr(llm, "PROMPT_DIR", copy)
     before = {kind: llm.artefact_prompt_version(kind) for kind in llm.ARTEFACT_PROMPTS}
     assert all(v.startswith(f"{PROMPT_VERSION}:") for v in before.values())
-
-    with (copy / "tend_plan.md").open("a", encoding="utf-8") as fh:
-        fh.write("\nA tuning edit.\n")
-    assert {k: llm.artefact_prompt_version(k) for k in before} == before
 
     with (copy / "card_merge.md").open("a", encoding="utf-8") as fh:
         fh.write("\nA tuning edit.\n")
@@ -94,26 +88,17 @@ def test_context_compiler_produces_well_formed_xml(project):
 def test_prompt_glossaries_only_name_things_the_stage_handles():
     internal = (
         "CommitmentsStore",
-        "KnowledgeStore",
-        "KnowledgeNode",
         "Plane 1",
         "Plane 2",
         "TendPlan",
         "[models]",
         "ruiz2021platform",
     )
-    stages = ("chapter_note", "tend_plan", "deep_read", "corpus_map", "corpus_theme")
+    stages = ("chapter_note", "deep_read", "corpus_map", "corpus_theme")
     for name in stages:
         text = (PROMPT_DIR / f"{name}.md").read_text(encoding="utf-8")
         for word in internal:
             assert word not in text, (name, word)
-
-
-def test_the_tending_prompt_gives_one_rule_about_citations():
-    text = (PROMPT_DIR / "tend_plan.md").read_text(encoding="utf-8")
-    # One rule, not two that overlap: the planner writes no citations at all.
-    assert "Do not write citations or quotations at all" in text
-    assert "Cite only" not in text
 
 
 def test_an_artefact_is_current_only_at_its_exact_prompt_version(monkeypatch):

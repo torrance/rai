@@ -1,9 +1,9 @@
 """Source pairings already evidenced in the project, without a model call.
 
-A pairing is two library sources that the writer's draft, working notes or a
-report already put together. The view is a survey of existing connections, not
-a claim that they are new; it is meant to make the pairings that the project has
-already made available where the next question is framed.
+A pairing is two library sources that the writer's draft or a report already
+put together. The view is a survey of existing connections, not a claim that
+they are new; it is meant to make the pairings that the project has already
+made available where the next question is framed.
 """
 
 from __future__ import annotations
@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from itertools import combinations
 
 from .config import Project
-from .memory import CommitmentsStore, KnowledgeStore
+from .memory import CommitmentsStore
 from .store import Store
 
 # Mirror the draft parser: a key ends in a word character, and an @ inside an
@@ -107,15 +107,6 @@ def build_pairings(project: Project) -> list[Pairing]:
         if not known:
             return []
         pairs: OrderedDict[tuple[str, str], Pairing] = OrderedDict()
-
-        ks = KnowledgeStore(project)
-        for node in ks.list_nodes(lifecycle="active", store=store):
-            keys = set(node.sources)
-            keys.update(cit.cite_key for cit in node.citations if cit.cite_key)
-            cited = sorted(key for key in keys if key in known)
-            context = f"note {node.id}: {node.title}"
-            for a, b in combinations(cited, 2):
-                _add(pairs, a, b, context, known)
 
         seen_claim_groups: dict[tuple[str, int, str], str] = {}
         for row in CommitmentsStore(project).claims_for():

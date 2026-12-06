@@ -896,7 +896,6 @@ def _edit(b, name):
 
 def test_editing_prompts_no_artefact_uses_invalidates_nothing(built):
     assert not any(_stale_everything(built).values())
-    _edit(built, "tend_plan")
     _edit(built, "deep_read")
     assert not any(_stale_everything(built).values())
     assert compute(built.project).stale_reasons == {}
@@ -1241,46 +1240,6 @@ def test_retagging_a_question_makes_project_notes_stale(built):
     assert stale["project_notes"] == ["writer2024"] and stale["corpus_map"]
 
 
-def test_status_warns_about_untagged_questions_and_dangling_links(project):
-    from rai.memory import KnowledgeStore
-
-    project.project_md.write_text(TAGGED)
-    ks = KnowledgeStore(project)
-    ks.create_node(title="Fine", abstract="a.", links={"questions": ["q-pay", "Q2"]})
-    ks.create_node(
-        title="Dangling",
-        abstract="a.",
-        links={"questions": ["q-gone", "Q9: free text", "q-autonomy"]},
-    )
-    warnings = compute(project).question_warnings
-    assert any("Tag your open questions" in w for w in warnings)
-    assert any("K2 links to open question q-gone" in w for w in warnings)
-    assert any("K2 links to open question Q9" in w for w in warnings)
-    assert not any("K1 links" in w or "q-autonomy" in w for w in warnings)
-
-    project.project_md.write_text(
-        "# T\n\n## Open questions\n- [q-pay] How is pay set?\n- [q-pay] Again?\n"
-    )
-    warnings = compute(project).question_warnings
-    assert not any("Tag your open questions" in w for w in warnings)
-    assert any("used more than once: q-pay" in w for w in warnings)
-
-
-def test_question_links_accept_tags_and_still_upper_case_positions(project):
-    from rai.memory import KnowledgeStore
-
-    res = KnowledgeStore(project).create_node(
-        title="T",
-        abstract="a.",
-        links={"questions": ["q4", "Q-Autonomy", "q-autonomy", "q1: free label"]},
-    )
-    assert KnowledgeStore(project).node(res["id"]).links["questions"] == [
-        "Q4",
-        "q-autonomy",
-        "q1: free label",
-    ]
-
-
 def test_new_project_template_shows_a_tagged_question(project):
     assert cards.open_questions(project)[0][0] == "q-example"
 
@@ -1540,6 +1499,15 @@ def test_the_sources_view_shows_each_sources_role(built):
     _set_role(built, "primary")
     text = read_notes(built.project, "sources")
     assert "| Role |" in text and "| primary |" in text
+
+
+def test_duplicate_open_question_ids_are_warned_about(project):
+    project.project_md.write_text(
+        "# T\n\n## Open questions\n"
+        "- [q-pay] How is pay set?\n- [q-pay] How is pay set again?\n"
+    )
+    warnings = compute(project).question_warnings
+    assert any("used more than once: q-pay" in warning for warning in warnings)
 
 
 def test_a_tag_that_looks_like_a_position_is_not_a_tag(project):

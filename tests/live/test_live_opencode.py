@@ -160,7 +160,6 @@ def test_agents_load_and_the_drafts_guard_holds_in_opencodes_own_rules(
         for path in (
             ".rai/library.db",
             ".rai/ledger/commitments.jsonl",
-            ".rai/ledger/knowledge.jsonl",
         ):
             assert _effect(agents[name], "edit", path) == "deny", f"{name} {path}"
 
@@ -176,14 +175,9 @@ def test_agents_load_and_the_drafts_guard_holds_in_opencodes_own_rules(
         ("peer", "rai_save_candidates", "*"): "allow",
         ("peer", "rai_decide_candidate", "*"): "allow",
         ("peer", "rai_trace_citations", "*"): "allow",
-        ("peer", "rai_wrap_session", "*"): "allow",
-        ("peer", "rai_tend_memory", "*"): "allow",
-        ("peer", "rai_save_note", "*"): "allow",
-        ("peer", "rai_save_notes", "*"): "allow",
-        ("peer", "rai_revise_note", "*"): "allow",
-        ("peer", "rai_set_note_status", "*"): "allow",
-        ("peer", "rai_read_note", "*"): "allow",
-        ("peer", "rai_search_notes", "*"): "allow",
+        ("peer", "rai_list_sessions", "*"): "allow",
+        ("peer", "rai_search_history", "*"): "allow",
+        ("peer", "rai_read_history", "*"): "allow",
         ("peer", "rai_raise_objections", "*"): "deny",
         ("peer", "websearch", "anything"): "allow",
         ("peer", "papers_search_papers", "*"): "allow",
@@ -197,16 +191,11 @@ def test_agents_load_and_the_drafts_guard_holds_in_opencodes_own_rules(
         ("critic", "rai_decide_candidate", "*"): "allow",
         ("critic", "rai_trace_citations", "*"): "allow",
         ("critic", "rai_verify_quote", "*"): "allow",
+        ("critic", "rai_list_sessions", "*"): "allow",
+        ("critic", "rai_search_history", "*"): "allow",
+        ("critic", "rai_read_history", "*"): "allow",
         ("critic", "rai_raise_objections", "*"): "allow",
         ("critic", "rai_resolve_objection", "*"): "allow",
-        ("critic", "rai_wrap_session", "*"): "allow",
-        ("critic", "rai_tend_memory", "*"): "deny",
-        ("critic", "rai_read_note", "*"): "allow",
-        ("critic", "rai_search_notes", "*"): "allow",
-        ("critic", "rai_save_note", "*"): "deny",
-        ("critic", "rai_save_notes", "*"): "deny",
-        ("critic", "rai_revise_note", "*"): "deny",
-        ("critic", "rai_set_note_status", "*"): "deny",
         ("critic", "rai_read_candidate", "*"): "allow",
         ("critic", "rai_save_candidate", "*"): "allow",
         ("critic", "rai_save_candidates", "*"): "allow",
@@ -329,25 +318,3 @@ def test_critic_records_an_objection_and_its_dismissal(session_project, agent_ru
     ]
     assert found, "the objection was never registered; did the model call the tool?"
     assert found[0]["status"] == "dismissed", found[0]
-
-
-@pytest.mark.agents
-def test_the_peer_records_a_session_summary_for_the_next_conversation(
-    session_project, agent_run
-):
-    from rai.memory import KnowledgeStore
-
-    agent_run(
-        "peer",
-        "Call wrap_session with agent 'peer', discussed 'wrap test', "
-        "understandings ['wrap understanding'] and left_off 'wrap left off here'. "
-        "Reply DONE.",
-    )
-    found = [
-        s
-        for s in KnowledgeStore(session_project).episodes()
-        if "wrap test" in s["discussed"]
-    ]
-    assert found, "the summary was never recorded; did the model call the tool?"
-    assert found[0]["understandings"] == ["wrap understanding"]
-    assert "wrap left off here" in session_project.brief_path.read_text()

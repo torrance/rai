@@ -681,7 +681,6 @@ def test_deep_read_units_respect_unit_read_workers(project, monkeypatch):
 
     monkeypatch.setattr(dr, "chat_json", reader)
     monkeypatch.setattr(dr, "_toc", lambda store, cite_key: [])
-    monkeypatch.setattr(dr, "source_notes", lambda project, cite_key: [])
     result = dr._deep_read_units(
         project, store, source, "book2024", "question", chosen, [], 3, []
     )
@@ -716,7 +715,6 @@ def test_deep_read_keeps_good_units_when_one_fails(project, monkeypatch):
 
     monkeypatch.setattr(dr, "chat_json", reader)
     monkeypatch.setattr(dr, "_toc", lambda store, cite_key: [])
-    monkeypatch.setattr(dr, "source_notes", lambda project, cite_key: [])
     result = dr._deep_read_units(
         project, store, source, "book2024", "question", _chosen_units(3), [], 3, []
     )
@@ -749,7 +747,6 @@ def test_deep_read_raises_when_all_chosen_units_fail(project, monkeypatch):
 
     monkeypatch.setattr(dr, "chat_json", reader)
     monkeypatch.setattr(dr, "_toc", lambda store, cite_key: [])
-    monkeypatch.setattr(dr, "source_notes", lambda project, cite_key: [])
     with pytest.raises(RuntimeError, match="unit 1 failed"):
         dr._deep_read_units(
             project, store, source, "book2024", "question", _chosen_units(3), [], 3, []

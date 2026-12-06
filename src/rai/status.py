@@ -18,19 +18,12 @@ from .manuscript import (
     manuscript_map_stale_reasons,
     stale_chapter_details,
 )
-from .memory import (
-    CommitmentsStore,
-    KnowledgeStore,
-    NodeLifecycle,
-    citation_needs_verification,
-    knowledge_index_problem,
-)
+from .memory import CommitmentsStore
 from .store import Store, is_metadata_only
-from .tending import pending_tend_plan
 
 
-def _question_warnings(project: Project, nodes: dict) -> list[str]:
-    """Open questions that links cannot rely on, and links to ones that are gone."""
+def _question_warnings(project: Project) -> list[str]:
+    """Open-question tags that cannot be relied on."""
     questions = open_questions(project)
     if not questions:
         return []
@@ -49,17 +42,6 @@ def _question_warnings(project: Project, nodes: dict) -> list[str]:
     duplicates = sorted({qid for qid in ids if ids.count(qid) > 1})
     if duplicates:
         out.append("Open question ids used more than once: " + ", ".join(duplicates))
-    known = {qid.lower() for qid in ids}
-    for node in nodes.values():
-        if node.lifecycle != NodeLifecycle.ACTIVE:
-            continue
-        for label in node.links.get("questions", []):
-            qid = label.split(":", 1)[0].strip().lower()
-            if qid and qid not in known:
-                out.append(
-                    f"{node.id} links to open question {label.split(':', 1)[0]}, "
-                    "which is not in project.md (any more)."
-                )
     return out
 
 
@@ -77,19 +59,12 @@ class Status:
     claims: dict = field(default_factory=dict)
     open_objections: int = 0
     decisions: int = 0
-    active_notes: int = 0
-    deleted_notes: int = 0
-    pending_tend_ops: int = 0
-    notes_citing_missing_sources: list[str] = field(default_factory=list)
-    notes_with_unverified_evidence: list[str] = field(default_factory=list)
-    note_index_problem: str = ""
     unknown_citations: list[str] = field(default_factory=list)
     question_warnings: list[str] = field(default_factory=list)
     ledger_problems: list[str] = field(default_factory=list)
     annotation_count: int = 0
     annotated_sources: int = 0
     annotated_unrecorded: int = 0  # annotated, but the writer set no reading status
-    foreign_memory_files: list[str] = field(default_factory=list)
 
     @property
     def stale_notes(self) -> list[str]:
@@ -176,14 +151,7 @@ def compute(project: Project) -> Status:
             s.unknown_citations = sorted(k for k in cited if k not in known)
         s.open_objections = len(commitments.list_objections(status="unresolved"))
         s.decisions = len(commitments.list_decisions())
-
-        nodes = KnowledgeStore(project).nodes_state(store)
-        s.active_notes = sum(
-            1 for n in nodes.values() if n.lifecycle == NodeLifecycle.ACTIVE
-        )
-        s.deleted_notes = sum(
-            1 for n in nodes.values() if n.lifecycle != NodeLifecycle.ACTIVE
-        )
+        s.question_warnings = _question_warnings(project)
 
         annotated: dict[str, int] = {}
         for row in store.annotations():
@@ -199,43 +167,9 @@ def compute(project: Project) -> Status:
             1 for key in annotated if key not in effective.by_source
         )
 
-        plan = pending_tend_plan(project)
-        if plan is not None:
-            s.pending_tend_ops = sum(
-                1 for op in plan.operations if op.status == "pending"
-            )
-
-        def external(key: str) -> bool:
-            key = key.strip()
-            return key.startswith(("http://", "https://")) or (
-                key[:1].upper() == "C" and key[1:].isdigit()
-            )
-
-        s.notes_citing_missing_sources = sorted(
-            {
-                node.id
-                for node in nodes.values()
-                if node.lifecycle == NodeLifecycle.ACTIVE
-                for key in node.sources
-                if key not in known and not external(key)
-            }
-        )
-        s.notes_with_unverified_evidence = sorted(
-            {
-                node.id
-                for node in nodes.values()
-                if node.lifecycle == NodeLifecycle.ACTIVE
-                and any(citation_needs_verification(c) for c in node.citations)
-            }
-        )
-        s.note_index_problem = knowledge_index_problem(project, store)
-        s.question_warnings = _question_warnings(project, nodes)
         from .memory import ledger_problems
 
         s.ledger_problems = ledger_problems(project)
-        from .memory_render import foreign_files
-
-        s.foreign_memory_files = [project.rel(p) for p in foreign_files(project)]
         return s
     finally:
         store.close()

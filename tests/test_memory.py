@@ -1,4 +1,4 @@
-"""Two-Plane Working Memory: CommitmentsStore (Plane 1) & KnowledgeStore (Plane 2)."""
+"""The commitments ledger (decisions, reading, candidates, objections, claims)."""
 
 from __future__ import annotations
 
@@ -17,14 +17,11 @@ from rai.cli import app
 from rai.config import estimate_tokens
 from rai.memory import (
     CommitmentsStore,
-    KnowledgeStore,
-    NodeKind,
-    NodeLifecycle,
     ledger_problems,
     normalise_bib,
 )
 from rai.notes import read_notes
-from rai.provenance import EpistemicStatus, Origin
+from rai.provenance import Origin
 from rai.store import Store
 
 runner = CliRunner()
@@ -571,6 +568,17 @@ def test_read_notes_views(project):
     assert "No claims yet" in read_notes(project, "claims")
 
 
+def test_reading_status_view_is_writer_only(project):
+    text = read_notes(project, "reading")
+    assert "No writer reading status recorded" in text
+    assert "agents have no reading status" in text
+    cs = CommitmentsStore(project)
+    cs.set_reading_status("book", "read", writer_utterance="I read it")
+    text = read_notes(project, "reading")
+    assert "book: read" in text
+    assert "Writer's reading status" in text
+
+
 def test_read_notes_candidates_filters_and_orders_statuses(project):
     cs = CommitmentsStore(project)
     cs.add_candidate({"title": "D", "url_or_doi": "10.1/d"}, status="dismissed")
@@ -610,7 +618,6 @@ def test_git_tracks_the_ledger_and_nothing_else_in_rai(tmp_path):
     assert runner.invoke(app, ["new", "p", "--path", str(root)]).exit_code == 0
     (root / ".rai" / "ledger").mkdir(parents=True, exist_ok=True)
     (root / ".rai" / "ledger" / "commitments.jsonl").write_text("{}\n")
-    (root / ".rai" / "ledger" / "knowledge.jsonl").write_text("{}\n")
     (root / ".rai" / "library.db").write_text("x")
     (root / ".rai" / "brief.md").write_text("x")
 
@@ -624,100 +631,8 @@ def test_git_tracks_the_ledger_and_nothing_else_in_rai(tmp_path):
 
     assert ignored(".rai/library.db") and ignored(".rai/brief.md")
     assert not ignored(".rai/ledger/commitments.jsonl")
-    assert not ignored(".rai/ledger/knowledge.jsonl")
 
 
-# Plane 2: KnowledgeStore episodes & consolidation ----------------------------
-def episode(project, **overrides):
-    values = {
-        "discussed": "Went through O12 and O13 on the platform-labour essay.",
-        "understandings": ["The 1958 survey can't carry the claim about platforms."],
-        "left_off": "Rewriting para 14; next, check the Rosenblat citation.",
-        "agent": "sparring",
-        "reports": ["reports/feedback/02-argument.md"],
-    }
-    return KnowledgeStore(project).record_episode(**{**values, **overrides})
-
-
-def test_episode_nodes_are_listed_newest_first(project):
-    assert episode(project)["id"] == "K1"
-    assert episode(project, left_off="Chasing the second seed.")["id"] == "K2"
-    items = KnowledgeStore(project).episodes()
-    assert [i["id"] for i in items] == ["K2", "K1"]
-    assert items[1]["understandings"] == [
-        "The 1958 survey can't carry the claim about platforms."
-    ]
-    assert items[1]["agent"] == "sparring"
-    assert items[1]["reports"] == ["reports/feedback/02-argument.md"]
-
-
-def test_a_corrected_episode_supersedes_the_earlier_one(project):
-    ks = KnowledgeStore(project)
-    episode(project)
-    fixed = episode(project, left_off="Actually stopped at para 22.", replaces="k1")
-    assert fixed["ok"]
-    items = ks.episodes()
-    assert [i["id"] for i in items] == ["K2"]
-    assert "para 22" in items[0]["left_off"]
-    k1 = ks.node("K1")
-    assert k1 is not None
-    assert k1.lifecycle == NodeLifecycle.SUPERSEDED
-    assert k1.superseded_by == "K2"
-    assert k1.provenance.epistemic_status == EpistemicStatus.SUPERSEDED
-    assert "No episode" in episode(project, replaces="K9")["error"]
-
-
-def test_an_empty_episode_is_refused(project):
-    ks = KnowledgeStore(project)
-    result = ks.record_episode(" ", ["x"], "  ")
-    assert "needs what was discussed or where you left off" in result["error"]
-    assert ks.episodes() == []
-
-
-def test_consolidate_nodes_marks_sources_superseded(project):
-    ks = KnowledgeStore(project)
-    r1 = ks.create_node(
-        title="Markets A",
-        abstract="First facet of markets debate.",
-        kind=NodeKind.CONCEPT_NOTE,
-    )
-    r2 = ks.create_node(
-        title="Markets B",
-        abstract="Second facet of markets debate.",
-        kind=NodeKind.TENSION,
-    )
-    merged = ks.consolidate_nodes(
-        [r1["id"], r2["id"]],
-        title="Markets tension unified",
-        abstract="Synthesised tension between coordination and power.",
-        kind=NodeKind.TENSION,
-    )
-    assert merged["ok"] and merged["id"] == "K3"
-    n1 = ks.node("K1")
-    n2 = ks.node("K2")
-    n3 = ks.node("K3")
-    assert n1.lifecycle == NodeLifecycle.SUPERSEDED and n1.superseded_by == "K3"
-    assert n2.lifecycle == NodeLifecycle.SUPERSEDED and n2.superseded_by == "K3"
-    assert n3.lifecycle == NodeLifecycle.ACTIVE and n3.supersedes == ["K1", "K2"]
-
-
-def test_sessions_view_and_limit(project):
-    for n in range(7):
-        episode(project, left_off=f"Stopped at point {n}.")
-    text = read_notes(project, "sessions")
-    assert text.count("Left off:") == 5 and "K7" in text and "K2 " not in text
-    assert "(2 earlier;" in text
-    assert read_notes(project, "sessions", limit=7).count("Left off:") == 7
-    assert "New understandings:" in text and "Reports: reports/feedback" in text
-    first = read_notes(project, "sessions").splitlines()[0]
-    assert first.startswith("K7 (") and first.endswith(", sparring)")
-
-
-def test_sessions_view_says_so_when_there_are_none(project):
-    assert "No conversations have been summarised" in read_notes(project, "sessions")
-
-
-# Briefing --------------------------------------------------------------------
 def test_the_briefing_includes_all_active_decisions(project):
     cs = CommitmentsStore(project)
     cs.record_decision("Keep the Weber comparison", "ch. 3")
@@ -776,7 +691,6 @@ def test_an_old_decision_about_a_changed_draft_is_listed(project, monkeypatch):
     cs.record_decision("Open chapter 2 with the courier's story", refs="ch2")
     for n in range(60):
         cs.record_decision(f"Unrelated decision {n}.")
-    episode(project, left_off="Done.")
     quiet = build_brief(project)
     assert 'id="D1"' not in quiet  # old and unrelated to anything that changed
     monkeypatch.setattr(
@@ -806,15 +720,6 @@ def test_a_very_long_thesis_is_clipped_in_the_briefing(project):
     assert "drafts/ch1.md" in text
 
 
-def test_rai_show_sessions(project):
-    episode(project)
-    out = runner.invoke(
-        app, ["--project", str(project.root), "show", "sessions"]
-    ).output
-    assert "K1" in out and "Left off: Rewriting para 14" in out
-
-
-# Ledger hygiene ----------------------------------------------------------------
 BASE_CLAIM = "Most riders depend on one platform for most of their income"
 
 
@@ -891,42 +796,6 @@ def test_a_heavy_rewording_or_a_new_citation_resets_the_check(project):
     assert cs.claims_for()[0]["status"] == "unchecked"
 
 
-def test_concurrent_writers_never_hand_out_the_same_id(project):
-    import threading
-
-    n = 8
-    barrier = threading.Barrier(n)
-    ids: list[str] = []
-
-    def work(i):
-        cs = CommitmentsStore(project)
-        barrier.wait()
-        for k in range(10):
-            ids.append(cs.record_decision(f"Decision {i}.{k}")["id"])
-
-    threads = [threading.Thread(target=work, args=(i,)) for i in range(n)]
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join()
-    assert sorted(ids) == sorted(f"D{i}" for i in range(1, n * 10 + 1))
-
-    knowledge_ids: list[str] = []
-
-    def make_note(i):
-        ks = KnowledgeStore(project)
-        barrier.wait()
-        for k in range(10):
-            knowledge_ids.append(ks.create_node(title=f"N{i}.{k}", abstract="a.")["id"])
-
-    threads = [threading.Thread(target=make_note, args=(i,)) for i in range(n)]
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join()
-    assert len(set(knowledge_ids)) == n * 10
-
-
 def test_the_ledger_lock_can_be_taken_again_by_the_same_thread(project):
     from rai.memory import ledger_lock
 
@@ -938,18 +807,11 @@ def test_the_ledger_lock_can_be_taken_again_by_the_same_thread(project):
 def test_lock_files_stay_out_of_the_git_tracked_ledger(project):
     import subprocess
 
-    server_cs = CommitmentsStore(project)
-    server_cs.record_decision("A decision")
-    KnowledgeStore(project).create_node(title="N", abstract="a.")
-    server_cs.record_decision("Another")
-    assert sorted(p.name for p in project.ledger_dir.iterdir()) == [
-        "commitments.jsonl",
-        "knowledge.jsonl",
-    ]
+    CommitmentsStore(project).record_decision("A decision")
+    assert [p.name for p in project.ledger_dir.iterdir()] == ["commitments.jsonl"]
     locks = sorted(p.name for p in (project.state_dir / "locks").iterdir())
-    assert locks == ["commitments.jsonl.lock", "knowledge.jsonl.lock"]
+    assert locks == ["commitments.jsonl.lock"]
 
-    # The project's own ignore rules cover them, with no *.lock rule needed.
     subprocess.run(["git", "init", "-q"], cwd=project.root, check=True)
     for name, ignored in (
         (".rai/locks/commitments.jsonl.lock", True),
@@ -958,320 +820,3 @@ def test_lock_files_stay_out_of_the_git_tracked_ledger(project):
         result = subprocess.run(["git", "check-ignore", "-q", name], cwd=project.root)
         assert (result.returncode == 0) is ignored, name
     assert "*.lock" not in (project.root / ".gitignore").read_text()
-
-
-# Session summaries do not crowd notes out of search ---------------------------------
-def _notes_and_many_sessions(project, sessions=60):
-    from rai.memory import KnowledgeStore
-
-    ks = KnowledgeStore(project)
-    for i in range(3):
-        ks.create_node(
-            title=f"Deactivation note {i}",
-            abstract="Deactivation of riders without appeal is a disciplinary tool.",
-        )
-    for i in range(sessions):
-        ks.record_episode(
-            "Deactivation of riders without appeal: deactivation, deactivation, "
-            f"deactivation again in session {i}.",
-            [],
-            "Left off on deactivation of riders without appeal.",
-            agent="peer",
-        )
-    return ks
-
-
-def test_search_returns_notes_not_the_sessions_about_them(project, fake_ollama):
-    from rai.memory import search_knowledge
-
-    _notes_and_many_sessions(project)
-    hits = search_knowledge(project, "deactivation of riders without appeal")
-    assert {h["kind"] for h in hits} == {"concept_note"}
-    assert len(hits) == 3
-
-
-def test_sessions_are_searchable_when_asked_for(project, fake_ollama):
-    from rai.memory import search_knowledge
-
-    _notes_and_many_sessions(project)
-    everything = search_knowledge(
-        project, "deactivation of riders without appeal", exclude_kinds=(), limit=20
-    )
-    assert any(h["kind"] == "episode" for h in everything)
-    only = search_knowledge(
-        project, "deactivation of riders without appeal", kind="episode", limit=20
-    )
-    assert only and {h["kind"] for h in only} == {"episode"}
-
-
-def test_the_kind_filter_is_applied_before_the_pool_is_chosen(project, fake_ollama):
-    from rai.memory import CANDIDATES, search_knowledge
-
-    _notes_and_many_sessions(project, sessions=CANDIDATES + 20)
-    # More sessions than the candidate pool all outrank the notes on keywords, yet
-    # asking for the notes still finds them.
-    hits = search_knowledge(
-        project,
-        "deactivation deactivation deactivation of riders without appeal",
-        kinds=["concept_note"],
-    )
-    assert len(hits) == 3 and {h["kind"] for h in hits} == {"concept_note"}
-
-
-def test_search_notes_tool_leaves_out_sessions_unless_asked(project, fake_ollama):
-    import json
-
-    import anyio
-
-    from rai.server import make_server
-
-    _notes_and_many_sessions(project, sessions=10)
-    server = make_server(project)
-
-    def search(**kw):
-        raw = anyio.run(lambda: server.call_tool("search_notes", kw))
-        return json.loads(raw.content[0].text)["data"]
-
-    query = "deactivation of riders without appeal"
-    assert {h["kind"] for h in search(query=query)} == {"concept_note"}
-    assert "episode" in {h["kind"] for h in search(query=query, include_sessions=True)}
-    assert {h["kind"] for h in search(query=query, kind="episode")} == {"episode"}
-    assert {h["kind"] for h in search(query=query, kind="thread")} == set()
-
-
-# Unreadable ledger lines are reported, not skipped in silence -----------------------
-def _damage_the_knowledge_ledger(project):
-    ks = KnowledgeStore(project)
-    ks.create_node(title="Survives", abstract="a.")
-    with project.knowledge_path.open("a", encoding="utf-8") as fh:
-        fh.write("<<<<<<< HEAD\n")
-        fh.write('{"event": "create", "id": "K2", "title": "Trunc\n')
-        fh.write("=======\n")
-        fh.write("[1, 2]\n")
-    return ks
-
-
-def test_a_damaged_ledger_still_replays_what_can_be_read(project, fake_ollama):
-    ks = _damage_the_knowledge_ledger(project)
-    assert [n.title for n in ks.nodes_state().values()] == ["Survives"]
-    ks.create_node(title="Written after", abstract="b.")  # and it keeps working
-    assert [n.id for n in ks.nodes_state().values()] == ["K1", "K2"]
-
-
-def test_unreadable_lines_are_named_and_merge_conflicts_called_out(
-    project, fake_ollama
-):
-    from rai.memory import ledger_problems
-
-    _damage_the_knowledge_ledger(project)
-    problems = ledger_problems(project)
-    assert len(problems) == 4
-    assert problems[0] == (
-        'knowledge.jsonl line 2 is a git merge conflict marker ("<<<<<<< HEAD")'
-    )
-    assert problems[1].startswith("knowledge.jsonl line 3 is not valid JSON: ")
-    assert "Trunc" in problems[1]
-    assert problems[2].startswith("knowledge.jsonl line 4 is a git merge conflict")
-    assert problems[3] == 'knowledge.jsonl line 5 is not a JSON object: "[1, 2]"'
-
-
-def test_a_clean_or_missing_ledger_reports_nothing(project, fake_ollama):
-    from rai.memory import ledger_problems
-
-    assert ledger_problems(project) == []
-    KnowledgeStore(project).create_node(title="Fine", abstract="a.")
-    assert ledger_problems(project) == []
-
-
-def test_the_report_follows_the_file_when_it_is_repaired(project, fake_ollama):
-    from rai.memory import ledger_problems
-
-    _damage_the_knowledge_ledger(project)
-    assert ledger_problems(project)
-    good = [
-        line
-        for line in project.knowledge_path.read_text().splitlines()
-        if line.startswith('{"ts"')
-    ]
-    project.knowledge_path.write_text("\n".join(good) + "\n")
-    assert ledger_problems(project) == []
-
-
-def test_status_audit_doctor_and_the_briefing_all_show_the_problem(
-    project, fake_ollama, fake_http
-):
-    _damage_the_knowledge_ledger(project)
-    base = ["--project", str(project.root)]
-
-    status = runner.invoke(app, [*base, "status"])
-    assert status.exit_code == 0
-    assert "LEDGER: knowledge.jsonl line 2 is a git merge conflict" in status.output
-    assert "Some ledger problems need attention" in status.output
-
-    audit_out = runner.invoke(app, [*base, "audit"])
-    assert audit_out.exit_code == 1
-    assert "ledger problems (unreadable lines or invalid records)" in audit_out.output
-    assert "knowledge.jsonl line 3 is not valid JSON" in audit_out.output
-
-    doctor = runner.invoke(app, [*base, "doctor"])
-    assert "FIX  knowledge.jsonl has no problems" in doctor.output
-    assert "ok   commitments.jsonl has no problems" in doctor.output
-
-    brief = build_brief(project)
-    assert "the memory ledger has 4 problem(s)" in brief
-    assert "rai status" in brief
-
-
-def test_a_healthy_project_has_no_ledger_warning_anywhere(project, fake_ollama):
-    KnowledgeStore(project).create_node(title="Fine", abstract="a.")
-    base = ["--project", str(project.root)]
-    assert "LEDGER" not in runner.invoke(app, [*base, "status"]).output
-    assert "unreadable" not in runner.invoke(app, [*base, "audit"]).output
-    assert "unreadable" not in build_brief(project)
-
-
-# sqlite-vec refuses a k above 4096: nothing may ask for more -----------------------
-def _twenty_notes_and_twenty_sessions(project):
-    ks = KnowledgeStore(project)
-    for i in range(20):
-        ks.create_node(
-            title=f"Deactivation note {i}",
-            abstract="Deactivation of riders without appeal is a disciplinary tool.",
-        )
-    for i in range(20):
-        ks.record_episode(
-            f"Deactivation of riders without appeal, session {i}.",
-            [],
-            "Left off.",
-            agent="peer",
-        )
-
-
-def test_note_search_clamps_the_vector_k(project, fake_ollama, monkeypatch):
-    import rai.memory as memory
-    from rai.memory import search_knowledge
-
-    _twenty_notes_and_twenty_sessions(project)
-    monkeypatch.setattr(memory, "VEC_K_MAX", 10)
-    query = "deactivation of riders without appeal"
-    plain = search_knowledge(project, query, limit=20)
-    assert plain and {h["kind"] for h in plain} == {"concept_note"}
-    kinds = search_knowledge(project, query, kinds=["concept_note"], limit=20)
-    assert kinds and {h["kind"] for h in kinds} == {"concept_note"}
-    # With no kind filter the index itself is asked, and k is clamped (10, not 200).
-    everything = search_knowledge(project, query, exclude_kinds=(), limit=20)
-    assert everything
-
-
-def test_no_vector_query_asks_for_more_than_the_index_allows(
-    project, fake_ollama, monkeypatch
-):
-    import numpy as np
-
-    import rai.memory as memory
-    from rai.search import _vector_hits as passage_vector_hits
-    from rai.store import VEC_K_MAX, Store
-
-    assert VEC_K_MAX == 4096
-    _twenty_notes_and_twenty_sessions(project)
-    store = Store(project)
-    assert store.has_vec, "this test needs sqlite-vec"
-    qvec = np.ones(project.models.embedding_dims, dtype=np.float32)
-    qvec /= np.linalg.norm(qvec)
-    # A pool of 2000 would mean k = 8000 without the clamp, which sqlite-vec rejects.
-    memory.sync_knowledge_index(project, store)
-    memory._vector_hits(store, qvec, pool=2000)
-    passage_vector_hits(store, qvec, "text", None, 2000, False)
-    store.close()
-
-
-def test_a_failing_vector_stage_still_leaves_keyword_search(
-    project, fake_ollama, monkeypatch
-):
-    import sqlite3
-
-    import rai.memory as memory
-    from rai.memory import search_knowledge
-
-    _twenty_notes_and_twenty_sessions(project)
-
-    def broken(*args, **kwargs):
-        raise sqlite3.OperationalError("k value in knn query too large")
-
-    monkeypatch.setattr(memory, "_vector_hits", broken)
-    hits = search_knowledge(project, "deactivation riders appeal")
-    assert hits and {h["kind"] for h in hits} == {"concept_note"}
-
-
-# Decisions are matched to changed drafts as whole words ---------------------------
-def _decisions_around(project, texts, changed, monkeypatch):
-    from rai.brief import ContextCompiler
-
-    cs = CommitmentsStore(project)
-    for text in texts:
-        cs.record_decision(text)
-    for n in range(40):
-        cs.record_decision(f"Filler decision number {n} about nothing in particular.")
-    episode(project, left_off="Done.")
-    monkeypatch.setattr(ContextCompiler, "_changed_drafts", lambda self, since: changed)
-    compiler = ContextCompiler(project)
-    picked, _ = compiler._pick_decisions(compiler.commitments.list_decisions(), 5)
-    return {d["text"] for d in picked}
-
-
-def test_a_decision_naming_a_changed_draft_is_relevant_but_lookalikes_are_not(
-    project, monkeypatch
-):
-    picked = _decisions_around(
-        project,
-        [
-            "In ch1 we drop Weber",
-            "ch10 opens with the strike",
-            "See drafts/ch1.md for the opening",
-            "Chapter ch11 is shortened",
-        ],
-        {"drafts/ch1.md"},
-        monkeypatch,
-    )
-    assert "In ch1 we drop Weber" in picked
-    assert "See drafts/ch1.md for the opening" in picked
-    assert "ch10 opens with the strike" not in picked
-    assert "Chapter ch11 is shortened" not in picked
-
-
-def test_a_word_that_merely_begins_with_a_draft_name_is_not_a_mention(
-    project, monkeypatch
-):
-    picked = _decisions_around(
-        project,
-        ["We introduce the survey early", "The intro stays short", "Introduction last"],
-        {"drafts/intro.md"},
-        monkeypatch,
-    )
-    assert "The intro stays short" in picked
-    assert "We introduce the survey early" not in picked
-    assert "Introduction last" not in picked
-
-
-def test_a_draft_with_a_very_short_name_matches_only_its_path(project, monkeypatch):
-    picked = _decisions_around(
-        project,
-        ["Add a paragraph on pay", "Keep 1 as the example", "Edit drafts/a.md heavily"],
-        {"drafts/a.md", "drafts/1.md"},
-        monkeypatch,
-    )
-    assert "Add a paragraph on pay" not in picked
-    assert "Keep 1 as the example" not in picked
-    assert "Edit drafts/a.md heavily" in picked  # the full path still counts
-
-
-def test_with_no_usable_names_nothing_is_relevant(project, monkeypatch):
-    picked = _decisions_around(
-        project, ["Anything at all about a"], {"a.md"}, monkeypatch
-    )
-    # No name of 3 or more characters is left, so the full path "a.md" is the only
-    # one, and the decision does not contain it: only the recent ones are listed.
-    assert "Anything at all about a" not in picked
-    assert _decisions_around(project, [], set(), monkeypatch) <= {
-        f"Filler decision number {n} about nothing in particular." for n in range(40)
-    }

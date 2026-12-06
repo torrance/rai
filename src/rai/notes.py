@@ -1,4 +1,4 @@
-"""Read-only views of the project's internal notes and memory planes.
+"""Read-only views of the project's internal records.
 
 Used by the ``read_notes`` tool (so agents never touch ``.rai/`` directly) and
 by ``rai show`` (so you can look whenever you're curious).
@@ -11,17 +11,8 @@ from pathlib import Path
 
 from . import pairings as pairings_view
 from .config import Project
-from .memory import (
-    CommitmentsStore,
-    KnowledgeNode,
-    KnowledgeStore,
-    NodeKind,
-    NodeLifecycle,
-    citation_needs_verification,
-    draft_rel,
-)
+from .memory import CommitmentsStore, draft_rel
 from .store import Store, authors_list, is_metadata_only
-from .tending import format_tend_plan, pending_tend_plan
 
 WHAT = {
     "brief": "the short summary of the whole project",
@@ -37,12 +28,9 @@ WHAT = {
         "your shortlist, maybe pile, works read and dismissed, with library "
         "markers and possible library matches"
     ),
-    "sessions": "past conversations: what was discussed, understood, where it stopped",
-    "notes": "knowledge nodes: durable, revisable synthesis recorded over time",
-    "note": "one knowledge node in full (note_id=), with evidence and links",
+    "sessions": "past conversations, newest first, with their dates and digests",
     "annotations": "the writer's own Zotero highlights, comments and notes (source=)",
-    "pairings": "library sources already cited together in notes, claims or reports",
-    "pending_tend": "staged sleep-time tending proposals waiting for writer approval",
+    "pairings": "library sources already cited together in claims or reports",
 }
 NOT_BUILT = "Not built yet. Run `rai refresh`."
 
@@ -76,39 +64,26 @@ def _objections(items: list[dict]) -> str:
 
 
 def _sessions(project: Project, limit: int) -> str:
-    items = KnowledgeStore(project).episodes()
-    if not items:
-        return "No conversations have been summarised yet (the writer runs /wrap)."
-    shown = items[: limit or 5]
+    from .history_index import list_sessions
+
+    data = list_sessions(project, limit=limit or 5)
+    if not data["sessions"]:
+        return "No sessions in the history yet."
     out = []
-    for item in shown:
-        if item.get("rollup"):
-            out.append(
-                f"{item['id']} (roll-up, {item['month']}; originals are superseded "
-                "but readable)\n"
-                + "\n".join(f"  {line}" for line in item["body"].splitlines())
-            )
-            continue
-        who = f", {item['agent']}" if item["agent"] else ""
-        lines = [f"{item['id']} ({item['date']}{who})"]
-        if item["title"] and not item["title"].startswith("Session "):
-            lines.append(f"  Title: {item['title']}")
-        if item.get("session"):
-            inferred = " (inferred)" if item.get("session_inferred") else ""
-            lines.append(f"  Session: {item['session']}{inferred}")
-        lines.append(f"  Discussed: {item['discussed'] or '-'}")
-        if item["understandings"]:
-            lines.append("  New understandings:")
-            lines += [f"    - {u}" for u in item["understandings"]]
-        lines.append(f"  Left off: {item['left_off'] or '-'}")
-        if item["reports"]:
-            lines.append(f"  Reports: {', '.join(item['reports'])}")
-        if item.get("notes"):
-            lines.append(f"  Nodes: {', '.join(item['notes'])}")
-        out.append("\n".join(lines))
-    if len(items) > len(shown):
+    for item in data["sessions"]:
+        agents = ", ".join(item["agents"]) or "no named agent"
+        line = (
+            f"{item['session']} ({item['first_date']}..{item['last_date']}, "
+            f"{agents}; {item['turns']} turns; digest {item['digest']}) "
+            f"{item['title']}"
+        )
+        if item["summary"]:
+            line += f"\n  {item['summary']}"
+        out.append(line)
+    if data["total"] > len(data["sessions"]):
         out.append(
-            f"({len(items) - len(shown)} earlier; `rai show sessions --limit N`)"
+            f"({data['total'] - len(data['sessions'])} earlier; "
+            "`rai show sessions --limit N`)"
         )
     return "\n\n".join(out)
 
@@ -195,190 +170,6 @@ def _sources(project: Project) -> str:
         store.close()
 
 
-def _notes_survey(
-    project: Project, status: str, limit: int, source: str = "", kind: str = ""
-) -> str:
-    lc = status.strip().lower()
-    if lc == "deleted":
-        # Support archived + superseded view cleanly.
-        lc_filter = ""
-    elif lc in {"", "active", "superseded", "archived", "all"}:
-        lc_filter = lc or "active"
-    else:
-        return "status for notes must be active, superseded, archived, deleted or all."
-
-    ks = KnowledgeStore(project)
-    if lc == "deleted":
-        items = [
-            n
-            for n in ks.list_nodes(lifecycle="all", source=source)
-            if n.lifecycle != NodeLifecycle.ACTIVE
-        ]
-    else:
-        items = ks.list_nodes(lifecycle=lc_filter, source=source)
-
-    # Session summaries pile up, and would crowd durable notes out of the
-    # survey. They stay available as kind="episode", status="all", or via
-    # read_notes("sessions").
-    kind_filter = kind.strip().lower()
-    n_episodes = sum(1 for n in items if n.kind == NodeKind.EPISODE)
-    if kind_filter:
-        items = [n for n in items if n.kind.value == kind_filter]
-    elif lc != "all":
-        items = [n for n in items if n.kind != NodeKind.EPISODE]
-        if not items and n_episodes:
-            return (
-                f"No durable notes yet. {n_episodes} session summar"
-                f"{'y' if n_episodes == 1 else 'ies'} exist: "
-                'read_notes("sessions").'
-            )
-
-    if not items:
-        if lc in {"deleted", "archived", "superseded"}:
-            return f"No {lc} knowledge nodes."
-        if source:
-            return f"No knowledge nodes cite {source!r}."
-        return "No knowledge nodes yet. `/wrap` and `rai tend` build them over time."
-
-    shown = items[: limit or 20]
-    out = []
-    for node in shown:
-        marker = (
-            ""
-            if node.lifecycle == NodeLifecycle.ACTIVE
-            else f" [{node.lifecycle.value}]"
-        )
-        yours = "  (writer's)" if node.provenance.voice == "writer" else ""
-        lines = [
-            f"{node.id} ({node.kind.value}){marker}{yours}  {node.title}",
-            f"    {node.abstract}",
-        ]
-        if node.sources:
-            lines.append(f"    Sources: {', '.join(node.sources)}")
-        if node.citations:
-            unverified = sum(
-                1 for entry in node.citations if citation_needs_verification(entry)
-            )
-            detail = f"    Evidence: {len(node.citations)}"
-            if unverified:
-                detail += f" ({unverified} unverified)"
-            lines.append(detail)
-        lines.append(f"    Revised: {node.revised}")
-        out.append("\n".join(lines))
-    if len(items) > len(shown):
-        out.append(f'({len(items) - len(shown)} more; read_notes("notes", limit=N))')
-    return "\n\n".join(out)
-
-
-def _node_evidence(node: KnowledgeNode) -> str:
-    lines = []
-    for entry in node.citations:
-        key = entry.cite_key or entry.source_key
-        location = entry.loc
-        line = f"  - [@{key}, {location}]" if location else f"  - [@{key}]"
-        if entry.quote:
-            line += f' "{entry.quote}"'
-        if entry.match_note == "unverified" and not entry.quote:
-            line += " (quote dropped)"
-        elif entry.match_note:
-            line += f" ({entry.match_note})"
-        lines.append(line)
-    return "\n".join(lines)
-
-
-def _node_links(node: KnowledgeNode) -> str:
-    parts = []
-    for key in ("nodes", "decisions", "anchors", "questions"):
-        values = node.links.get(key) or []
-        if values:
-            parts.append(f"{key} {', '.join(values)}")
-    return "; ".join(parts)
-
-
-def _node_author_line(node: KnowledgeNode) -> str:
-    """Whose note this is: the writer's words, or an agent's synthesis."""
-    if node.provenance.voice == "writer":
-        line = "Author: the writer (voice=writer)"
-        if node.writer_utterance:
-            line += f'; their words: "{node.writer_utterance}"'
-        if node.recorded_by:
-            line += f"; recorded by {node.recorded_by}"
-        if node.contributors:
-            line += f"; added to by {', '.join(node.contributors)}"
-        return line
-    if node.confirmed_by_writer:
-        said = ""
-        if node.writer_utterance:
-            said = f'; they said: "{node.writer_utterance}"'
-        return (
-            f"Author: {node.author} (agent synthesis, reviewed by the writer, "
-            f"not their words{said})"
-        )
-    return f"Author: {node.author} (agent synthesis, not the writer's words)"
-
-
-def read_note(project: Project, note_id: str, include_deleted: bool = False) -> str:
-    node = KnowledgeStore(project).node(note_id)
-    if node is None:
-        return f"No note {note_id!r}."
-    if node.lifecycle != NodeLifecycle.ACTIVE and not include_deleted:
-        extra = (
-            f"superseded by {node.superseded_by}"
-            if node.superseded_by
-            else node.lifecycle.value
-        )
-        return (
-            f"{node.id} is {node.lifecycle.value} ({extra}). "
-            "It remains in the ledger as history; read it with "
-            "include_deleted=True. Inactive nodes cannot be revised or reactivated."
-        )
-    marker = (
-        "" if node.lifecycle == NodeLifecycle.ACTIVE else f" [{node.lifecycle.value}]"
-    )
-    lines = [
-        f"{node.id} ({node.kind.value}){marker}",
-        f"Title: {node.title}",
-        f"Abstract: {node.abstract}",
-    ]
-    lines.append(_node_author_line(node))
-    if node.body:
-        lines += ["Body:", node.body]
-    lines.append("Sources: " + (", ".join(node.sources) if node.sources else "-"))
-    if node.citations:
-        lines += ["Evidence:", _node_evidence(node)]
-    if links := _node_links(node):
-        lines.append(f"Links: {links}")
-    if node.supersedes:
-        lines.append(f"Supersedes: {', '.join(node.supersedes)}")
-    if node.superseded_by:
-        lines.append(f"Superseded by: {node.superseded_by}")
-    lines.append(f"Created: {node.created}; Revised: {node.revised}")
-    if node.archived_at:
-        lines.append(f"Archived: {node.archived_at}")
-        if node.archive_note:
-            lines.append(f"Archive note: {node.archive_note}")
-    return "\n".join(lines)
-
-
-def note_history_text(project: Project, note_id: str) -> str:
-    events = KnowledgeStore(project).node_history(note_id)
-    if not events:
-        return f"No note {note_id!r}."
-    out = []
-    for event in events:
-        line = f"{event['ts'][:16]} {event['event']}"
-        if event.get("title"):
-            line += f": {event['title']}"
-        if event.get("by"):
-            line += f" -> {event['by']}"
-        if event.get("changed"):
-            line += f" ({', '.join(event['changed'])})"
-        if event.get("note"):
-            line += f" - {event['note']}"
-        out.append(line)
-    return "\n".join(out)
-
-
 def annotation_dicts(store: Store, source_id: int | None = None) -> list[dict]:
     return [
         {
@@ -430,9 +221,8 @@ def _pairings(project: Project, limit: int) -> str:
     items = pairings_view.build_pairings(project)
     if not items:
         return (
-            "No source pairings are evidenced yet. A pairing comes from a knowledge "
-            "node, a cited claim or a report paragraph that puts two library "
-            "sources together."
+            "No source pairings are evidenced yet. A pairing comes from a cited "
+            "claim or a report paragraph that puts two library sources together."
         )
     shown = items[: pairings_view.resolve_limit(limit)]
     out = []
@@ -452,10 +242,7 @@ def read_notes(
     file: str = "",
     status: str = "",
     limit: int = 0,
-    note_id: str = "",
-    include_deleted: bool = False,
     source: str = "",
-    kind: str = "",
 ) -> str:
     key = what.strip().lower().replace("-", "_").replace(" ", "_")
     commitments = CommitmentsStore(project)
@@ -644,18 +431,9 @@ def read_notes(
         return "\n".join(lines)
     if key == "sessions":
         return _sessions(project, limit)
-    if key == "notes":
-        return _notes_survey(project, status, limit, source, kind)
-    if key == "note":
-        target = (note_id or file).strip()
-        if not target:
-            return "note needs note_id= (for example K7)."
-        return read_note(project, target, include_deleted)
     if key == "annotations":
         return _annotations(project, source, limit)
     if key == "pairings":
         return _pairings(project, limit)
-    if key == "pending_tend":
-        return format_tend_plan(pending_tend_plan(project))
     options = ", ".join(WHAT)
     return f"Unknown notes {what!r}. Choose one of: {options}."

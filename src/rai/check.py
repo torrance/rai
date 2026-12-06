@@ -1,4 +1,4 @@
-"""Verify every cited quotation in the project's reports, cards, and notes."""
+"""Verify every cited quotation in the project's reports and source cards."""
 
 from __future__ import annotations
 
@@ -8,7 +8,6 @@ from pathlib import Path
 
 from .cards import read_json
 from .config import Project
-from .memory import KnowledgeStore
 from .store import Store, is_metadata_only
 from .verify import verify_quote
 
@@ -42,35 +41,6 @@ def _check(store: Store, file: str, key: str, loc: str, quote: str) -> QuoteChec
     return QuoteCheck(file, key, loc, quote, result["status"], detail)
 
 
-def check_note_quotes(
-    project: Project, store: Store, include_deleted: bool = False
-) -> list[QuoteCheck]:
-    """Verify quotations stored in knowledge nodes."""
-    results: list[QuoteCheck] = []
-    lifecycle = "all" if include_deleted else "active"
-    for node in KnowledgeStore(project).list_nodes(lifecycle=lifecycle, store=store):
-        for cit in node.citations:
-            quote = cit.quote.strip()
-            if not quote:
-                continue
-            key = cit.cite_key or cit.source_key
-            loc = cit.loc
-            if store.source(key) is None and store.source(cit.source_key) is None:
-                results.append(
-                    QuoteCheck(
-                        f"node {node.id}",
-                        key,
-                        loc,
-                        quote,
-                        "unverified",
-                        "source is not in the library",
-                    )
-                )
-                continue
-            results.append(_check(store, f"node {node.id}", key, loc, quote))
-    return results
-
-
 def check_card_quotes(project: Project, store: Store) -> list[QuoteCheck]:
     """Verify quotations directly from canonical source-card JSON records."""
     results: list[QuoteCheck] = []
@@ -91,11 +61,7 @@ def check_card_quotes(project: Project, store: Store) -> list[QuoteCheck]:
     return results
 
 
-def check_quotes(
-    project: Project,
-    paths: list[Path] | None = None,
-    include_deleted: bool = False,
-) -> list[QuoteCheck]:
+def check_quotes(project: Project, paths: list[Path] | None = None) -> list[QuoteCheck]:
     store = Store(project)
     results: list[QuoteCheck] = []
     try:
@@ -114,7 +80,6 @@ def check_quotes(
                 )
         if paths is None:
             results += check_card_quotes(project, store)
-            results += check_note_quotes(project, store, include_deleted)
     finally:
         store.close()
     return results

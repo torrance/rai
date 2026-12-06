@@ -600,10 +600,5 @@ def reembed(project: Project, say: Callable[[str], None] = print) -> int:
         store.set_meta("embed_ref", str(ref))
         store.set_meta("embed_dims", str(project.models.embedding_dims))
         store.set_meta("embed_doc_template", project.models.document_template)
-        # Knowledge nodes use the same embedding setup; rebuild their derived
-        # index here so `rai ingest --reembed` leaves nothing stale behind.
-        from .memory import sync_knowledge_index
-
-        sync_knowledge_index(project, store, rebuild=True)
     store.close()
     return len(rows)
