@@ -212,7 +212,8 @@ def _sync_turns(project: Project, store: Store, handle: str) -> None:
     existing = {
         (int(row["turn"]), int(row["part"])): row
         for row in store.conn.execute(
-            "SELECT rowid, turn, part, embed_hash FROM history_turns WHERE session=?",
+            "SELECT rowid, turn, part, ts, embed_hash FROM history_turns "
+            "WHERE session=?",
             (handle,),
         )
     }
@@ -244,6 +245,10 @@ def _sync_turns(project: Project, store: Store, handle: str) -> None:
                         "DELETE FROM history_turns_vec WHERE rowid=?", (rowid,)
                     )
                 _set_turn_fts(store, rowid, text)
+            elif str(row["ts"]) != ts:
+                store.conn.execute(
+                    "UPDATE history_turns SET ts=? WHERE rowid=?", (ts, rowid)
+                )
     store.set_meta(meta_key, sig)
 
 

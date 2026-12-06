@@ -466,6 +466,40 @@ def test_read_history_caps_the_window(project, fake_ollama, monkeypatch):
     assert "from_turn=41" in result["warning"]
 
 
+def test_sync_index_updates_timestamps_without_reembedding(
+    project, fake_ollama, monkeypatch
+):
+    from rai.store import Store
+
+    created = datetime(2026, 1, 1, 9, tzinfo=UTC)
+    data = export(user("The riders described deactivation.", ms(created)), sid="ses_a")
+    fake_open_code(monkeypatch, [session("ses_a", created, created)], {"ses_a": data})
+    ingest_sessions(project)
+    store = Store(project)
+    try:
+        history_index.sync_history_index(project, store, embed=True)
+    finally:
+        store.close()
+
+    turns = read_turns(project, "S1")
+    turns[0].ts = "2026-02-02T10:00:00+00:00"
+    turn_path(project, "S1").write_text(
+        "".join(json.dumps(turn.to_json()) + "\n" for turn in turns),
+        encoding="utf-8",
+    )
+    store = Store(project)
+    try:
+        history_index.sync_history_index(project, store, embed=False)
+        row = store.conn.execute(
+            "SELECT ts, embedding FROM history_turns WHERE session='S1'"
+        ).fetchone()
+    finally:
+        store.close()
+
+    assert row["ts"].startswith("2026-02-02")
+    assert row["embedding"] is not None
+
+
 def test_digest_validation_drops_unverifiable_claims(project, monkeypatch):
     created = datetime(2026, 1, 1, 9, tzinfo=UTC)
     data = export(
