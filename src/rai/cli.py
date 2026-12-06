@@ -588,11 +588,14 @@ def status() -> None:
         say(f"{s.sources} sources indexed")
     for key, st, detail in s.flagged:
         typer.secho(f"  flagged {key} [{st}]: {detail}", fg="yellow")
-    if s.stale_notes:
-        typer.secho("Stale summaries: " + ", ".join(s.stale_notes_detail), fg="yellow")
+    if s.stale_summaries:
+        typer.secho(
+            "Stale card, note or map summaries: " + ", ".join(s.stale_summary_detail),
+            fg="yellow",
+        )
         say("  run `rai refresh`")
     else:
-        say("All summaries current.")
+        say("Card, note and map summaries: current.")
     c = s.claims
     say(f"Claims: {c.get('total', 0)} " + str(c.get("by_status", {})))
     say(f"Unresolved objections: {s.open_objections}; decisions: {s.decisions}")

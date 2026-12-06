@@ -825,11 +825,13 @@ def test_staleness_names_a_missing_build_record(project):
 
 
 def test_stale_summary_keeps_items_whole_and_counts_the_rest():
+    assert _stale_summary(Status()) == "All card, note and map summaries are current."
     status = Status(
         stale_cards=[f"k{i}" for i in range(20)],
         stale_reasons={f"card:k{i}": ["source file changed"] for i in range(20)},
     )
     line = _stale_summary(status)
+    assert line.startswith("STALE CARD, NOTE OR MAP SUMMARIES")
     assert "card:k0 (source file changed)" in line
     assert "card:k19" not in line
     assert "more; see `rai status`" in line
@@ -982,8 +984,8 @@ def test_prompt_version_invalidates_every_generated_note(project, scripted):
     assert "prompt version changed" in status.stale_reasons["corpus map"]
     assert "prompt version changed" in status.stale_reasons["manuscript map"]
     assert "a chapter note is stale" in status.stale_reasons["manuscript map"]
-    assert set(status.stale_reasons) == set(status.stale_notes)
-    assert all(status.stale_reasons[label] for label in status.stale_notes)
+    assert set(status.stale_reasons) == set(status.stale_summaries)
+    assert all(status.stale_reasons[label] for label in status.stale_summaries)
 
     # Rebuilding must actually call the model, not reuse the cached relevance.
     STAGES.clear()

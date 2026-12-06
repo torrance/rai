@@ -67,7 +67,7 @@ class Status:
     annotated_unrecorded: int = 0  # annotated, but the writer set no reading status
 
     @property
-    def stale_notes(self) -> list[str]:
+    def stale_summaries(self) -> list[str]:
         out = [f"card:{k}" for k in self.stale_cards]
         out += [f"project note:{k}" for k in self.stale_project_notes]
         out += [f"chapter note:{c}" for c in self.stale_chapters]
@@ -78,10 +78,10 @@ class Status:
         return out
 
     @property
-    def stale_notes_detail(self) -> list[str]:
+    def stale_summary_detail(self) -> list[str]:
         """Stale labels with the reason each is stale, for the brief/status."""
         out = []
-        for label in self.stale_notes:
+        for label in self.stale_summaries:
             reasons = self.stale_reasons.get(label, [])
             out.append(label + (f" ({'; '.join(reasons)})" if reasons else ""))
         return out
