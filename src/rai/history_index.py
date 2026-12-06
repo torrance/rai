@@ -818,10 +818,22 @@ def read_history(
         return {"error": f"Could not read {handle}: {exc}"}
 
     if from_turn <= 0 and to_turn <= 0:
-        digest = digest_body(read_digest(project, handle))
-        result: dict[str, Any] = {"digest": digest}
-        if digest is not None:
+        data = read_digest(project, handle)
+        last = turns[-1].turn if turns else 0
+        result: dict[str, Any] = {}
+        if data is not None and turns and digest_covers(data, last):
+            result["digest"] = digest_body(data)
             result["digest_note"] = DIGEST_NOTE
+        else:
+            result["digest"] = None
+            if last:
+                result["digest_note"] = (
+                    "No digest covers this session yet. Read its last turns: "
+                    f"read_history(session='{handle}', "
+                    f"from_turn={max(1, last - 9)}, to_turn={last})"
+                )
+            else:
+                result["digest_note"] = "This session has no turns yet."
         result["turns"] = [
             _turn_dict(turn, handle, include_tool_output=include_tool_output)
             for turn in turns[:20]

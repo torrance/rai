@@ -1095,6 +1095,8 @@ def history_show(
         say(str(digest.get("title") or ""))
         if digest.get("summary"):
             say(str(digest["summary"]))
+    elif note := result.get("digest_note"):
+        typer.secho(str(note), fg="yellow")
     if not result["turns"]:
         say("No turns in that range.")
     for turn in result["turns"]:

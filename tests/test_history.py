@@ -395,6 +395,25 @@ def test_read_history_caps_the_window(project, fake_ollama, monkeypatch):
     data = export(*messages, sid="ses_a")
     fake_open_code(monkeypatch, [session("ses_a", created, created)], {"ses_a": data})
     ingest_sessions(project)
+    directory = project.state_dir / "history_digests"
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / "S1.json").write_text(
+        json.dumps({"covers_through_turn": 90, "digest": {"title": "Stale"}}),
+        encoding="utf-8",
+    )
+
+    pending = read_history(project, "S1")
+    assert pending["digest"] is None
+    assert "No digest covers this session yet" in pending["digest_note"]
+    assert "from_turn=91" in pending["digest_note"]
+
+    (directory / "S1.json").write_text(
+        json.dumps({"covers_through_turn": 100, "digest": {"title": "Stale"}}),
+        encoding="utf-8",
+    )
+    covered = read_history(project, "S1")
+    assert covered["digest"]["title"] == "Stale"
+    assert covered["digest_note"] == history_index.DIGEST_NOTE
 
     result = read_history(project, "S1", from_turn=1, to_turn=100)
 

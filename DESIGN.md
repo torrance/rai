@@ -116,7 +116,7 @@ A digest is a model's index entry for one session, written by `history_digest.py
 - A session is digested when its last turn is old enough (15 minutes for `rai refresh` and a bare `rai history digest`; no wait for the job `rai open` spawns), has real writer input (at least two writer turns or 200 writer characters), and has no current digest or its digest is behind, or its prompt version or model changed.
 - The transcript is rendered with numbered turns and split into parts if needed (120,000 characters). The model returns a fixed JSON object: title, summary, topics, sources, writer positions, agent proposals, open threads, and where the session left off.
 - Output is validated against the turns before it is stored. Writer-position quotes must be verbatim from a writer turn and at most 40 words; proposals must point at agent turns; every turn reference must exist. Records made (`D4`, `O12`, ...) are found in tool results by code, not by the model.
-- The digest file records `covers_through_turn`, `prompt_version`, `model` and `generated_at`. It is an index, never a record.
+- The digest file records `covers_through_turn`, `prompt_version`, `model` and `generated_at`. It is an index, never a record. `read_history` returns it only when it covers the session's last turn; otherwise `digest` is null and `digest_note` gives the range for the last turns.
 
 ### Links
 

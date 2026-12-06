@@ -466,7 +466,7 @@ You will use a handful of these constantly and the rest rarely. Commands that ru
 | --- | --- |
 | `rai show WHAT` | Print one of the project's records: `decisions`, `objections [--status unresolved]`, `reading`, `candidates [--status shortlisted\|maybe\|read\|dismissed\|possible_match]`, `claims`, `sources`, `annotations [--source KEY] [--limit N]`, `pairings` (connections across your literatures), `brief`, `corpus_map`, `manuscript_map`, `chapter_note --file DRAFT` |
 | `rai history list` | List earlier sessions, newest first |
-| `rai history show S14 [--turns 30-40]` | Show a session's digest or read its turns |
+| `rai history show S14 [--turns 30-40]` | Show a session's digest or read its turns; when no digest covers the session yet, it points at the turns to read instead |
 | `rai history search "query" [--exact] [--speaker writer]` | Search earlier conversations |
 | `rai history sync [--reparse S14]` | Bring sessions in from OpenCode, or rebuild one |
 | `rai history digest [--max N] [--quiet-minutes N] [--dry-run]` | Write or inspect the session digests; `--quiet-minutes 0` treats every ended session as ready |
