@@ -31,6 +31,7 @@ from .config import (
     opencode_go_key,
     parse_ref,
 )
+from .history import IngestReport
 from .logs import setup_logging
 from .notes import read_notes
 from .render import render, sync_project, template_values
@@ -55,6 +56,17 @@ ProjectOpt = Annotated[
 @app.callback()
 def main(project: ProjectOpt = None) -> None:
     _state["project"] = project
+
+
+def _say_ingest(report: IngestReport) -> None:
+    if report.unavailable:
+        typer.secho(report.unavailable, fg="yellow")
+    for handle in report.mismatched:
+        typer.secho(
+            f"{handle} changed since it was stored. "
+            f"Run `rai history sync --reparse {handle}`.",
+            fg="yellow",
+        )
 
 
 def _project() -> Project:
@@ -580,14 +592,7 @@ def status() -> None:
     from .store import Store
 
     report = ingest_sessions(project)
-    if report.unavailable:
-        typer.secho(report.unavailable, fg="yellow")
-    for handle in report.mismatched:
-        typer.secho(
-            f"{handle} changed since it was stored. "
-            f"Run `rai history sync --reparse {handle}`.",
-            fg="yellow",
-        )
+    _say_ingest(report)
     from .history_index import history_sessions
 
     sessions, history_warnings = history_sessions(project)
@@ -941,8 +946,7 @@ def history_sync(
         say(f"Rebuilt {reparse.strip().upper()}: {turns} turns.")
         return
     report = ingest_sessions(project)
-    if report.unavailable:
-        typer.secho(report.unavailable, fg="yellow")
+    _say_ingest(report)
     if report.new_sessions or report.new_turns:
         say(
             f"Added {report.new_sessions} session(s) and "
@@ -950,12 +954,6 @@ def history_sync(
         )
     elif not report.unavailable and not report.mismatched:
         say("History is up to date.")
-    for handle in report.mismatched:
-        typer.secho(
-            f"{handle} changed since it was stored. "
-            f"Run `rai history sync --reparse {handle}`.",
-            fg="yellow",
-        )
 
 
 @history_app.command("digest")
@@ -1236,16 +1234,9 @@ def open_session() -> None:
     from .history_digest import spawn_background
 
     report = ingest_sessions(project, limit=5)
-    if report.unavailable:
-        typer.secho(report.unavailable, fg="yellow")
+    _say_ingest(report)
     if report.new_sessions:
         say(f"Added {report.new_sessions} session(s) to the history.")
-    for handle in report.mismatched:
-        typer.secho(
-            f"{handle} changed since it was stored. "
-            f"Run `rai history sync --reparse {handle}`.",
-            fg="yellow",
-        )
     # Always rebuild: the briefing is what the session starts from, and it can
     # be stale after edits or a refresh since it was written.
     build_brief(project)

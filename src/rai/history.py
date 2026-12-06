@@ -53,6 +53,26 @@ TOOL_RESULT_CHARS = 4000
 DIGEST_DIR = "history_digests"
 
 
+def digest_path(project: Project, handle: str) -> Path:
+    return project.state_dir / DIGEST_DIR / f"{handle}.json"
+
+
+def read_digest(project: Project, handle: str) -> dict[str, Any] | None:
+    try:
+        data = json.loads(digest_path(project, handle).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def digest_body(data: Any) -> dict[str, Any] | None:
+    """The digest fields, accepting a wrapped or bare digest object."""
+    if not isinstance(data, dict):
+        return None
+    digest = data.get("digest")
+    return digest if isinstance(digest, dict) else data
+
+
 @dataclass
 class HistoryTurn:
     turn: int
@@ -258,6 +278,28 @@ def _append_jsonl(path: Path, records: list[dict[str, Any]]) -> None:
         fh.write(text.encode("utf-8"))
 
 
+def atomic_write_text(path: Path, text: str) -> None:
+    """Write `text` to `path` so readers never see a half-written file."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            "w",
+            encoding="utf-8",
+            dir=path.parent,
+            prefix=path.name + ".",
+            suffix=".tmp",
+            delete=False,
+        ) as fh:
+            tmp = Path(fh.name)
+            fh.write(text)
+        tmp.replace(path)
+    except BaseException:
+        if tmp is not None:
+            tmp.unlink(missing_ok=True)
+        raise
+
+
 def _read_jsonl(path: Path) -> list[dict[str, Any]]:
     if not path.exists():
         return []
@@ -285,13 +327,6 @@ def session_index(project: Project) -> dict[str, dict[str, Any]]:
         if event.get("event") == "add" and handle:
             index[handle] = event
     return index
-
-
-def handle_for(project: Project, opencode_id: str) -> str | None:
-    for handle, record in session_index(project).items():
-        if record.get("opencode_id") == opencode_id:
-            return handle
-    return None
 
 
 def _ensure_handles(project: Project, infos: list[SessionInfo]) -> dict[str, str]:
@@ -399,25 +434,8 @@ def append_turns(project: Project, handle: str, parsed: list[HistoryTurn]) -> in
 
 def _write_turns(path: Path, turns: list[HistoryTurn]) -> None:
     """Replace a turn file atomically; only `--reparse` and forgetting do this."""
-    path.parent.mkdir(parents=True, exist_ok=True)
     text = "".join(json.dumps(t.to_json(), ensure_ascii=False) + "\n" for t in turns)
-    tmp: Path | None = None
-    try:
-        with tempfile.NamedTemporaryFile(
-            "w",
-            encoding="utf-8",
-            dir=path.parent,
-            prefix=path.name + ".",
-            suffix=".tmp",
-            delete=False,
-        ) as fh:
-            tmp = Path(fh.name)
-            fh.write(text)
-        tmp.replace(path)
-    except BaseException:
-        if tmp is not None:
-            tmp.unlink(missing_ok=True)
-        raise
+    atomic_write_text(path, text)
 
 
 def forgotten_sessions(project: Project) -> set[str]:
@@ -505,25 +523,10 @@ def _load_ingest_cache(project: Project) -> dict[str, str]:
 
 
 def _save_ingest_cache(project: Project, cache: dict[str, str]) -> None:
-    path = _ingest_cache_path(project)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp: Path | None = None
-    try:
-        with tempfile.NamedTemporaryFile(
-            "w",
-            encoding="utf-8",
-            dir=path.parent,
-            prefix=path.name + ".",
-            suffix=".tmp",
-            delete=False,
-        ) as fh:
-            tmp = Path(fh.name)
-            fh.write(json.dumps(cache, indent=2, sort_keys=True) + "\n")
-        tmp.replace(path)
-    except BaseException:
-        if tmp is not None:
-            tmp.unlink(missing_ok=True)
-        raise
+    atomic_write_text(
+        _ingest_cache_path(project),
+        json.dumps(cache, indent=2, sort_keys=True) + "\n",
+    )
 
 
 def _updated_stamp(info: SessionInfo) -> str:
@@ -661,7 +664,7 @@ def reparse_session(project: Project, handle: str) -> int:
                 turn.tool = None
                 turn.forgotten = True
         _write_turns(turn_path(project, handle), parsed)
-        (project.state_dir / DIGEST_DIR / f"{handle}.json").unlink(missing_ok=True)
+        digest_path(project, handle).unlink(missing_ok=True)
         from .history_index import sync_history_index, sync_links
 
         try:
@@ -718,7 +721,7 @@ def forget_session(
         gone = None if selected is None else selected
         _, count = _blank_turns(stored, gone)
         _write_turns(path, stored)
-        (project.state_dir / DIGEST_DIR / f"{handle}.json").unlink(missing_ok=True)
+        digest_path(project, handle).unlink(missing_ok=True)
 
         warning = ""
         try:

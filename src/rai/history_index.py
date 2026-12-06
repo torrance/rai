@@ -20,13 +20,15 @@ from .config import Project, parse_ref
 from .embed import embed_query
 from .history import (
     DIGEST_DIR,
+    digest_body,
     digest_covers,
+    read_digest,
     read_turns,
     session_index,
     turn_path,
 )
 from .opencode_sessions import _parse_time
-from .search import RRF_K, fts_query
+from .search import RRF_K, SEARCH_DEGRADED, fts_query
 from .store import VEC_K_MAX, Store
 
 log = logging.getLogger("rai.history_index")
@@ -34,10 +36,6 @@ log = logging.getLogger("rai.history_index")
 TURN_PART_CHARS = 1500
 EMBED_BATCH = 64
 POOL = 50
-SEARCH_DEGRADED = (
-    "Meaning-based search is unavailable (embedding service unreachable); these "
-    "are keyword matches only."
-)
 DIGEST_NOTE = "A model's summary: open the turns before relying on it."
 SAID_BY = {
     "writer": "the writer, in their own words on that date",
@@ -273,7 +271,7 @@ def _sync_digests(project: Project, store: Store) -> None:
             log.warning("Could not read digest %s: %s", path, exc)
             seen.add(key)
             continue
-        digest = _digest_body(data) or {}
+        digest = digest_body(data) or {}
         text = digest_index_text(digest)
         seen.add(key)
         if not text:
@@ -305,92 +303,46 @@ def _sync_digests(project: Project, store: Store) -> None:
             _delete_digest_row(store, int(row["rowid"]))
 
 
-def _embed_missing(project: Project, store: Store) -> tuple[int, str]:
+def _embed_rows(
+    project: Project,
+    store: Store,
+    table: str,
+    vec_table: str,
+    where: str,
+) -> tuple[int, str]:
+    """Embed rows of `table` that have no vector yet; commit per batch."""
     from .embed import embed_texts
 
-    embedded = 0
-    warning = ""
     rows = store.conn.execute(
-        "SELECT rowid, text FROM history_turns "
-        "WHERE speaker != 'tool' AND embedding IS NULL ORDER BY rowid"
+        f"SELECT rowid, text FROM {table} WHERE embedding IS NULL{where} ORDER BY rowid"
     ).fetchall()
+    done = 0
     for start in range(0, len(rows), EMBED_BATCH):
         batch = rows[start : start + EMBED_BATCH]
         try:
             matrix = embed_texts(project, [row["text"] for row in batch])
             if len(matrix) != len(batch):
-                raise ValueError(
-                    f"the embedding service returned {len(matrix)} vectors "
-                    f"for {len(batch)} texts"
-                )
+                raise ValueError(f"got {len(matrix)} vectors for {len(batch)} texts")
         except Exception as exc:  # noqa: BLE001 - keyword search must survive
-            warning = (
-                "History turn vectors could not be built "
-                f"({exc}); keyword search still works and `rai refresh` "
-                "will try again."
+            return done, (
+                f"History vectors could not be built ({exc}); keyword "
+                "search still works and `rai refresh` will try again."
             )
-            break
         for row, vector in zip(batch, matrix, strict=True):
             blob = np.asarray(vector, dtype=np.float32).tobytes()
             rowid = int(row["rowid"])
             store.conn.execute(
-                "UPDATE history_turns SET embedding=? WHERE rowid=?", (blob, rowid)
+                f"UPDATE {table} SET embedding=? WHERE rowid=?", (blob, rowid)
             )
             if store.has_vec:
+                store.conn.execute(f"DELETE FROM {vec_table} WHERE rowid=?", (rowid,))
                 store.conn.execute(
-                    "DELETE FROM history_turns_vec WHERE rowid=?", (rowid,)
-                )
-                store.conn.execute(
-                    "INSERT INTO history_turns_vec(rowid, embedding) VALUES(?, ?)",
+                    f"INSERT INTO {vec_table}(rowid, embedding) VALUES(?, ?)",
                     (rowid, blob),
                 )
-            embedded += 1
-        store.conn.commit()
-    if embedded:
-        _set_history_meta(store, project)
-
-    digest_rows = store.conn.execute(
-        "SELECT rowid, text FROM history_digest_rows WHERE embedding IS NULL "
-        "ORDER BY rowid"
-    ).fetchall()
-    digest_embedded = 0
-    for start in range(0, len(digest_rows), EMBED_BATCH):
-        batch = digest_rows[start : start + EMBED_BATCH]
-        try:
-            matrix = embed_texts(project, [row["text"] for row in batch])
-            if len(matrix) != len(batch):
-                raise ValueError(
-                    f"the embedding service returned {len(matrix)} vectors "
-                    f"for {len(batch)} texts"
-                )
-        except Exception as exc:  # noqa: BLE001 - keyword search must survive
-            if not warning:
-                warning = (
-                    "History digest vectors could not be built "
-                    f"({exc}); keyword search still works and `rai refresh` "
-                    "will try again."
-                )
-            break
-        for row, vector in zip(batch, matrix, strict=True):
-            blob = np.asarray(vector, dtype=np.float32).tobytes()
-            rowid = int(row["rowid"])
-            store.conn.execute(
-                "UPDATE history_digest_rows SET embedding=? WHERE rowid=?",
-                (blob, rowid),
-            )
-            if store.has_vec:
-                store.conn.execute(
-                    "DELETE FROM history_digest_vec WHERE rowid=?", (rowid,)
-                )
-                store.conn.execute(
-                    "INSERT INTO history_digest_vec(rowid, embedding) VALUES(?, ?)",
-                    (rowid, blob),
-                )
-            digest_embedded += 1
-        store.conn.commit()
-    if digest_embedded:
-        _set_history_meta(store, project)
-    return embedded + digest_embedded, warning
+        _set_history_meta(store, project)  # commits
+        done += len(batch)
+    return done, ""
 
 
 def sync_history_index(
@@ -418,8 +370,18 @@ def sync_history_index(
         _sync_digests(project, active)
         embedded = 0
         if embed:
-            embedded, embed_warning = _embed_missing(project, active)
-            warning = warning or embed_warning
+            turns, turn_warning = _embed_rows(
+                project,
+                active,
+                "history_turns",
+                "history_turns_vec",
+                " AND speaker != 'tool'",
+            )
+            digests, digest_warning = _embed_rows(
+                project, active, "history_digest_rows", "history_digest_vec", ""
+            )
+            embedded = turns + digests
+            warning = warning or turn_warning or digest_warning
         active.conn.commit()
         return {
             "ok": True,
@@ -600,30 +562,6 @@ def _add_later_matches(hits: list[dict[str, Any]], rows: list[Any]) -> None:
         hit["later_matches"] = later
 
 
-def _digest_body(data: Any) -> dict[str, Any] | None:
-    """The digest fields, accepting a wrapped or bare digest object."""
-    if not isinstance(data, dict):
-        return None
-    digest = data.get("digest")
-    return digest if isinstance(digest, dict) else data
-
-
-def _digest_data(project: Project, session: str) -> dict[str, Any] | None:
-    path = project.state_dir / DIGEST_DIR / f"{session}.json"
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    digest = _digest_body(data)
-    if digest is None:
-        return None
-    try:
-        covered = int(data.get("covers_through_turn") or 0)
-    except (ArithmeticError, TypeError, ValueError):
-        covered = 0
-    return {**digest, "covers_through_turn": covered}
-
-
 def _digest_date(project: Project, session: str) -> str:
     try:
         record = session_index(project).get(session, {})
@@ -703,7 +641,7 @@ def _digest_hits(
         if session in seen:
             continue
         seen.add(session)
-        digest = _digest_data(project, session)
+        digest = digest_body(read_digest(project, session))
         if digest is None:
             continue
         out.append(
@@ -835,7 +773,7 @@ def read_history(
         return {"error": f"Could not read {handle}: {exc}"}
 
     if from_turn <= 0 and to_turn <= 0:
-        digest = _digest_data(project, handle)
+        digest = digest_body(read_digest(project, handle))
         result: dict[str, Any] = {"digest": digest}
         if digest is not None:
             result["digest_note"] = DIGEST_NOTE
@@ -894,7 +832,14 @@ def history_sessions(project: Project) -> tuple[list[dict[str, Any]], list[str]]
         if not turns:
             continue
         dates = [str(turn.ts)[:10] for turn in turns if turn.ts]
-        digest = _digest_data(project, handle)
+        data = read_digest(project, handle)
+        digest = digest_body(data)
+        if digest is not None:
+            try:
+                covered = int(data.get("covers_through_turn") or 0)
+            except (ArithmeticError, TypeError, ValueError):
+                covered = 0
+            digest = {**digest, "covers_through_turn": covered}
         named = {turn.speaker for turn in turns}
         for turn in turns:
             called_by = (turn.tool or {}).get("called_by")

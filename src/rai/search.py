@@ -14,6 +14,10 @@ from .store import VEC_K_MAX, Store, authors_list, citation, loc_label
 
 RRF_K = 60
 CANDIDATES = 50
+SEARCH_DEGRADED = (
+    "Meaning-based search is unavailable (embedding service unreachable); these "
+    "are keyword matches only."
+)
 
 
 def fts_query(query: str) -> str:

@@ -36,8 +36,8 @@ from .provenance import (
     writer_prose_provenance,
     writer_record_provenance,
 )
+from .search import SEARCH_DEGRADED, search_with_status
 from .search import read_location as _read_location
-from .search import search_with_status
 from .store import (
     Store,
     is_metadata_only,
@@ -89,12 +89,6 @@ def _source_role(src: Any) -> str:
         return str(src["role"] or "")
     except (KeyError, IndexError, TypeError):
         return ""
-
-
-SEARCH_DEGRADED_WARNING = (
-    "Meaning-based search is unavailable (embedding service unreachable); these are "
-    "keyword matches only."
-)
 
 
 def _recorded(result: Any) -> bool:
@@ -233,7 +227,7 @@ def make_server(project: Project) -> FastMCP:
                         voice=VoiceOwner.SOURCE_AUTHOR,
                         warning="mixed sources; see per-hit voice and origin",
                     )
-            warnings = [SEARCH_DEGRADED_WARNING] if degraded else []
+            warnings = [SEARCH_DEGRADED] if degraded else []
             if sources:
                 named = []
                 for ref in sources:

@@ -15,15 +15,17 @@ import subprocess
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 from typing import Any
 
 from .config import Project
 from .history import (
-    DIGEST_DIR,
     HistoryTurn,
     _lock,
+    atomic_write_text,
+    digest_body,
     digest_covers,
+    digest_path,
+    read_digest,
     read_turns,
     session_index,
 )
@@ -288,27 +290,6 @@ def records_made(turns: list[HistoryTurn]) -> list[dict[str, str]]:
     return [{"id": record_id, "turn": turn} for record_id, turn in found.items()]
 
 
-def digest_path(project: Project, handle: str) -> Path:
-    return project.state_dir / DIGEST_DIR / f"{handle}.json"
-
-
-def read_digest(project: Project, handle: str) -> dict[str, Any] | None:
-    try:
-        data = json.loads(digest_path(project, handle).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    return data if isinstance(data, dict) else None
-
-
-def _write_digest(path: Path, data: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(
-        json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
-    )
-    tmp.replace(path)
-
-
 def digest_session(project: Project, handle: str) -> dict[str, Any]:
     """Write one session's digest from its stored turns; return the file data."""
     handle = handle.strip().upper()
@@ -359,7 +340,10 @@ def digest_session(project: Project, handle: str) -> dict[str, Any]:
             "generated_at": utc_now(),
             "digest": digest,
         }
-        _write_digest(digest_path(project, handle), data)
+        atomic_write_text(
+            digest_path(project, handle),
+            json.dumps(data, indent=2, ensure_ascii=False) + "\n",
+        )
     return data
 
 
@@ -393,8 +377,7 @@ def digest_candidates(
             continue
         current = read_digest(project, handle)
         if current is not None:
-            body = current.get("digest")
-            body = body if isinstance(body, dict) else {}
+            body = digest_body(current) or {}
             if (
                 digest_covers(current, turns[-1].turn)
                 and current.get("prompt_version") == version
