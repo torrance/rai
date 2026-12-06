@@ -552,7 +552,7 @@ def _clip_search(text: str, limit: int = 600) -> str:
     return text if len(text) <= limit else text[: limit - 3].rstrip() + "..."
 
 
-def _hit(row: Any) -> dict[str, Any]:
+def _hit(row: Any, matched_by: str = "words") -> dict[str, Any]:
     turn = int(row["turn"])
     session = str(row["session"])
     return {
@@ -560,6 +560,7 @@ def _hit(row: Any) -> dict[str, Any]:
         "date": str(row["ts"])[:10],
         "speaker": str(row["speaker"]),
         "said_by": SAID_BY.get(str(row["speaker"]), SAID_BY["agent"]),
+        "matched_by": matched_by,
         "text": _clip_search(str(row["text"])),
         "read": (
             f"read_history(session='{session}', from_turn={max(1, turn - 3)}, "
@@ -730,7 +731,7 @@ def search_history(
     session: str = "",
     limit: int = 8,
 ) -> dict[str, Any]:
-    """Search turns of earlier conversations, with date and speaker attached."""
+    """Search turns of earlier conversations, with dates and speakers attached."""
     limit = max(1, min(int(limit or 8), 20))
     mode = (mode or "hybrid").strip().lower()
     if mode not in {"hybrid", "exact", "semantic"}:
@@ -754,11 +755,11 @@ def search_history(
             speaker.strip() or since.strip() or until.strip() or session.strip()
         )
         qvec: np.ndarray | None = None
+        vec: list[int] = []
+        keyword: list[int] = []
         if mode == "exact":
             ranked = _exact_hits(store, query, where, args)
         else:
-            vec: list[int] = []
-            keyword: list[int] = []
             try:
                 qvec = embed_query(project, query)
                 vec = _vector_hits(store, qvec, where, args, filtered=filtered)
@@ -768,7 +769,19 @@ def search_history(
                 keyword = _keyword_hits(store, query, where, args)
             ranked = _rrf([vec, keyword])
         rows = _dedupe_by_turn(store, ranked)
-        hits = [_hit(row) for row in rows[:limit]]
+        vec_ids, keyword_ids = set(vec), set(keyword)
+        hits: list[dict[str, Any]] = []
+        for row in rows[:limit]:
+            rowid = int(row["rowid"])
+            if mode == "exact":
+                matched_by = "words"
+            elif rowid in vec_ids and rowid in keyword_ids:
+                matched_by = "words and meaning"
+            elif rowid in vec_ids:
+                matched_by = "meaning only"
+            else:
+                matched_by = "words"
+            hits.append(_hit(row, matched_by))
         _add_later_matches(hits, rows)
         return {
             "hits": hits,

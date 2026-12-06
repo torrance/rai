@@ -268,6 +268,7 @@ def test_hybrid_search_survives_without_embeddings(project, fake_ollama, monkeyp
     result = search_history(project, "deactivation")
 
     assert result["hits"]
+    assert result["hits"][0]["matched_by"] == "words"
     assert history_index.SEARCH_DEGRADED in result["warnings"]
 
 

@@ -503,18 +503,22 @@ def make_server(project: Project) -> FastMCP:
         limit: int = 8,
     ) -> dict[str, Any]:
         """Search earlier conversations with the writer. The current conversation is not
-        included.
+        included. Use it when a new topic starts, when a topic branches or turns up a
+        new lead, and when the writer refers to the past.
 
         Returns "hits": turns that match, best first. Each hit gives:
           ref: the session and turn, e.g. "S14 T32"
           date: when it was said
           speaker / said_by: who said it.
-            writer = the writer's own words on that date (they may have changed their
-                     mind since);
-            peer, critic, agent = an AI agent's words (often yours, in an earlier
-                     session): suggestions or readings that may be wrong, never
-                     evidence;
+            writer = the writer's own words on that date. They may have been wrong
+                     then, and the writer may have changed their mind since;
+            peer, critic, agent = an AI agent's words (often yours, in an
+                     earlier session): suggestions or readings that may be wrong,
+                     never evidence;
             tool = what a tool returned at that time.
+          matched_by: "words and meaning", "words", or "meaning only". A "meaning only"
+                hit may not be about your topic at all: read it before treating it as a
+                match.
           text: a clipped snippet. Before you quote or report it, call the read_history
                 call given in "read" to see the full turn and its context.
           later_matches: newer turns that also match. If there are any, read them
