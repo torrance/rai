@@ -6,6 +6,8 @@ import json
 import re
 from datetime import UTC, datetime, timedelta
 
+import pytest
+
 import rai.history as history
 import rai.history_digest as history_digest
 import rai.history_index as history_index
@@ -249,6 +251,47 @@ def test_hybrid_search_survives_without_embeddings(project, fake_ollama, monkeyp
 
     assert result["hits"]
     assert history_index.SEARCH_DEGRADED in result["warnings"]
+
+
+def test_filtered_semantic_search_finds_turns_beyond_the_vector_pool(
+    project, fake_ollama, monkeypatch
+):
+    from rai.store import Store
+
+    store = Store(project)
+    try:
+        if not store.has_vec:
+            pytest.skip("sqlite-vec is not available")
+    finally:
+        store.close()
+    monkeypatch.setattr(history_index, "POOL", 2)
+    monkeypatch.setattr(history_index, "VEC_K_MAX", 4)
+    monkeypatch.setattr(history_index, "_keyword_hits", lambda *args, **kwargs: [])
+
+    created = datetime(2026, 1, 1, 9, tzinfo=UTC)
+    infos = []
+    exports = {}
+    for number in range(1, 31):
+        sid = f"ses_{number:02d}"
+        when = created + timedelta(minutes=number)
+        body = "Deactivation is discussed here."
+        if number == 30:
+            body += " " + " ".join(
+                f"unrelated{n}" for n in ("apples", "oranges", "pears", "plums")
+            )
+        infos.append(session(sid, when, when))
+        exports[sid] = export(user(body, ms(when)), sid=sid)
+    fake_open_code(monkeypatch, infos, exports)
+    ingest_sessions(project)
+    store = Store(project)
+    try:
+        history_index.sync_history_index(project, store, embed=True)
+    finally:
+        store.close()
+
+    result = search_history(project, "deactivation", mode="semantic", session="S30")
+
+    assert [hit["ref"] for hit in result["hits"]] == ["S30 T1"]
 
 
 def test_later_matches_point_to_newer_turns(project, fake_ollama, monkeypatch):

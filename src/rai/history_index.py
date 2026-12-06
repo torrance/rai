@@ -475,10 +475,20 @@ def _exact_hits(store: Store, query: str, where: str, args: list[str]) -> list[i
 
 
 def _vector_hits(
-    store: Store, qvec: np.ndarray, where: str, args: list[str]
+    store: Store,
+    qvec: np.ndarray,
+    where: str,
+    args: list[str],
+    *,
+    filtered: bool,
 ) -> list[int]:
-    blob = np.asarray(qvec, dtype=np.float32).tobytes()
-    if store.has_vec:
+    """Nearest turns by meaning.
+
+    sqlite-vec applies `k` before any joined filter, so a filtered search would
+    silently lose matches; filtered searches rank the filtered rows directly.
+    """
+    if store.has_vec and not filtered:
+        blob = np.asarray(qvec, dtype=np.float32).tobytes()
         rows = store.conn.execute(
             "SELECT v.rowid AS id FROM history_turns_vec v "
             "JOIN history_turns h ON h.rowid = v.rowid "
@@ -732,6 +742,9 @@ def search_history(
         sync = sync_history_index(project, store, embed=False)
         warnings = [sync["warning"]] if sync.get("warning") else []
         where, args = _filters(speaker, since, until, session)
+        filtered = bool(
+            speaker.strip() or since.strip() or until.strip() or session.strip()
+        )
         qvec: np.ndarray | None = None
         if mode == "exact":
             ranked = _exact_hits(store, query, where, args)
@@ -740,7 +753,7 @@ def search_history(
             keyword: list[int] = []
             try:
                 qvec = embed_query(project, query)
-                vec = _vector_hits(store, qvec, where, args)
+                vec = _vector_hits(store, qvec, where, args, filtered=filtered)
             except Exception:  # noqa: BLE001 - keyword search must survive
                 warnings.append(SEARCH_DEGRADED)
             if mode == "hybrid" or (mode == "semantic" and not vec):
