@@ -661,6 +661,23 @@ def reparse_session(project: Project, handle: str) -> int:
                 turn.tool = None
                 turn.forgotten = True
         _write_turns(turn_path(project, handle), parsed)
+        (project.state_dir / DIGEST_DIR / f"{handle}.json").unlink(missing_ok=True)
+        from .history_index import sync_history_index, sync_links
+
+        try:
+            sync_history_index(project, embed=False)
+        except Exception as exc:  # noqa: BLE001 - the turns are already written
+            log.warning("Could not update the history index after reparsing: %s", exc)
+        try:
+            sync_links(project)
+        except Exception as exc:  # noqa: BLE001 - the turns are already written
+            log.warning("Could not update history links after reparsing: %s", exc)
+    try:
+        from .brief import build_brief
+
+        build_brief(project)
+    except Exception as exc:  # noqa: BLE001 - the turns are already written
+        log.warning("Could not rebuild the briefing after reparsing: %s", exc)
     return len(parsed)
 
 
