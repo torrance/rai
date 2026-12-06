@@ -37,6 +37,7 @@ TURN_PART_CHARS = 1500
 EMBED_BATCH = 64
 POOL = 50
 DIGEST_NOTE = "A model's summary: open the turns before relying on it."
+NO_DIGEST_NOTE = "No digest covers this session yet."
 SAID_BY = {
     "writer": "the writer, in their own words on that date",
     "peer": (
@@ -678,16 +679,29 @@ def _digest_hits(
         if session in seen:
             continue
         seen.add(session)
-        digest = digest_body(read_digest(project, session))
+        data = read_digest(project, session)
+        digest = digest_body(data)
         if digest is None:
             continue
+        try:
+            turns = read_turns(project, session)
+        except (OSError, ValueError) as exc:
+            if warnings is not None:
+                warnings.append(
+                    f"Could not read {session}'s turns; "
+                    f"its digest was not checked ({exc})."
+                )
+            turns = []
+        last = turns[-1].turn if turns else 0
+        covered = bool(turns) and digest_covers(data, last)
         out.append(
             {
                 "session": session,
                 "date": _digest_date(project, session),
                 "title": str(digest.get("title") or ""),
-                "summary": str(digest.get("summary") or ""),
-                "note": DIGEST_NOTE,
+                "summary": str(digest.get("summary") or "") if covered else "",
+                "digest": "yes" if covered else "pending",
+                "note": DIGEST_NOTE if covered else NO_DIGEST_NOTE,
             }
         )
         if len(out) >= limit:
@@ -834,7 +848,7 @@ def read_history(
             result["digest"] = None
             if last:
                 result["digest_note"] = (
-                    "No digest covers this session yet. Read its last turns: "
+                    f"{NO_DIGEST_NOTE} Read its last turns: "
                     + last_turns_hint(handle, last)
                 )
             else:

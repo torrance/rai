@@ -588,6 +588,52 @@ def test_digest_validation_drops_unverifiable_claims(project, monkeypatch):
     ]
 
 
+def test_search_marks_a_non_covering_digest_pending(project, fake_ollama, monkeypatch):
+    created = datetime(2026, 1, 1, 9, tzinfo=UTC)
+    data = export(user("The riders described deactivation.", ms(created)), sid="ses_a")
+    fake_open_code(monkeypatch, [session("ses_a", created, created)], {"ses_a": data})
+    ingest_sessions(project)
+    directory = project.state_dir / "history_digests"
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / "S1.json").write_text(
+        json.dumps(
+            {
+                "covers_through_turn": 0,
+                "digest": {
+                    "title": "Deactivation notes",
+                    "summary": "An earlier summary.",
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    result = search_history(project, "Deactivation", mode="exact")
+
+    session_hit = next(item for item in result["sessions"] if item["session"] == "S1")
+    assert session_hit["digest"] == "pending"
+    assert session_hit["summary"] == ""
+    assert session_hit["note"] == history_index.NO_DIGEST_NOTE
+
+    (directory / "S1.json").write_text(
+        json.dumps(
+            {
+                "covers_through_turn": 1,
+                "digest": {
+                    "title": "Deactivation notes",
+                    "summary": "A current summary.",
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    covered = search_history(project, "Deactivation", mode="exact")
+    session_hit = next(item for item in covered["sessions"] if item["session"] == "S1")
+    assert session_hit["digest"] == "yes"
+    assert session_hit["summary"] == "A current summary."
+    assert session_hit["note"] == history_index.DIGEST_NOTE
+
+
 def test_only_quiet_sessions_need_a_digest(project, monkeypatch):
     now = datetime(2026, 1, 1, 12, tzinfo=UTC)
     created = now - timedelta(hours=2)

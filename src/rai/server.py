@@ -519,7 +519,8 @@ def make_server(project: Project) -> FastMCP:
                 before relying on this one: the topic came up again.
         Also returns "sessions": up to 3 session digests that match.
         These are a model's summaries, useful for finding where to look. Never report
-        them as what was said.
+        them as what was said. A session with "digest": "pending" has no digest
+        covering its latest turns, so it has no current summary.
 
         mode: "hybrid" (default: meaning and keywords), "exact" (the exact phrase,
           ignoring case: use it for names, titles and quoted words), "semantic" (meaning
