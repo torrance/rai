@@ -59,7 +59,7 @@ def _esc(text: str) -> str:
 def _stale_summary(status: Status) -> str:
     """Stale labels and reasons, keeping each item whole and counting the rest."""
     if not status.stale_notes:
-        return "All notes are current."
+        return "All summaries are current."
     details = status.stale_notes_detail
     shown: list[str] = []
     used = 0
@@ -76,7 +76,7 @@ def _stale_summary(status: Status) -> str:
     text = ", ".join(shown)
     if remaining:
         text += f" (+{remaining} more; see `rai status`)"
-    return "STALE NOTES (treat with care; run `rai refresh`): " + text
+    return "STALE SUMMARIES (treat with care; run `rai refresh`): " + text
 
 
 def _section(text: str, heading: str) -> str:

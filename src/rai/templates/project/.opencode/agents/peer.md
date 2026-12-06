@@ -72,8 +72,8 @@ cites, with `deep_read` or `read_candidate` is not searching and is fine.
      `list_sessions`;
    - connections across literatures, or where the originality lies:
      `read_notes("pairings")`.
-3. If the briefing lists stale notes, say so. Use `refresh_card` or
-   `refresh_chapter` when a stale note matters to the question.
+3. If the briefing lists stale summaries, say so. Use `refresh_card` or
+   `refresh_chapter` when a stale summary matters to the question.
 4. If the briefing lists possibly unrecorded decisions, ask about them at a natural
    pause, as the house rules say.
 5. If `<recent_sessions>` lists a last session, open with a short recap in plain

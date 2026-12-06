@@ -554,7 +554,7 @@ def inspect(
 
 @app.command()
 def status() -> None:
-    """Flagged sources, stale notes and the state of the claims ledger."""
+    """Flagged sources, stale summaries and the state of the claims ledger."""
     from .render import sync_project
     from .status import compute, embedding_problem
 
@@ -567,10 +567,10 @@ def status() -> None:
     for key, st, detail in s.flagged:
         typer.secho(f"  flagged {key} [{st}]: {detail}", fg="yellow")
     if s.stale_notes:
-        typer.secho("Stale notes: " + ", ".join(s.stale_notes_detail), fg="yellow")
+        typer.secho("Stale summaries: " + ", ".join(s.stale_notes_detail), fg="yellow")
         say("  run `rai refresh`")
     else:
-        say("All notes current.")
+        say("All summaries current.")
     c = s.claims
     say(f"Claims: {c.get('total', 0)} " + str(c.get("by_status", {})))
     say(f"Unresolved objections: {s.open_objections}; decisions: {s.decisions}")
@@ -822,7 +822,7 @@ def refresh(
         ),
     ] = False,
 ) -> None:
-    """Ingest, then bring every stale note up to date, then rebuild the briefing."""
+    """Ingest, then rebuild everything stale, then rebuild the briefing."""
     from .brief import build_brief
     from .candidates import render_reading_list, with_library_status
     from .cards import (
