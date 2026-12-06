@@ -1078,7 +1078,8 @@ def link_for(project: Project, record_id: str) -> str:
     return links_for(project, {record_id}).get(record_id, "")
 
 
-def history_index_problem(project: Project) -> str:
+def history_index_state(project: Project) -> dict[str, Any]:
+    """The history index's missing-vector count and embedding-mismatch message."""
     store = Store(project)
     try:
         mismatch = _embedding_mismatch(store, project)
@@ -1086,13 +1087,9 @@ def history_index_problem(project: Project) -> str:
             "SELECT count(*) AS n FROM history_turns "
             "WHERE speaker != 'tool' AND embedding IS NULL"
         ).fetchone()
-        missing = int(row["n"]) if row else 0
-        messages = [message for message in (mismatch,) if message]
-        if missing:
-            messages.append(
-                f"History search index is missing vectors for {missing} turn "
-                "part(s); run `rai refresh`."
-            )
-        return " ".join(messages)
+        return {
+            "missing": int(row["n"]) if row else 0,
+            "mismatch": mismatch,
+        }
     finally:
         store.close()

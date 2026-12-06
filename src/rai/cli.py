@@ -598,35 +598,31 @@ def status() -> None:
     say(f"Unresolved objections: {s.open_objections}; decisions: {s.decisions}")
     from .history import ingest_sessions
     from .history_digest import digest_candidates
-    from .history_index import history_index_problem
-    from .store import Store
+    from .history_index import history_index_state, history_sessions
 
     report = ingest_sessions(project)
     _say_ingest(report)
-    from .history_index import history_sessions
-
     sessions, history_warnings = history_sessions(project)
     for warning in history_warnings:
         typer.secho(warning, fg="yellow")
     turn_count = sum(len(row["turns"]) for row in sessions)
     waiting = len(digest_candidates(project))
-    store = Store(project)
-    try:
-        missing = store.conn.execute(
-            "SELECT count(*) FROM history_turns "
-            "WHERE speaker != 'tool' AND embedding IS NULL"
-        ).fetchone()[0]
-    finally:
-        store.close()
     say(
         f"History: {len(sessions)} sessions, {turn_count} turns; "
-        f"{waiting} waiting for a digest; {missing} turns without vectors."
+        f"{waiting} waiting for a digest."
     )
-    problem = history_index_problem(project)
-    if "rai reembed" in problem:
-        say("History: meaning-based search is off until `rai reembed`.")
-    elif problem and not problem.startswith("History search index is missing vectors"):
-        typer.secho(problem, fg="yellow")
+    state = history_index_state(project)
+    if state["mismatch"]:
+        typer.secho(
+            "History: meaning-based search is off until `rai reembed`.",
+            fg="yellow",
+        )
+    if state["missing"]:
+        typer.secho(
+            "History search index is missing vectors for "
+            f"{state['missing']} turn part(s); run `rai refresh`.",
+            fg="yellow",
+        )
     for warning in s.question_warnings:
         typer.secho(warning, fg="yellow")
     for problem in s.ledger_problems:

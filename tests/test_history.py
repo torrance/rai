@@ -361,6 +361,48 @@ def test_reembed_rebuilds_history_vectors_and_marks_the_map_stale(
     assert not any("rai reembed" in warning for warning in after["warnings"])
 
 
+def test_status_reports_missing_history_vectors(project, fake_ollama, monkeypatch):
+    from typer.testing import CliRunner
+
+    from rai.cli import app
+    from rai.store import Store
+
+    created = datetime(2026, 1, 1, 9, tzinfo=UTC)
+    info = session("ses_a", created, created)
+    data = export(user("The riders described deactivation.", ms(created)), sid="ses_a")
+    fake_open_code(monkeypatch, [info], {"ses_a": data})
+    ingest_sessions(project)
+    store = Store(project)
+    try:
+        history_index.sync_history_index(project, store, embed=True)
+    finally:
+        store.close()
+
+    project.models.embedding_dims = 8
+    data["messages"].append(
+        user("A later thought about deactivation.", ms(created) + 2000)
+    )
+    info.updated = created + timedelta(minutes=1)
+    ingest_sessions(project)
+
+    state = history_index.history_index_state(project)
+    assert "rai reembed" in state["mismatch"]
+    assert state["missing"] == 1
+
+    monkeypatch.setattr(
+        history_index,
+        "history_index_state",
+        lambda project: {
+            "missing": 1,
+            "mismatch": "Vectors were made with an old model. Run `rai reembed`.",
+        },
+    )
+    result = CliRunner().invoke(app, ["--project", str(project.root), "status"])
+    assert result.exit_code == 0
+    assert "meaning-based search is off" in result.output
+    assert "missing vectors for 1 turn part(s)" in result.output
+
+
 def test_later_matches_point_to_newer_turns(project, fake_ollama, monkeypatch):
     older = datetime(2026, 1, 1, 9, tzinfo=UTC)
     newer = datetime(2026, 1, 2, 9, tzinfo=UTC)
