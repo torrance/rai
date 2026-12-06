@@ -22,7 +22,7 @@ from .candidates import (
 from .cards import open_questions, read_json
 from .config import Project, estimate_tokens
 from .history import digest_covers, latest_session_end
-from .history_index import history_sessions, links_for
+from .history_index import history_sessions, last_turns_hint, links_for
 from .manuscript import chapter_json_path, draft_files
 from .memory import CommitmentsStore
 from .provenance import (
@@ -358,8 +358,8 @@ class ContextCompiler:
             "before relying on one."
         ]
         for item in self.history_sessions[:n]:
-            turns = len(item["turns"])
-            last_turn = int(item["turns"][-1].turn)
+            turns = item["turn_count"]
+            last_turn = item["last_turn"]
             digest = item["digest"]
             covered = digest_covers(digest, last_turn)
             attrs = dict(
@@ -375,10 +375,8 @@ class ContextCompiler:
                     text += ". Left off: " + _clip(left, left_off_limit)
             else:
                 attrs["digest"] = "pending"
-                text = (
-                    "Not summarised yet. Its last turns: "
-                    f"read_history(session='{item['session']}', "
-                    f"from_turn={max(1, last_turn - 9)}, to_turn={last_turn})"
+                text = "Not summarised yet. Its last turns: " + last_turns_hint(
+                    item["session"], last_turn
                 )
             lines.append(render_xml_block("session", _esc(text), **attrs))
         return render_xml_block(
@@ -393,7 +391,7 @@ class ContextCompiler:
         if not self.history_sessions:
             return None
         recent = self.history_sessions[0]
-        if not digest_covers(recent["digest"], int(recent["turns"][-1].turn)):
+        if not digest_covers(recent["digest"], recent["last_turn"]):
             return None
         positions = [
             position

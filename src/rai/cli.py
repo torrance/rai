@@ -605,7 +605,7 @@ def status() -> None:
     sessions, history_warnings = history_sessions(project)
     for warning in history_warnings:
         typer.secho(warning, fg="yellow")
-    turn_count = sum(len(row["turns"]) for row in sessions)
+    turn_count = sum(row["turn_count"] for row in sessions)
     waiting = len(digest_candidates(project))
     say(
         f"History: {len(sessions)} sessions, {turn_count} turns; "

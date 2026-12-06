@@ -794,6 +794,13 @@ def _turn_dict(turn: Any, session: str, *, include_tool_output: bool) -> dict[st
     }
 
 
+def last_turns_hint(session: str, last_turn: int) -> str:
+    return (
+        f"read_history(session='{session}', "
+        f"from_turn={max(1, last_turn - 9)}, to_turn={last_turn})"
+    )
+
+
 def read_history(
     project: Project,
     session: str,
@@ -816,9 +823,9 @@ def read_history(
     except (OSError, ValueError) as exc:
         return {"error": f"Could not read {handle}: {exc}"}
 
+    last = turns[-1].turn if turns else 0
     if from_turn <= 0 and to_turn <= 0:
         data = read_digest(project, handle)
-        last = turns[-1].turn if turns else 0
         result: dict[str, Any] = {}
         if data is not None and turns and digest_covers(data, last):
             result["digest"] = digest_body(data)
@@ -828,8 +835,7 @@ def read_history(
             if last:
                 result["digest_note"] = (
                     "No digest covers this session yet. Read its last turns: "
-                    f"read_history(session='{handle}', "
-                    f"from_turn={max(1, last - 9)}, to_turn={last})"
+                    + last_turns_hint(handle, last)
                 )
             else:
                 result["digest_note"] = "This session has no turns yet."
@@ -838,6 +844,7 @@ def read_history(
             for turn in turns[:20]
         ]
         result["total_turns"] = len(turns)
+        result["last_turn"] = last
         return result
 
     start = max(1, int(from_turn or 1))
@@ -847,15 +854,15 @@ def read_history(
     warning = ""
     if end - start + 1 > 40:
         cut = start + 39
-        if cut < len(turns):
+        if cut < last:
             end = cut
-            next_end = min(cut + 40, len(turns))
+            next_end = min(cut + 40, last)
             warning = (
                 f"Next: read_history(session='{handle}', from_turn={cut + 1}, "
                 f"to_turn={next_end})"
             )
         else:
-            end = min(end, len(turns))
+            end = min(end, last)
     selected = [turn for turn in turns if start <= turn.turn <= end]
     result: dict[str, Any] = {
         "turns": [
@@ -863,6 +870,7 @@ def read_history(
             for turn in selected
         ],
         "total_turns": len(turns),
+        "last_turn": last,
     }
     if warning:
         result["warning"] = warning
@@ -905,6 +913,8 @@ def history_sessions(project: Project) -> tuple[list[dict[str, Any]], list[str]]
             {
                 "session": handle,
                 "turns": turns,
+                "last_turn": turns[-1].turn,
+                "turn_count": len(turns),
                 "digest": digest,
                 "first_date": dates[0] if dates else "",
                 "last_date": dates[-1] if dates else "",
@@ -938,8 +948,8 @@ def list_sessions(
     sessions = []
     for row in filtered[:limit]:
         digest = row["digest"] or {}
-        covered = bool(row["turns"]) and digest_covers(
-            digest, int(row["turns"][-1].turn)
+        covered = bool(row["turn_count"]) and digest_covers(
+            digest, int(row["last_turn"])
         )
         sessions.append(
             {
@@ -947,7 +957,7 @@ def list_sessions(
                 "first_date": row["first_date"],
                 "last_date": row["last_date"],
                 "agents": row["agents"],
-                "turns": len(row["turns"]),
+                "turns": row["turn_count"],
                 "title": str(
                     (digest.get("title") if covered else "")
                     or row["opencode_title"]

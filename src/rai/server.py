@@ -557,8 +557,9 @@ def make_server(project: Project) -> FastMCP:
 
         session: e.g. "S14" (from list_sessions or a search hit).
         from_turn, to_turn: inclusive turn numbers; at most 40 turns per call.
-        Omit both to get the session's digest (a model's summary), its first 20 turns
-        and total_turns; to read the end of a session, pass from_turn=total_turns-9.
+        Omit both to get the session's digest (a model's summary), its first 20 turns,
+        total_turns and last_turn; to read the end of a session, pass
+        from_turn=last_turn-9.
         If no digest covers the session, digest is null and digest_note gives the
         range for its last turns.
         include_tool_output: false (default) shortens tool output to one line.

@@ -462,6 +462,7 @@ def test_read_history_caps_the_window(project, fake_ollama, monkeypatch):
     assert len(result["turns"]) == 40
     assert result["turns"][0]["ref"] == "S1 T1"
     assert result["turns"][-1]["ref"] == "S1 T40"
+    assert result["total_turns"] == 100 and result["last_turn"] == 100
     assert "warning" in result
     assert "from_turn=41" in result["warning"]
 
@@ -498,6 +499,33 @@ def test_sync_index_updates_timestamps_without_reembedding(
 
     assert row["ts"].startswith("2026-02-02")
     assert row["embedding"] is not None
+
+
+def test_read_history_keeps_the_real_last_turn_after_a_gap(
+    project, fake_ollama, monkeypatch
+):
+    created = datetime(2026, 1, 1, 9, tzinfo=UTC)
+    messages = [
+        user(f"Thought number {number}.", ms(created) + number * 1000)
+        for number in range(1, 101)
+    ]
+    fake_open_code(
+        monkeypatch,
+        [session("ses_a", created, created)],
+        {"ses_a": export(*messages, sid="ses_a")},
+    )
+    ingest_sessions(project)
+    path = turn_path(project, "S1")
+    lines = path.read_text(encoding="utf-8").splitlines()
+    path.write_text("\n".join(lines[:49] + lines[50:]) + "\n", encoding="utf-8")
+
+    whole = read_history(project, "S1")
+    assert whole["total_turns"] == 99 and whole["last_turn"] == 100
+    middle = read_history(project, "S1", from_turn=41, to_turn=200)
+    assert "to_turn=100" in middle["warning"]
+    page = read_history(project, "S1", from_turn=61, to_turn=200)
+    assert page["last_turn"] == 100
+    assert page["turns"][-1]["ref"] == "S1 T100"
 
 
 def test_digest_validation_drops_unverifiable_claims(project, monkeypatch):
