@@ -466,7 +466,7 @@ def test_status_open_and_wrap_link_sessions_so_a_wrapped_one_is_not_reported(
         ).output
     )
 
-    # `rai open` links too (and asks for no export).
+    # `rai open` links too, and ingests the session into the history.
     KnowledgeStore(project).record_episode("d2", [], "l", agent="peer", replaces="K1")
     fake.calls.clear()
     monkeypatch.chdir(tmp_path)
@@ -475,7 +475,7 @@ def test_status_open_and_wrap_link_sessions_so_a_wrapped_one_is_not_reported(
     monkeypatch.setattr(cli.os, "execv", lambda binary, args: None)
     assert runner.invoke(app, ["--project", str(project.root), "open"]).exit_code == 0
     assert KnowledgeStore(project).node("K2").session == "ses_wrapped"
-    assert exports_made(fake) == []
+    assert exports_made(fake) == ["ses_wrapped"]
 
     # So does recovering: a wrapped session is refused as already recorded.
     KnowledgeStore(project).record_episode("d3", [], "l", agent="peer")
@@ -782,28 +782,33 @@ def test_status_says_nothing_when_opencode_is_unavailable(project, fake_ollama):
     assert out.exit_code == 0 and "ended without /wrap" not in out.output
 
 
-def test_open_mentions_waiting_sessions_from_the_cache_without_exporting(
+def test_open_ingests_new_sessions_and_mentions_the_cache_without_exporting(
     project, fake_ollama, monkeypatch, tmp_path
 ):
     import rai.cli as cli
 
     fake = FakeOpenCode(monkeypatch, project, **make_listing(project))
     monkeypatch.setattr(oc, "datetime", _FrozenDatetime)
-    # Nothing is cached yet, so `open` has nothing to say (and makes no export).
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(cli, "_opencode_info", lambda: (True, 2, "2.3.2"))
     monkeypatch.setattr(cli.shutil, "which", lambda name: "/bin/opencode")
     monkeypatch.setattr(cli.os, "execv", lambda binary, args: None)
     first = runner.invoke(app, ["--project", str(project.root), "open"])
-    assert "ended without /wrap" not in first.output and exports_made(fake) == []
+    assert "ended without /wrap" not in first.output
+    assert sorted(exports_made(fake)) == [
+        "ses_new",
+        "ses_old",
+        "ses_smoke",
+        "ses_wrapped",
+    ]
 
     oc.unwrapped_sessions(project, now=NOW)  # what `rai status` does
     fake.calls.clear()
     out = runner.invoke(app, ["--project", str(project.root), "open"])
     assert out.exit_code == 0, out.output
     assert "1 earlier session(s) ended without /wrap; see `rai status`." in out.output
-    assert exports_made(fake) == []  # the cache and one `session list`, no more
-    assert fake.calls == [["session", "list", "--format", "json"]]
+    assert exports_made(fake) == []  # already ingested: the cache, no exports
+    assert all(call[:2] == ["session", "list"] for call in fake.calls)
 
 
 def test_open_stays_quiet_when_opencode_cannot_be_asked(

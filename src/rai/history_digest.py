@@ -1,0 +1,497 @@
+"""Background digests of past sessions: an index into the conversation history.
+
+A digest is written by the summarising model, validated against the transcript,
+and stored under `.rai/history_digests/`. It is derived material: the turns stay
+the record, and every digest says which turns it covers.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import re
+import subprocess
+from collections.abc import Iterator
+from contextlib import contextmanager
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+from .config import Project
+from .history import HistoryTurn, read_turns, session_index
+from .llm import artefact_prompt_version, chat_json, load_prompt
+from .opencode_sessions import _parse_time
+from .provenance import utc_now
+
+log = logging.getLogger("rai.history_digest")
+
+MAX_DIGEST_CHARS = 120_000
+QUIET = timedelta(minutes=15)
+MIN_WRITER_TURNS = 2
+MIN_WRITER_CHARS = 200
+DIGEST_DIR = "history_digests"
+
+DIGEST_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "title": {"type": "string"},
+        "summary": {"type": "string"},
+        "topics": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "label": {"type": "string"},
+                    "turns": {"type": "string"},
+                },
+                "required": ["label", "turns"],
+            },
+        },
+        "sources": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "ref": {"type": "string"},
+                    "turns": {"type": "string"},
+                },
+                "required": ["ref", "turns"],
+            },
+        },
+        "writer_positions": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "gist": {"type": "string"},
+                    "quote": {"type": "string"},
+                    "turn": {"type": "string"},
+                    "firmness": {
+                        "type": "string",
+                        "enum": ["decided", "leaning", "exploring", "rejected"],
+                    },
+                    "supersedes_turn": {"type": "string"},
+                },
+                "required": ["gist", "quote", "turn", "firmness"],
+            },
+        },
+        "agent_proposals": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "gist": {"type": "string"},
+                    "turn": {"type": "string"},
+                    "writer_response": {
+                        "type": "string",
+                        "enum": ["accepted", "modified", "rejected", "unanswered"],
+                    },
+                    "response_turn": {"type": "string"},
+                },
+                "required": ["gist", "turn", "writer_response"],
+            },
+        },
+        "open_threads": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "gist": {"type": "string"},
+                    "turns": {"type": "string"},
+                },
+                "required": ["gist", "turns"],
+            },
+        },
+        "left_off": {"type": "string"},
+    },
+    "required": [
+        "title",
+        "summary",
+        "topics",
+        "sources",
+        "writer_positions",
+        "agent_proposals",
+        "open_threads",
+        "left_off",
+    ],
+}
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+def render_transcript(turns: list[HistoryTurn]) -> str:
+    lines = []
+    for t in turns:
+        head = f"[T{t.turn} · {t.speaker} · {t.ts[:10]}]"
+        if t.forgotten:
+            lines.append(f"{head} (forgotten)")
+        elif t.speaker == "tool":
+            lines.append(f"{head} {t.text[:300]}")
+        else:
+            lines.append(f"{head} {t.text}")
+    return "\n\n".join(lines)
+
+
+def _split_turns(turns: list[HistoryTurn]) -> list[list[HistoryTurn]]:
+    chunks: list[list[HistoryTurn]] = []
+    current: list[HistoryTurn] = []
+    size = 0
+    for turn in turns:
+        rendered = render_transcript([turn])
+        addition = len(rendered) + (2 if current else 0)
+        if current and size + addition > MAX_DIGEST_CHARS:
+            chunks.append(current)
+            current = []
+            size = 0
+        current.append(turn)
+        size += len(rendered) + (2 if size else 0)
+    if current:
+        chunks.append(current)
+    return chunks or [[]]
+
+
+def _merge_parts(parts: list[dict[str, Any]]) -> dict[str, Any]:
+    first = parts[0] if parts else {}
+    count = len(parts)
+    title = str(first.get("title") or "")
+    summary = str(first.get("summary") or "")
+    if count > 1:
+        suffix = f" (Long session: {count} parts.)"
+        title += suffix
+        summary += suffix
+    merged: dict[str, Any] = {
+        "title": title,
+        "summary": summary,
+        "left_off": str((parts[-1] if parts else {}).get("left_off") or ""),
+    }
+    for key in (
+        "topics",
+        "sources",
+        "writer_positions",
+        "agent_proposals",
+        "open_threads",
+    ):
+        merged[key] = [
+            item
+            for part in parts
+            for item in (part.get(key) or [])
+            if isinstance(item, dict)
+        ]
+    return merged
+
+
+def validate_digest(raw: dict[str, Any], turns: list[HistoryTurn]) -> dict[str, Any]:
+    by_n = {t.turn: t for t in turns}
+
+    def turn_of(ref: str) -> int | None:
+        match = re.fullmatch(r"\s*T?(\d+)\s*", str(ref or ""))
+        return int(match.group(1)) if match and int(match.group(1)) in by_n else None
+
+    def span_ok(ref: str) -> bool:  # "T3", "T3-T9", "T3, T7"
+        nums = re.findall(r"\d+", str(ref or ""))
+        return bool(nums) and all(int(number) in by_n for number in nums)
+
+    def flat(value: Any) -> str:
+        return " ".join(str(value).casefold().split())
+
+    out: dict[str, Any] = {
+        key: str(raw.get(key) or "") for key in ("title", "summary", "left_off")
+    }
+    topics = []
+    for item in raw.get("topics") or []:
+        if isinstance(item, dict) and span_ok(item.get("turns")):
+            topics.append(item)
+        else:
+            log.warning("Digest dropped a topic with unknown turns: %r", item)
+    out["topics"] = topics
+    sources = []
+    for item in raw.get("sources") or []:
+        if isinstance(item, dict) and span_ok(item.get("turns")):
+            sources.append(item)
+        else:
+            log.warning("Digest dropped a source with unknown turns: %r", item)
+    out["sources"] = sources
+    threads = []
+    for item in raw.get("open_threads") or []:
+        if isinstance(item, dict) and span_ok(item.get("turns")):
+            threads.append(item)
+        else:
+            log.warning("Digest dropped a thread with unknown turns: %r", item)
+    out["open_threads"] = threads
+
+    positions = []
+    writer_turns = [t for t in turns if t.speaker == "writer" and not t.forgotten]
+    for position in raw.get("writer_positions") or []:
+        if not isinstance(position, dict):
+            log.warning("Digest dropped a non-object writer position.")
+            continue
+        number = turn_of(position.get("turn"))
+        quote = str(position.get("quote") or "").strip()
+        if not quote or len(quote.split()) > 40:
+            log.warning("Digest dropped a writer position without a short quote.")
+            continue
+        home = next(
+            (
+                t
+                for t in writer_turns
+                if t.turn == number and flat(quote) in flat(t.text)
+            ),
+            None,
+        ) or next((t for t in writer_turns if flat(quote) in flat(t.text)), None)
+        if home is None:
+            log.warning("Digest dropped a writer position whose quote is not theirs.")
+            continue
+        position = {**position, "turn": f"T{home.turn}"}
+        if (
+            position.get("supersedes_turn")
+            and turn_of(position["supersedes_turn"]) is None
+        ):
+            position.pop("supersedes_turn")
+        positions.append(position)
+    out["writer_positions"] = positions
+
+    proposals = []
+    for proposal in raw.get("agent_proposals") or []:
+        if not isinstance(proposal, dict):
+            log.warning("Digest dropped a non-object agent proposal.")
+            continue
+        number = turn_of(proposal.get("turn"))
+        if number is None or by_n[number].speaker in ("writer", "tool"):
+            log.warning("Digest dropped an agent proposal not from an agent turn.")
+            continue
+        proposals.append(proposal)
+    out["agent_proposals"] = proposals
+    return out
+
+
+_RECORD_ID = re.compile(r"""["']?\bid["']?\s*:\s*["']([DOC]\d+)["']""")
+
+
+def records_made(turns: list[HistoryTurn]) -> list[dict[str, str]]:
+    """Ids of records the agents made, found in tool results, not by the model."""
+    found: dict[str, str] = {}
+    for turn in turns:
+        if turn.speaker != "tool" or not turn.tool:
+            continue
+        text = str(turn.tool.get("result") or "")
+        for match in _RECORD_ID.finditer(text):
+            found.setdefault(match.group(1), f"T{turn.turn}")
+    return [{"id": record_id, "turn": turn} for record_id, turn in found.items()]
+
+
+def digest_path(project: Project, handle: str) -> Path:
+    return project.state_dir / DIGEST_DIR / f"{handle}.json"
+
+
+def read_digest(project: Project, handle: str) -> dict[str, Any] | None:
+    try:
+        data = json.loads(digest_path(project, handle).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _write_digest(path: Path, data: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(
+        json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+    )
+    tmp.replace(path)
+
+
+def digest_session(project: Project, handle: str) -> dict[str, Any]:
+    """Write one session's digest from its stored turns; return the file data."""
+    handle = handle.strip().upper()
+    turns = read_turns(project, handle)
+    if not turns:
+        raise ValueError(f"No turns in {handle}.")
+    parts = _split_turns(turns)
+    system = load_prompt("history_digest")
+    raws = []
+    for number, part in enumerate(parts, start=1):
+        user = render_transcript(part)
+        if len(parts) > 1:
+            user = f"Part {number} of {len(parts)}.\n\n{user}"
+        raws.append(
+            chat_json(
+                project,
+                system,
+                user,
+                DIGEST_SCHEMA,
+                stage="summarising",
+            )
+        )
+    first = raws[0] if raws else {}
+    if (
+        not str(first.get("title") or "").strip()
+        or not str(first.get("summary") or "").strip()
+    ):
+        raise ValueError(f"The model returned an empty digest for {handle}.")
+    digest = validate_digest(_merge_parts(raws), turns)
+    digest["records_made"] = records_made(turns)
+    record = session_index(project).get(handle, {})
+    data = {
+        "session": handle,
+        "opencode_id": str(record.get("opencode_id") or ""),
+        "covers_through_turn": turns[-1].turn,
+        "prompt_version": artefact_prompt_version("history_digest"),
+        "model": project.models.summarising,
+        "generated_at": utc_now(),
+        "digest": digest,
+    }
+    _write_digest(digest_path(project, handle), data)
+    return data
+
+
+def digest_candidates(project: Project) -> list[dict[str, Any]]:
+    """Sessions that are quiet, substantial and not already digested at this version."""
+    now = _now()
+    version = artefact_prompt_version("history_digest")
+    out: list[dict[str, Any]] = []
+    try:
+        handles = session_index(project)
+    except (OSError, ValueError) as exc:
+        log.warning("Could not read the history session index: %s", exc)
+        return out
+    for handle in handles:
+        try:
+            turns = read_turns(project, handle)
+        except (OSError, ValueError):
+            continue
+        if not turns:
+            continue
+        last = _parse_time(turns[-1].ts)
+        if last is None or now - last < QUIET:
+            continue
+        writers = [
+            turn for turn in turns if turn.speaker == "writer" and not turn.forgotten
+        ]
+        writer_chars = sum(len(turn.text) for turn in writers)
+        if len(writers) < MIN_WRITER_TURNS and writer_chars < MIN_WRITER_CHARS:
+            continue
+        current = read_digest(project, handle)
+        if current is not None:
+            try:
+                covered = int(current.get("covers_through_turn") or 0)
+            except (ArithmeticError, TypeError, ValueError):
+                covered = 0
+            body = current.get("digest")
+            body = body if isinstance(body, dict) else {}
+            if (
+                covered >= turns[-1].turn
+                and current.get("prompt_version") == version
+                and current.get("model") == project.models.summarising
+                and str(body.get("title") or "").strip()
+                and str(body.get("summary") or "").strip()
+            ):
+                continue
+        out.append(
+            {
+                "session": handle,
+                "turns": len(turns),
+                "chars": sum(len(turn.text) for turn in turns),
+                "last_ts": turns[-1].ts,
+            }
+        )
+    out.sort(key=lambda item: item["last_ts"], reverse=True)
+    return out
+
+
+@contextmanager
+def try_lock(project: Project) -> Iterator[bool]:
+    path = project.state_dir / "locks" / "history_digest.lock"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a") as fh:
+        fcntl = None
+        try:
+            import fcntl as _fcntl
+
+            fcntl = _fcntl
+            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            yield False
+            return
+        except ImportError:
+            pass
+        try:
+            yield True
+        finally:
+            if fcntl is not None:
+                try:
+                    fcntl.flock(fh, fcntl.LOCK_UN)
+                except Exception:  # noqa: BLE001
+                    pass
+
+
+def run_background(project: Project, *, max_digests: int = 20) -> dict[str, Any]:
+    """Ingest, embed, digest and rebuild, each step isolated from the others."""
+    from .brief import build_brief
+    from .history import ingest_sessions
+    from .history_index import sync_history_index
+
+    with try_lock(project) as locked:
+        if not locked:
+            return {"skipped": "another run is in progress"}
+        result: dict[str, Any] = {"skipped": "", "digested": 0, "failed": []}
+        try:
+            ingested = ingest_sessions(project)
+            if ingested.unavailable:
+                log.warning("history digest: %s", ingested.unavailable)
+            if ingested.mismatched:
+                log.warning(
+                    "history digest: changed transcripts: %s",
+                    ", ".join(ingested.mismatched),
+                )
+        except Exception:  # noqa: BLE001
+            log.exception("history digest: ingestion failed")
+        try:
+            indexed = sync_history_index(project, embed=True)
+            if indexed.get("warning"):
+                log.warning("history digest: %s", indexed["warning"])
+        except Exception:  # noqa: BLE001
+            log.exception("history digest: indexing failed")
+        try:
+            candidates = digest_candidates(project)
+        except Exception:  # noqa: BLE001
+            log.exception("history digest: could not list sessions needing a digest")
+            candidates = []
+        for candidate in candidates[: max(0, int(max_digests))]:
+            try:
+                digest_session(project, candidate["session"])
+                result["digested"] += 1
+            except Exception as exc:  # noqa: BLE001
+                log.exception("history digest: %s failed", candidate["session"])
+                result["failed"].append(f"{candidate['session']}: {exc}")
+        try:
+            indexed = sync_history_index(project, embed=True)
+            if indexed.get("warning"):
+                log.warning("history digest: %s", indexed["warning"])
+        except Exception:  # noqa: BLE001
+            log.exception("history digest: indexing new digests failed")
+        try:
+            build_brief(project)
+        except Exception:  # noqa: BLE001
+            log.exception("history digest: briefing rebuild failed")
+        return result
+
+
+def spawn_background(project: Project) -> None:
+    """Start `rai history digest` detached; it outlives `rai open`'s exec."""
+    from .render import rai_command
+
+    logs = project.state_dir / "logs"
+    logs.mkdir(parents=True, exist_ok=True)
+    out = (logs / "history.out").open("ab")
+    subprocess.Popen(
+        [*rai_command(project), "--project", str(project.root), "history", "digest"],
+        cwd=project.root,
+        stdin=subprocess.DEVNULL,
+        stdout=out,
+        stderr=subprocess.STDOUT,
+        start_new_session=True,
+        env={**os.environ, "RAI_LOG_NAME": "history.log", "PWD": str(project.root)},
+    )

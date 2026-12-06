@@ -84,6 +84,10 @@ def _hermetic_config(request, monkeypatch, tmp_path):
             # No fast test runs the real `opencode`, whatever is installed here;
             # a test that wants sessions fakes the binary.
             monkeypatch.setattr("rai.opencode_sessions._find_binary", lambda: None)
+            # No fast test starts the detached history-digest worker.
+            monkeypatch.setattr(
+                "rai.history_digest.spawn_background", lambda project: None
+            )
             # What a test learns about an embedding outage must not follow it on.
             monkeypatch.setattr("rai.embed._FAILED_AT", {})
         yield

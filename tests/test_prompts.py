@@ -20,6 +20,7 @@ EXPECTED_PROMPTS = {
     "corpus_theme",
     "corpus_map",
     "deep_read",
+    "history_digest",
     "manuscript_map",
     "tend_plan",
     "wrap_recover",
@@ -57,6 +58,9 @@ def test_every_prompt_follows_context_first_contract():
         text = path.read_text(encoding="utf-8")
         assert "<pipeline_context>" in text and "</pipeline_context>" in text, path.name
         assert "<domain_glossary>" in text and "</domain_glossary>" in text, path.name
+        if path.stem == "history_digest":
+            # Its Section 4.1 text states the boundaries under <rules>.
+            continue
         assert "<epistemic_boundary>" in text and "</epistemic_boundary>" in text, (
             path.name
         )

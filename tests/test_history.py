@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime, timedelta
 
 import rai.history as history
+import rai.history_digest as history_digest
 import rai.history_index as history_index
 from rai.history import (
+    HistoryTurn,
+    _append_jsonl,
     ingest_sessions,
     parse_export,
     read_turns,
@@ -286,3 +290,130 @@ def test_read_history_caps_the_window(project, fake_ollama, monkeypatch):
     assert result["turns"][-1]["ref"] == "S1 T40"
     assert "warning" in result
     assert "from_turn=41" in result["warning"]
+
+
+def test_digest_validation_drops_unverifiable_claims(project, monkeypatch):
+    created = datetime(2026, 1, 1, 9, tzinfo=UTC)
+    data = export(
+        user("I'll drop the Weber comparison from chapter 2.", ms(created)),
+        peer(
+            text("The Weber comparison is still useful."),
+            t=ms(created) + 1000,
+        ),
+        user("Yes, drop it.", ms(created) + 2000),
+        sid="ses_a",
+    )
+    fake_open_code(monkeypatch, [session("ses_a", created, created)], {"ses_a": data})
+    ingest_sessions(project)
+    raw = {
+        "title": "Weber and chapter 2",
+        "summary": "The writer decided to drop the comparison.",
+        "topics": [{"label": "Weber", "turns": "T999"}],
+        "sources": [],
+        "writer_positions": [
+            {
+                "gist": "not verbatim",
+                "quote": "I will drop the Weber comparison",
+                "turn": "T1",
+                "firmness": "decided",
+            },
+            {
+                "gist": "agent's words",
+                "quote": "The Weber comparison is still useful.",
+                "turn": "T2",
+                "firmness": "decided",
+            },
+            {
+                "gist": "drop the comparison",
+                "quote": "I'll drop the Weber comparison from chapter 2.",
+                "turn": "T1",
+                "firmness": "decided",
+            },
+        ],
+        "agent_proposals": [
+            {"gist": "not an agent turn", "turn": "T1", "writer_response": "accepted"}
+        ],
+        "open_threads": [],
+        "left_off": "Stopped after dropping the comparison.",
+    }
+    monkeypatch.setattr(history_digest, "chat_json", lambda *args, **kwargs: raw)
+
+    history_digest.digest_session(project, "S1")
+
+    stored = json.loads(
+        (project.state_dir / "history_digests" / "S1.json").read_text(encoding="utf-8")
+    )
+    assert stored["covers_through_turn"] == 3
+    assert stored["prompt_version"]
+    assert stored["digest"]["topics"] == []
+    assert stored["digest"]["agent_proposals"] == []
+    assert [p["gist"] for p in stored["digest"]["writer_positions"]] == [
+        "drop the comparison"
+    ]
+
+
+def test_only_quiet_sessions_need_a_digest(project, monkeypatch):
+    now = datetime(2026, 1, 1, 12, tzinfo=UTC)
+    created = now - timedelta(hours=2)
+    data = export(
+        user("First writer thought.", ms(created)),
+        user("Second writer thought.", ms(created) + 1000),
+        sid="ses_a",
+    )
+    fake_open_code(monkeypatch, [session("ses_a", created, created)], {"ses_a": data})
+    ingest_sessions(project)
+    monkeypatch.setattr(history_digest, "_now", lambda: now)
+
+    def set_time(when):
+        turns = read_turns(project, "S1")
+        for turn in turns:
+            turn.ts = when.isoformat()
+        turn_path(project, "S1").write_text(
+            "".join(json.dumps(turn.to_json()) + "\n" for turn in turns),
+            encoding="utf-8",
+        )
+
+    set_time(now - timedelta(minutes=5))
+    assert history_digest.digest_candidates(project) == []
+
+    set_time(now - timedelta(minutes=20))
+    assert [item["session"] for item in history_digest.digest_candidates(project)] == [
+        "S1"
+    ]
+
+    raw = {
+        "title": "A quiet session",
+        "summary": "The writer thought aloud.",
+        "topics": [],
+        "sources": [],
+        "writer_positions": [],
+        "agent_proposals": [],
+        "open_threads": [],
+        "left_off": "",
+    }
+    monkeypatch.setattr(history_digest, "chat_json", lambda *args, **kwargs: raw)
+    history_digest.digest_session(project, "S1")
+    assert history_digest.digest_candidates(project) == []
+
+    _append_jsonl(
+        turn_path(project, "S1"),
+        [
+            HistoryTurn(
+                turn=3,
+                ts=(now - timedelta(minutes=20)).isoformat(),
+                speaker="writer",
+                text="A third thought after the digest.",
+            ).to_json()
+        ],
+    )
+    assert [item["session"] for item in history_digest.digest_candidates(project)] == [
+        "S1"
+    ]
+
+
+def test_background_run_skips_when_locked(project):
+    with history_digest.try_lock(project) as locked:
+        assert locked
+        result = history_digest.run_background(project)
+
+    assert result == {"skipped": "another run is in progress"}

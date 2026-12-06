@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import difflib
+import logging
 import os
 import re
 import shutil
@@ -939,6 +940,13 @@ def refresh(
         typer.secho(note_result["warning"], fg="yellow")
     TendEngine(project).tend_after_refresh(updated_keys=updated_keys or None, say=say)
     build_brief(project)
+    from .history_digest import run_background
+
+    result = run_background(project)
+    if result.get("skipped"):
+        say(str(result["skipped"]))
+    elif result["digested"]:
+        say(f"Wrote {result['digested']} history digest(s).")
     say("Refresh complete.")
 
 
@@ -989,6 +997,38 @@ def history_sync(
             f"Run `rai history sync --reparse {handle}`.",
             fg="yellow",
         )
+
+
+@history_app.command("digest")
+def history_digest(
+    max_digests: Annotated[
+        int, typer.Option("--max", help="At most this many digests (default 20)")
+    ] = 20,
+    dry_run: Annotated[
+        bool,
+        typer.Option("--dry-run", help="List sessions needing a digest; make no calls"),
+    ] = False,
+) -> None:
+    """Write the digests that are missing or out of date."""
+    from .history_digest import digest_candidates, run_background
+
+    project = _project()
+    if dry_run:
+        candidates = digest_candidates(project)
+        for candidate in candidates:
+            say(
+                f"{candidate['session']}  {candidate['chars']} characters  "
+                f"{candidate['turns']} turns"
+            )
+        say(f"{len(candidates)} session(s) need a digest.")
+        return
+    result = run_background(project, max_digests=max_digests)
+    if result.get("skipped"):
+        say(str(result["skipped"]))
+        return
+    say(f"Wrote {result['digested']} digest(s).")
+    for failure in result["failed"]:
+        typer.secho(str(failure), fg="yellow")
 
 
 def _turn_range(text: str) -> tuple[int, int]:
@@ -1612,7 +1652,20 @@ def open_session() -> None:
         raise typer.Exit(1)
     binary = shutil.which("opencode")
     from .brief import build_brief, since_last_session
+    from .history import ingest_sessions
+    from .history_digest import spawn_background
 
+    report = ingest_sessions(project, limit=5)
+    if report.unavailable:
+        typer.secho(report.unavailable, fg="yellow")
+    if report.new_sessions:
+        say(f"Added {report.new_sessions} session(s) to the history.")
+    for handle in report.mismatched:
+        typer.secho(
+            f"{handle} changed since it was stored. "
+            f"Run `rai history sync --reparse {handle}`.",
+            fg="yellow",
+        )
     # Always rebuild: the briefing is what the session starts from, and it can
     # be stale after edits, a refresh or a tending run since it was written.
     build_brief(project)
@@ -1627,6 +1680,12 @@ def open_session() -> None:
         waiting = 0
     if waiting:
         say(f"{waiting} earlier session(s) ended without /wrap; see `rai status`.")
+    try:
+        spawn_background(project)
+    except OSError as exc:
+        logging.getLogger("rai.cli").warning(
+            "Could not start the history digest: %s", exc
+        )
     os.chdir(project.root)
     # OpenCode takes its working directory from $PWD, which chdir doesn't update;
     # without this it would open in whatever folder you ran `rai open` from.
