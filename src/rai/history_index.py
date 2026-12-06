@@ -306,8 +306,9 @@ def _embed_rows(
                 raise ValueError(f"got {len(matrix)} vectors for {len(batch)} texts")
         except Exception as exc:  # noqa: BLE001 - keyword search must survive
             return done, (
-                f"History vectors could not be built ({exc}); keyword "
-                "search still works and `rai reembed` will try again."
+                f"History vectors could not be built ({exc}); keyword search "
+                "still works and the next background run or `rai refresh` will "
+                "try again."
             )
         for row, vector in zip(batch, matrix, strict=True):
             blob = np.asarray(vector, dtype=np.float32).tobytes()
@@ -1061,7 +1062,7 @@ def history_index_problem(project: Project) -> str:
         if missing:
             messages.append(
                 f"History search index is missing vectors for {missing} turn "
-                "part(s); run `rai reembed`."
+                "part(s); run `rai refresh`."
             )
         return " ".join(messages)
     finally:
