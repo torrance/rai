@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from .config import Project
-from .history import HistoryTurn, read_turns, session_index
+from .history import DIGEST_DIR, HistoryTurn, _lock, read_turns, session_index
 from .llm import artefact_prompt_version, chat_json, load_prompt
 from .opencode_sessions import _parse_time
 from .provenance import utc_now
@@ -30,7 +30,6 @@ MAX_DIGEST_CHARS = 120_000
 QUIET = timedelta(minutes=15)
 MIN_WRITER_TURNS = 2
 MIN_WRITER_CHARS = 200
-DIGEST_DIR = "history_digests"
 
 DIGEST_SCHEMA = {
     "type": "object",
@@ -333,17 +332,27 @@ def digest_session(project: Project, handle: str) -> dict[str, Any]:
         raise ValueError(f"The model returned an empty digest for {handle}.")
     digest = validate_digest(_merge_parts(raws), turns)
     digest["records_made"] = records_made(turns)
-    record = session_index(project).get(handle, {})
-    data = {
-        "session": handle,
-        "opencode_id": str(record.get("opencode_id") or ""),
-        "covers_through_turn": turns[-1].turn,
-        "prompt_version": artefact_prompt_version("history_digest"),
-        "model": project.models.summarising,
-        "generated_at": utc_now(),
-        "digest": digest,
-    }
-    _write_digest(digest_path(project, handle), data)
+    with _lock(project):
+        fresh = read_turns(project, handle)
+        if len(fresh) != len(turns) or any(
+            new.turn != old.turn
+            or new.speaker != old.speaker
+            or new.text != old.text
+            or new.forgotten != old.forgotten
+            for new, old in zip(fresh, turns, strict=False)
+        ):
+            raise ValueError(f"{handle} changed while it was being digested.")
+        record = session_index(project).get(handle, {})
+        data = {
+            "session": handle,
+            "opencode_id": str(record.get("opencode_id") or ""),
+            "covers_through_turn": turns[-1].turn,
+            "prompt_version": artefact_prompt_version("history_digest"),
+            "model": project.models.summarising,
+            "generated_at": utc_now(),
+            "digest": digest,
+        }
+        _write_digest(digest_path(project, handle), data)
     return data
 
 

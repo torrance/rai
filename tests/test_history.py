@@ -12,9 +12,11 @@ import rai.history_index as history_index
 from rai.history import (
     HistoryTurn,
     _append_jsonl,
+    forget_session,
     ingest_sessions,
     parse_export,
     read_turns,
+    reparse_session,
     session_index,
     turn_path,
 )
@@ -511,3 +513,46 @@ def test_brief_shows_recent_sessions_and_dated_decisions(project, monkeypatch):
     (directory / "S1.json").unlink()
     pending = build_brief(project)
     assert "Earlier sessions are being summarised; use list_sessions." in pending
+
+
+def test_forget_blanks_turns_and_survives_reingest(project, fake_ollama, monkeypatch):
+    created = datetime(2026, 1, 1, 9, tzinfo=UTC)
+    secret = "The secret phrase is deactivation by algorithm."
+    info = session("ses_a", created, created)
+    data = export(
+        user(secret, ms(created)),
+        user("A second thought.", ms(created) + 1000),
+        sid="ses_a",
+    )
+    fake_open_code(monkeypatch, [info], {"ses_a": data})
+    ingest_sessions(project)
+    assert search_history(project, "secret phrase", mode="exact")["hits"]
+    directory = project.state_dir / "history_digests"
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / "S1.json").write_text("{}", encoding="utf-8")
+
+    forget_session(project, "S1", [1], "private")
+
+    events = [
+        json.loads(line)
+        for line in (project.ledger_dir / "history" / "forgotten.jsonl")
+        .read_text(encoding="utf-8")
+        .split("\n")
+        if line.strip()
+    ]
+    assert events[-1]["turns"] == [1]
+    stored = read_turns(project, "S1")
+    assert stored[0].forgotten and stored[0].text == "" and stored[0].tool is None
+    assert secret not in turn_path(project, "S1").read_text(encoding="utf-8")
+    assert search_history(project, "secret phrase", mode="exact")["hits"] == []
+    shown = read_history(project, "S1", from_turn=1, to_turn=2)
+    assert shown["turns"][0]["text"] == "[forgotten at the writer's request]"
+    assert not (directory / "S1.json").exists()
+
+    info.updated = created + timedelta(minutes=1)
+    ingest_sessions(project)
+    assert read_turns(project, "S1")[0].text == ""
+    reparse_session(project, "S1")
+    reparsed = read_turns(project, "S1")
+    assert reparsed[0].text == ""
+    assert reparsed[1].text == "A second thought."

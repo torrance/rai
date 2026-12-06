@@ -17,7 +17,13 @@ from rapidfuzz import fuzz
 
 from .config import Project, parse_ref
 from .embed import embed_query
-from .history import history_dir, read_turns, session_index, turn_path
+from .history import (
+    DIGEST_DIR,
+    forgotten_sessions,
+    read_turns,
+    session_index,
+    turn_path,
+)
 from .opencode_sessions import _parse_time
 from .search import RRF_K, fts_query
 from .store import VEC_K_MAX, Store
@@ -26,7 +32,6 @@ log = logging.getLogger("rai.history_index")
 
 TURN_PART_CHARS = 1500
 EMBED_BATCH = 64
-DIGEST_DIR = "history_digests"
 POOL = 50
 SEARCH_DEGRADED = (
     "Meaning-based search is unavailable (embedding service unreachable); these "
@@ -89,25 +94,6 @@ def _split_text(text: str, limit: int = TURN_PART_CHARS) -> list[str]:
     if current:
         parts.append(current)
     return parts or [text[:limit]]
-
-
-def _forgotten_sessions(project: Project) -> set[str]:
-    path = history_dir(project) / "forgotten.jsonl"
-    if not path.exists():
-        return set()
-    try:
-        lines = path.read_text(encoding="utf-8").split("\n")
-    except OSError:
-        return set()
-    out: set[str] = set()
-    for line in lines:
-        try:
-            event = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if isinstance(event, dict) and event.get("session"):
-            out.add(str(event["session"]))
-    return out
 
 
 def digest_index_text(digest: dict[str, Any]) -> str:
@@ -422,7 +408,11 @@ def sync_history_index(
     try:
         if _embedding_mismatch(active, project) and _has_vectors(active):
             _reset_vectors(project, active)
-        forgotten = _forgotten_sessions(project)
+        try:
+            forgotten = forgotten_sessions(project)
+        except (OSError, ValueError) as exc:
+            log.warning("Could not read forgotten.jsonl: %s", exc)
+            forgotten = set()
         try:
             handles = session_index(project)
         except (OSError, ValueError) as exc:

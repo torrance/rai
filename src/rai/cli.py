@@ -1031,6 +1031,39 @@ def history_digest(
         typer.secho(str(failure), fg="yellow")
 
 
+@history_app.command("forget")
+def history_forget(
+    session: Annotated[str, typer.Argument(help="Session handle, e.g. S14")],
+    turns: Annotated[
+        str, typer.Option("--turns", help="Turns to forget, e.g. 3-7; omit for all")
+    ] = "",
+    reason: Annotated[str, typer.Option("--reason", help="Why it is forgotten")] = "",
+) -> None:
+    """Remove text from rai's history and search."""
+    from .history import forget_session
+
+    project = _project()
+    try:
+        numbers = None
+        if turns.strip():
+            start, end = _turn_range(turns)
+            numbers = list(range(start, end + 1))
+        result = forget_session(project, session, numbers, reason)
+    except KeyError:
+        typer.secho(f"No session {session!r}. Run `rai history sync` first.", fg="red")
+        raise typer.Exit(1) from None
+    except (OSError, ValueError) as exc:
+        typer.secho(str(exc), fg="red")
+        raise typer.Exit(1) from exc
+    if result.get("warning"):
+        typer.secho(str(result["warning"]), fg="yellow")
+    say(
+        "Removed from rai's history and search. It is still in your project's git "
+        "history (until you rewrite it) and in OpenCode's own storage; delete the "
+        "session in OpenCode too if you want it gone there."
+    )
+
+
 def _turn_range(text: str) -> tuple[int, int]:
     if not text.strip():
         return 0, 0

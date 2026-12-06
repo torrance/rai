@@ -50,6 +50,7 @@ log = logging.getLogger("rai.history")
 AGENTS = {"peer", "critic"}
 TOOL_ARGS_CHARS = 2000
 TOOL_RESULT_CHARS = 4000
+DIGEST_DIR = "history_digests"
 
 
 @dataclass
@@ -384,27 +385,82 @@ def _write_turns(path: Path, turns: list[HistoryTurn]) -> None:
     """Replace a turn file atomically; only `--reparse` and forgetting do this."""
     path.parent.mkdir(parents=True, exist_ok=True)
     text = "".join(json.dumps(t.to_json(), ensure_ascii=False) + "\n" for t in turns)
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(text, encoding="utf-8")
-    tmp.replace(path)
+    tmp: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            "w",
+            encoding="utf-8",
+            dir=path.parent,
+            prefix=path.name + ".",
+            suffix=".tmp",
+            delete=False,
+        ) as fh:
+            tmp = Path(fh.name)
+            fh.write(text)
+        tmp.replace(path)
+    except BaseException:
+        if tmp is not None:
+            tmp.unlink(missing_ok=True)
+        raise
+
+
+def forgotten_sessions(project: Project) -> set[str]:
+    return {
+        str(event["session"])
+        for event in _read_jsonl(history_dir(project) / "forgotten.jsonl")
+        if event.get("session")
+    }
 
 
 def forgotten_turns(project: Project, handle: str) -> set[int] | None:
     """Turns blanked by `rai history forget`; ``None`` means the whole session."""
     turns: set[int] = set()
+    through: int | None = None
     for event in _read_jsonl(history_dir(project) / "forgotten.jsonl"):
         if str(event.get("session") or "") != handle:
             continue
         value = event.get("turns")
         if value == "all":
-            return None
+            bound = event.get("through")
+            if bound is None:
+                return None
+            try:
+                through = max(through or 0, int(bound))
+            except (TypeError, ValueError):
+                return None
         if isinstance(value, list):
             for number in value:
                 try:
                     turns.add(int(number))
                 except (TypeError, ValueError):
                     continue
+    if through is not None:
+        turns.update(range(1, through + 1))
     return turns
+
+
+def _blank_turns(turns: list[HistoryTurn], gone: set[int] | None) -> tuple[bool, int]:
+    """Blank the named turns; return (changed, how many)."""
+    changed = False
+    count = 0
+    for turn in turns:
+        if gone is not None and turn.turn not in gone:
+            continue
+        if not turn.forgotten or turn.text or turn.tool is not None:
+            changed = True
+        turn.text = ""
+        turn.tool = None
+        turn.forgotten = True
+        count += 1
+    return changed, count
+
+
+def _turn_line_count(path: Path) -> int:
+    try:
+        lines = path.read_text(encoding="utf-8").split("\n")
+    except OSError:
+        return 0
+    return sum(1 for line in lines if line.strip())
 
 
 @dataclass
@@ -512,6 +568,22 @@ def ingest_sessions(project: Project, *, limit: int | None = None) -> IngestRepo
         handle: str | None = None
         try:
             handle, is_new = _ensure_handle(project, info)
+            if handle in forgotten_sessions(project):
+                gone = forgotten_turns(project, handle)
+                with _lock(project):
+                    stored = read_turns(project, handle)
+                    path = turn_path(project, handle)
+                    if len(stored) != _turn_line_count(path):
+                        log.warning(
+                            "Not healing %s: the turn file has unreadable lines", handle
+                        )
+                        if handle not in report.mismatched:
+                            report.mismatched.append(handle)
+                        continue
+                    changed, _ = _blank_turns(stored, gone)
+                    if changed:
+                        _write_turns(path, stored)
+                    _blank_turns(parsed, gone)
             added = append_turns(project, handle, parsed)
         except HistoryMismatch:
             log.warning("Session %s no longer matches its stored turns", handle)
@@ -565,6 +637,63 @@ def reparse_session(project: Project, handle: str) -> int:
                 turn.forgotten = True
         _write_turns(turn_path(project, handle), parsed)
     return len(parsed)
+
+
+def forget_session(
+    project: Project,
+    handle: str,
+    turns: list[int] | None = None,
+    reason: str = "",
+) -> dict[str, Any]:
+    """Blank named turns (or all of them) in the history and its digest."""
+    handle = handle.strip().upper()
+    with _lock(project):
+        record = session_index(project).get(handle)
+        if record is None:
+            raise KeyError(handle)
+        path = turn_path(project, handle)
+        stored = read_turns(project, handle)
+        if len(stored) != _turn_line_count(path):
+            raise ValueError(
+                f"{handle} has unreadable turns; run `rai history sync --reparse "
+                f"{handle}` before forgetting."
+            )
+        selected = None if turns is None else {int(number) for number in turns}
+        if selected is not None:
+            selected &= {turn.turn for turn in stored}
+            if not selected:
+                raise ValueError(f"No such turns in {handle}.")
+        through = max((turn.turn for turn in stored), default=0)
+        event: dict[str, Any] = {
+            "session": handle,
+            "turns": "all" if selected is None else sorted(selected),
+            "ts": now(),
+            "reason": str(reason or "").strip(),
+        }
+        if selected is None:
+            event["through"] = through
+        _append_jsonl(history_dir(project) / "forgotten.jsonl", [event])
+        gone = None if selected is None else selected
+        _, count = _blank_turns(stored, gone)
+        _write_turns(path, stored)
+        (project.state_dir / DIGEST_DIR / f"{handle}.json").unlink(missing_ok=True)
+
+        warning = ""
+        try:
+            from .history_index import sync_history_index
+
+            result = sync_history_index(project, embed=False)
+            warning = str(result.get("warning") or "")
+        except Exception as exc:  # noqa: BLE001 - the text is already gone
+            warning = f"The history search index could not be updated: {exc}"
+            log.warning(warning)
+    try:
+        from .brief import build_brief
+
+        build_brief(project)
+    except Exception as exc:  # noqa: BLE001 - the text is already gone
+        log.warning("Could not rebuild the briefing after forgetting: %s", exc)
+    return {"removed": count, "warning": warning}
 
 
 def _last_turn_ts(path: Path) -> str:
