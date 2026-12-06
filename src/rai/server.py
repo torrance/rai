@@ -523,8 +523,8 @@ def make_server(project: Project) -> FastMCP:
         covering its latest turns, so it has no current summary.
 
         mode: "hybrid" (default: meaning and keywords), "exact" (the exact phrase,
-          ignoring case: use it for names, titles and quoted words), "semantic" (meaning
-          only).
+          ignoring case: use it for names, titles and quoted words), "semantic"
+          (meaning only when embeddings are available; keywords otherwise).
         speaker: "" (default: the writer and the agents, no tool output), "writer",
           "peer", "critic" or "tool".
         since, until: dates as YYYY-MM-DD, inclusive.
