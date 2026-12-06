@@ -403,6 +403,13 @@ class ContextCompiler:
             and str(position.get("quote") or "").strip()
         ]
         links = self.linked_turns
+        made = [
+            int(match.group(0))
+            for item in recent["digest"].get("records_made") or []
+            if isinstance(item, dict)
+            and str(item.get("id", "")).startswith("D")
+            and (match := re.search(r"\d+", str(item.get("turn") or "")))
+        ]
         shown: list[tuple[int, dict[str, Any]]] = []
         for position in positions:
             match = re.search(r"\d+", str(position.get("turn") or ""))
@@ -413,6 +420,9 @@ class ContextCompiler:
                 session == recent["session"] and abs(linked_turn - turn) <= 3
                 for session, linked_turn in links
             ):
+                continue
+            # A decision recorded straight after the statement counts as recorded.
+            if any(0 <= recorded - turn <= 5 for recorded in made):
                 continue
             shown.append((turn, position))
             if len(shown) >= 3:

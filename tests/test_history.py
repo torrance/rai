@@ -518,6 +518,15 @@ def test_brief_shows_recent_sessions_and_dated_decisions(project, monkeypatch):
     newer_last = newer_created + timedelta(minutes=1)
     newer = export(
         user("A thought in the newer session.", ms(newer_created)),
+        peer(
+            text("Recording that."),
+            tool(
+                "rai_record_decision",
+                {"text": "Record the writer's thought"},
+                '{"ok": true, "id": "D1"}',
+            ),
+            t=ms(newer_created) + 60_000,
+        ),
         user("Another thought there.", ms(newer_last)),
         sid="ses_b",
     )
@@ -606,7 +615,7 @@ def test_brief_shows_recent_sessions_and_dated_decisions(project, monkeypatch):
     newer_digest = {
         "session": "S2",
         "opencode_id": "ses_b",
-        "covers_through_turn": 2,
+        "covers_through_turn": 4,
         "prompt_version": "test",
         "model": "test",
         "generated_at": now(),
@@ -635,6 +644,11 @@ def test_brief_shows_recent_sessions_and_dated_decisions(project, monkeypatch):
     listed = {item["session"]: item for item in list_sessions(project)["sessions"]}
     assert listed["S2"]["digest"] == "yes"
     assert listed["S2"]["summary"] == "The writer thought aloud."
+
+    newer_digest["digest"]["records_made"] = [{"id": "D1", "turn": "T3"}]
+    (directory / "S2.json").write_text(json.dumps(newer_digest), encoding="utf-8")
+    recorded = build_brief(project)
+    assert "<possibly_unrecorded" not in recorded
 
 
 def test_forget_blanks_turns_and_survives_reingest(project, fake_ollama, monkeypatch):
