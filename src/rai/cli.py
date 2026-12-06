@@ -942,6 +942,55 @@ def refresh(
     say("Refresh complete.")
 
 
+history_app = typer.Typer(
+    help="The conversation history: sync it with OpenCode and inspect it."
+)
+app.add_typer(history_app, name="history")
+
+
+@history_app.command("sync")
+def history_sync(
+    reparse: Annotated[
+        str,
+        typer.Option("--reparse", help="Rebuild one session from its export, e.g. S14"),
+    ] = "",
+) -> None:
+    """Bring OpenCode's past sessions into the history, or rebuild one."""
+    from .history import ingest_sessions, reparse_session
+    from .opencode_sessions import OpenCodeUnavailable
+
+    project = _project()
+    if reparse:
+        try:
+            turns = reparse_session(project, reparse)
+        except KeyError:
+            typer.secho(
+                f"No session {reparse!r}. Run `rai history sync` first.", fg="red"
+            )
+            raise typer.Exit(1) from None
+        except (OpenCodeUnavailable, OSError) as exc:
+            typer.secho(str(exc), fg="red")
+            raise typer.Exit(1) from exc
+        say(f"Rebuilt {reparse.strip().upper()}: {turns} turns.")
+        return
+    report = ingest_sessions(project)
+    if report.unavailable:
+        typer.secho(report.unavailable, fg="yellow")
+    if report.new_sessions or report.new_turns:
+        say(
+            f"Added {report.new_sessions} session(s) and "
+            f"{report.new_turns} turn(s) to the history."
+        )
+    elif not report.unavailable and not report.mismatched:
+        say("History is up to date.")
+    for handle in report.mismatched:
+        typer.secho(
+            f"{handle} changed since it was stored. "
+            f"Run `rai history sync --reparse {handle}`.",
+            fg="yellow",
+        )
+
+
 note_app = typer.Typer(help="Add, edit or archive your own working notes.")
 app.add_typer(note_app, name="note")
 

@@ -27,15 +27,22 @@ from __future__ import annotations
 import json
 import logging
 import re
+import tempfile
 from collections.abc import Iterator
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from .config import Project
 from .memory import ledger_lock
-from .opencode_sessions import SessionInfo, _parse_time
+from .opencode_sessions import (
+    OpenCodeUnavailable,
+    SessionInfo,
+    _parse_time,
+    export_session,
+    project_sessions,
+)
 from .store import now
 
 log = logging.getLogger("rai.history")
@@ -251,7 +258,7 @@ def _read_jsonl(path: Path) -> list[dict[str, Any]]:
     if not path.exists():
         return []
     out = []
-    for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+    for number, line in enumerate(path.read_text(encoding="utf-8").split("\n"), 1):
         if not line.strip():
             continue
         try:
@@ -283,8 +290,8 @@ def handle_for(project: Project, opencode_id: str) -> str | None:
     return None
 
 
-def _assign_handle(project: Project, info: SessionInfo) -> str:
-    """Give a new session the next ``S<n>``; reuse its handle if it has one.
+def _ensure_handle(project: Project, info: SessionInfo) -> tuple[str, bool]:
+    """The session's handle, and whether this call created it.
 
     The lock makes the lookup and the append one step, so two ingest runs cannot
     give the same OpenCode session two handles.
@@ -293,7 +300,7 @@ def _assign_handle(project: Project, info: SessionInfo) -> str:
         index = session_index(project)
         for handle, record in index.items():
             if record.get("opencode_id") == info.id:
-                return handle
+                return handle, False
         numbers = [int(h[1:]) for h in index if re.fullmatch(r"S\d+", h)]
         # A turn file without a readable index line still owns its handle: never
         # reuse it for a different session.
@@ -314,7 +321,12 @@ def _assign_handle(project: Project, info: SessionInfo) -> str:
                 }
             ],
         )
-        return handle
+        return handle, True
+
+
+def _assign_handle(project: Project, info: SessionInfo) -> str:
+    """Give a new session the next ``S<n>``; reuse its handle if it has one."""
+    return _ensure_handle(project, info)[0]
 
 
 def read_turns(project: Project, handle: str) -> list[HistoryTurn]:
@@ -363,3 +375,238 @@ def append_turns(project: Project, handle: str, parsed: list[HistoryTurn]) -> in
         if new:
             _append_jsonl(turn_path(project, handle), [t.to_json() for t in new])
         return len(new)
+
+
+def _write_turns(path: Path, turns: list[HistoryTurn]) -> None:
+    """Replace a turn file atomically; only `--reparse` and forgetting do this."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    text = "".join(json.dumps(t.to_json(), ensure_ascii=False) + "\n" for t in turns)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(text, encoding="utf-8")
+    tmp.replace(path)
+
+
+def forgotten_turns(project: Project, handle: str) -> set[int] | None:
+    """Turns blanked by `rai history forget`; ``None`` means the whole session."""
+    turns: set[int] = set()
+    for event in _read_jsonl(history_dir(project) / "forgotten.jsonl"):
+        if str(event.get("session") or "") != handle:
+            continue
+        value = event.get("turns")
+        if value == "all":
+            return None
+        if isinstance(value, list):
+            for number in value:
+                try:
+                    turns.add(int(number))
+                except (TypeError, ValueError):
+                    continue
+    return turns
+
+
+@dataclass
+class IngestReport:
+    new_sessions: int = 0
+    new_turns: int = 0
+    mismatched: list[str] = field(default_factory=list)
+    unavailable: str = ""
+
+
+def _ingest_cache_path(project: Project) -> Path:
+    return project.state_dir / "history_ingest.json"
+
+
+def _load_ingest_cache(project: Project) -> dict[str, str]:
+    try:
+        data = json.loads(_ingest_cache_path(project).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as exc:
+        log.warning("Ignoring the unreadable history ingest cache: %s", exc)
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    return {str(key): str(value) for key, value in data.items()}
+
+
+def _save_ingest_cache(project: Project, cache: dict[str, str]) -> None:
+    path = _ingest_cache_path(project)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            "w",
+            encoding="utf-8",
+            dir=path.parent,
+            prefix=path.name + ".",
+            suffix=".tmp",
+            delete=False,
+        ) as fh:
+            tmp = Path(fh.name)
+            fh.write(json.dumps(cache, indent=2, sort_keys=True) + "\n")
+        tmp.replace(path)
+    except BaseException:
+        if tmp is not None:
+            tmp.unlink(missing_ok=True)
+        raise
+
+
+def _updated_stamp(info: SessionInfo) -> str:
+    return info.updated.isoformat() if info.updated else ""
+
+
+def _unchanged(cache: dict[str, str], info: SessionInfo) -> bool:
+    stamp = _updated_stamp(info)
+    return bool(stamp) and cache.get(info.id) == stamp
+
+
+def _updated_key(info: SessionInfo) -> float:
+    return info.updated.timestamp() if info.updated else float("-inf")
+
+
+def _created_key(info: SessionInfo) -> float:
+    return info.created.timestamp() if info.created else float("-inf")
+
+
+def ingest_sessions(project: Project, *, limit: int | None = None) -> IngestReport:
+    """Bring changed OpenCode sessions into the history. Never raises.
+
+    Sessions are exported only when their `updated` time differs from the cache.
+    Handles follow the order sessions were created, so they remain stable even
+    when a run processes only the most recently updated ones.
+    """
+    report = IngestReport()
+    try:
+        sessions = project_sessions(project)
+    except OpenCodeUnavailable as exc:
+        report.unavailable = str(exc)
+        return report
+    except OSError as exc:
+        report.unavailable = f"Could not read OpenCode sessions: {exc}"
+        return report
+
+    cache = _load_ingest_cache(project)
+    changed = [s for s in sessions if not _unchanged(cache, s)]
+    if limit is not None:
+        changed = sorted(changed, key=_updated_key, reverse=True)[: max(0, int(limit))]
+    changed.sort(key=_created_key)
+
+    dirty = False
+    for info in changed:
+        stamp = _updated_stamp(info)
+        try:
+            data = export_session(project, info.id)
+        except (OpenCodeUnavailable, OSError) as exc:
+            log.warning("Could not export session %s: %s", info.id, exc)
+            if not report.unavailable:
+                report.unavailable = str(exc)
+            continue
+        parsed = parse_export(data, info.created)
+        if not any(t.speaker == "writer" and t.text.strip() for t in parsed):
+            cache[info.id] = stamp
+            dirty = True
+            continue
+        handle: str | None = None
+        try:
+            handle, is_new = _ensure_handle(project, info)
+            added = append_turns(project, handle, parsed)
+        except HistoryMismatch:
+            log.warning("Session %s no longer matches its stored turns", handle)
+            if handle and handle not in report.mismatched:
+                report.mismatched.append(handle)
+            continue
+        except (OSError, ValueError) as exc:
+            log.warning("Could not store session %s: %s", info.id, exc)
+            report.unavailable = f"Could not write the history: {exc}"
+            continue
+        if is_new:
+            report.new_sessions += 1
+        report.new_turns += added
+        cache[info.id] = stamp
+        dirty = True
+
+    if dirty:
+        try:
+            _save_ingest_cache(project, cache)
+        except OSError as exc:
+            log.warning("Could not save the history ingest cache: %s", exc)
+    return report
+
+
+def reparse_session(project: Project, handle: str) -> int:
+    """Rebuild one session's turn file from its export, re-applying tombstones."""
+    handle = handle.strip().upper()
+    record = session_index(project).get(handle)
+    if record is None:
+        raise KeyError(handle)
+    opencode_id = str(record.get("opencode_id") or "")
+    if not opencode_id:
+        raise KeyError(handle)
+    # Hold the lock across export and write: a concurrent ingest may have
+    # appended a newer turn, and a concurrent forget must not slip between the
+    # tombstone read and the rewrite.
+    with _lock(project):
+        gone = forgotten_turns(project, handle)
+        data = export_session(project, opencode_id)
+        parsed = parse_export(data, _parse_time(record.get("created")))
+        for turn in parsed:
+            if gone is None or turn.turn in gone:
+                turn.text = ""
+                turn.tool = None
+                turn.forgotten = True
+        _write_turns(turn_path(project, handle), parsed)
+    return len(parsed)
+
+
+def _last_turn_ts(path: Path) -> str:
+    """The timestamp of the last readable turn, without reading the whole file."""
+    try:
+        with path.open("rb") as fh:
+            fh.seek(0, 2)
+            end = fh.tell()
+            if not end:
+                return ""
+            fh.seek(max(0, end - 65536))
+            tail = fh.read().decode("utf-8", errors="replace")
+    except OSError:
+        return ""
+    for line in reversed(tail.split("\n")):
+        if not line.strip():
+            continue
+        try:
+            record = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(record, dict) and record.get("ts"):
+            return str(record["ts"])
+    # A single turn longer than the tail: fall back to the whole file.
+    try:
+        lines = path.read_text(encoding="utf-8").split("\n")
+    except (OSError, ValueError):
+        return ""
+    for line in reversed(lines):
+        try:
+            record = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(record, dict) and record.get("ts"):
+            return str(record["ts"])
+    return ""
+
+
+def latest_session_end(project: Project) -> str:
+    """The ISO time of the last turn of the most recently active session."""
+    try:
+        handles = session_index(project)
+    except (OSError, ValueError):
+        return ""
+    latest: datetime | None = None
+    for handle in handles:
+        try:
+            stamp = _last_turn_ts(turn_path(project, handle))
+        except ValueError:
+            continue
+        when = _parse_time(stamp)
+        if when is not None and (latest is None or when > latest):
+            latest = when
+    return latest.isoformat() if latest else ""
