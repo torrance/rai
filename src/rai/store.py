@@ -161,6 +161,42 @@ CREATE TABLE IF NOT EXISTS knowledge_nodes (
 CREATE VIRTUAL TABLE IF NOT EXISTS knowledge_nodes_fts USING fts5(
   node_id UNINDEXED, title, abstract, body, tokenize='porter unicode61'
 );
+
+-- Conversation history lives in .rai/ledger/history/. These tables are only a
+-- derived, rebuildable index over it.
+CREATE TABLE IF NOT EXISTS history_turns (
+  rowid INTEGER PRIMARY KEY,
+  session TEXT NOT NULL,          -- S14
+  turn INTEGER NOT NULL,
+  part INTEGER NOT NULL DEFAULT 0,  -- long turns are split into parts
+  ts TEXT NOT NULL,
+  speaker TEXT NOT NULL,
+  text TEXT NOT NULL,
+  embed_hash TEXT NOT NULL,
+  embedding BLOB,
+  UNIQUE(session, turn, part)
+);
+CREATE INDEX IF NOT EXISTS history_turns_ts ON history_turns(ts);
+CREATE VIRTUAL TABLE IF NOT EXISTS history_turns_fts USING fts5(
+  text, tokenize='porter unicode61'
+);
+CREATE TABLE IF NOT EXISTS history_digest_rows (
+  rowid INTEGER PRIMARY KEY,
+  key TEXT UNIQUE NOT NULL,       -- "S14"
+  text TEXT NOT NULL,
+  embed_hash TEXT NOT NULL,
+  embedding BLOB
+);
+CREATE VIRTUAL TABLE IF NOT EXISTS history_digest_fts USING fts5(
+  text, tokenize='porter unicode61'
+);
+CREATE TABLE IF NOT EXISTS history_links (
+  record_id TEXT NOT NULL,        -- D4, O12, C3, reading:<source_key>
+  event_ts TEXT NOT NULL,
+  session TEXT NOT NULL,
+  turn INTEGER NOT NULL,
+  PRIMARY KEY (record_id, event_ts)
+);
 """
 
 
@@ -210,6 +246,14 @@ class Store:
             )
             self.conn.execute(
                 "CREATE VIRTUAL TABLE IF NOT EXISTS knowledge_nodes_vec "
+                f"USING vec0(embedding float[{self.dims}])"
+            )
+            self.conn.execute(
+                "CREATE VIRTUAL TABLE IF NOT EXISTS history_turns_vec "
+                f"USING vec0(embedding float[{self.dims}])"
+            )
+            self.conn.execute(
+                "CREATE VIRTUAL TABLE IF NOT EXISTS history_digest_vec "
                 f"USING vec0(embedding float[{self.dims}])"
             )
         self.conn.commit()

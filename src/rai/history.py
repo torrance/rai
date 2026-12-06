@@ -530,6 +530,12 @@ def ingest_sessions(project: Project, *, limit: int | None = None) -> IngestRepo
             _save_ingest_cache(project, cache)
         except OSError as exc:
             log.warning("Could not save the history ingest cache: %s", exc)
+    try:
+        from .history_index import sync_history_index
+
+        sync_history_index(project, embed=False)
+    except Exception as exc:  # noqa: BLE001 - ingestion must never raise
+        log.warning("Could not update the history search index: %s", exc)
     return report
 
 
