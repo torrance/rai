@@ -118,6 +118,19 @@ def _embedding_mismatch(store: Store, project: Project) -> str:
     ).fetchone()
     if not row or not int(row["n"]):
         return ""
+    embedded = store.conn.execute(
+        "SELECT (SELECT count(*) FROM history_turns "
+        "WHERE embedding IS NOT NULL) + "
+        "(SELECT count(*) FROM history_digest_rows "
+        "WHERE embedding IS NOT NULL) AS n"
+    ).fetchone()
+    if not embedded or not int(embedded["n"]):
+        return ""  # nothing to mix; the next clean run records the current model
+    if store.get_meta("hist_embed_ref") is None:
+        return (
+            "History vectors exist but the model that made them was never "
+            "recorded. Run `rai reembed`."
+        )
     return store.embedding_settings_differ(
         "hist_embed",
         project.models.embedding,
@@ -310,6 +323,14 @@ def _embed_rows(
                 "still works and the next background run or `rai refresh` will "
                 "try again."
             )
+        existing = store.conn.execute(
+            "SELECT (SELECT count(*) FROM history_turns "
+            "WHERE embedding IS NOT NULL) + "
+            "(SELECT count(*) FROM history_digest_rows "
+            "WHERE embedding IS NOT NULL) AS n"
+        ).fetchone()
+        if not existing or not int(existing["n"]):
+            _set_history_meta(store, project)  # claim the first vectors
         for row, vector in zip(batch, matrix, strict=True):
             blob = np.asarray(vector, dtype=np.float32).tobytes()
             rowid = int(row["rowid"])

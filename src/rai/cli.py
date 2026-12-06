@@ -615,7 +615,7 @@ def status() -> None:
         f"{waiting} waiting for a digest; {missing} turns without vectors."
     )
     problem = history_index_problem(project)
-    if problem.startswith("Vectors were made with"):
+    if "rai reembed" in problem:
         say("History: meaning-based search is off until `rai reembed`.")
     elif problem and not problem.startswith("History search index is missing vectors"):
         typer.secho(problem, fg="yellow")
