@@ -113,7 +113,7 @@ Turns are read only through `opencode session export`, never from OpenCode's dat
 
 A digest is a model's index entry for one session, written by `history_digest.py` with `prompts/history_digest.md`. It is derived and disposable.
 
-- A session is digested when it is quiet (last turn at least 15 minutes old), has real writer input (at least two writer turns or 200 writer characters), and has no current digest or its digest is behind, or its prompt version or model changed.
+- A session is digested when its last turn is old enough (15 minutes for `rai refresh` and a bare `rai history digest`; no wait for the job `rai open` spawns), has real writer input (at least two writer turns or 200 writer characters), and has no current digest or its digest is behind, or its prompt version or model changed.
 - The transcript is rendered with numbered turns and split into parts if needed (120,000 characters). The model returns a fixed JSON object: title, summary, topics, sources, writer positions, agent proposals, open threads, and where the session left off.
 - Output is validated against the turns before it is stored. Writer-position quotes must be verbatim from a writer turn and at most 40 words; proposals must point at agent turns; every turn reference must exist. Records made (`D4`, `O12`, ...) are found in tool results by code, not by the model.
 - The digest file records `covers_through_turn`, `prompt_version`, `model` and `generated_at`. It is an index, never a record.
@@ -127,7 +127,7 @@ A digest is a model's index entry for one session, written by `history_digest.py
 | When | What runs |
 | --- | --- |
 | `rai open`, before OpenCode starts | Ingest up to 5 changed sessions (keywords only, no embeddings), rebuild the briefing, spawn the background job |
-| Background job (`rai history digest`, detached) | Ingest anything remaining, embed new turns, write digests for quiet sessions, recompute links, rebuild the briefing |
+| Background job (`rai history digest`, detached) | Ingest anything remaining, embed new turns, write a digest for every ended session (no quiet window when started by `rai open`), recompute links, rebuild the briefing |
 | `rai status` | Ingest (no digests). Report history state |
 | `rai refresh` | Ingest, then run the background job in the foreground |
 | Post-commit hook | Unchanged |
@@ -136,8 +136,8 @@ A digest is a model's index entry for one session, written by `history_digest.py
 
 The briefing is still a bounded XML document, but its history material is:
 
-- `<recent_sessions>`: the last three digested sessions, marked as a model's summaries, with titles, dates, agents, turn counts and where each left off.
-- `<possibly_unrecorded>`: at most three things the writer said plainly (`firmness: decided`) in the most recent digested session that no writer record links to within ±3 turns.
+- `<recent_sessions>`: the last three sessions, newest first, digested or not. Digested sessions carry their title and where they left off; pending ones say so and give the `read_history` range for their last turns. Dates are the session's end.
+- `<possibly_unrecorded>`: at most three things the writer said plainly (`firmness: decided`) in the newest session, only when its digest covers every turn, that no writer record links to within ±3 turns.
 - `<writer_decisions>`: each decision with its `date` and `said_in` when a link exists.
 
 ## 5. Provenance boundary and Context-First prompts

@@ -963,17 +963,27 @@ def history_digest(
     max_digests: Annotated[
         int, typer.Option("--max", help="At most this many digests (default 20)")
     ] = 20,
+    quiet_minutes: Annotated[
+        int | None,
+        typer.Option(
+            "--quiet-minutes",
+            help="Only digest sessions quiet for this many minutes (default: 15)",
+        ),
+    ] = None,
     dry_run: Annotated[
         bool,
         typer.Option("--dry-run", help="List sessions needing a digest; make no calls"),
     ] = False,
 ) -> None:
     """Write the digests that are missing or out of date."""
-    from .history_digest import digest_candidates, run_background
+    from datetime import timedelta
+
+    from .history_digest import QUIET, digest_candidates, run_background
 
     project = _project()
+    quiet = QUIET if quiet_minutes is None else timedelta(minutes=max(0, quiet_minutes))
     if dry_run:
-        candidates = digest_candidates(project)
+        candidates = digest_candidates(project, quiet=quiet)
         for candidate in candidates:
             say(
                 f"{candidate['session']}  {candidate['chars']} characters  "
@@ -981,7 +991,7 @@ def history_digest(
             )
         say(f"{len(candidates)} session(s) need a digest.")
         return
-    result = run_background(project, max_digests=max_digests)
+    result = run_background(project, max_digests=max_digests, quiet=quiet)
     if result.get("skipped"):
         say(str(result["skipped"]))
         return

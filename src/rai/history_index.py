@@ -20,6 +20,7 @@ from .config import Project, parse_ref
 from .embed import embed_query
 from .history import (
     DIGEST_DIR,
+    digest_covers,
     read_turns,
     session_index,
     turn_path,
@@ -612,7 +613,14 @@ def _digest_data(project: Project, session: str) -> dict[str, Any] | None:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
-    return _digest_body(data)
+    digest = _digest_body(data)
+    if digest is None:
+        return None
+    try:
+        covered = int(data.get("covers_through_turn") or 0)
+    except (ArithmeticError, TypeError, ValueError):
+        covered = 0
+    return {**digest, "covers_through_turn": covered}
 
 
 def _digest_date(project: Project, session: str) -> str:
@@ -909,8 +917,13 @@ def list_sessions(
             continue
         filtered.append(row)
     total = len(filtered)
-    result: dict[str, Any] = {
-        "sessions": [
+    sessions = []
+    for row in filtered[:limit]:
+        digest = row["digest"] or {}
+        covered = bool(row["turns"]) and digest_covers(
+            digest, int(row["turns"][-1].turn)
+        )
+        sessions.append(
             {
                 "session": row["session"],
                 "first_date": row["first_date"],
@@ -918,17 +931,15 @@ def list_sessions(
                 "agents": row["agents"],
                 "turns": len(row["turns"]),
                 "title": str(
-                    (row["digest"] or {}).get("title")
+                    (digest.get("title") if covered else "")
                     or row["opencode_title"]
                     or row["session"]
                 ),
-                "summary": str((row["digest"] or {}).get("summary") or ""),
-                "digest": "yes" if row["digest"] is not None else "pending",
+                "summary": str((digest.get("summary") if covered else "") or ""),
+                "digest": "yes" if covered else "pending",
             }
-            for row in filtered[:limit]
-        ],
-        "total": total,
-    }
+        )
+    result: dict[str, Any] = {"sessions": sessions, "total": total}
     if warnings:
         result["warning"] = "; ".join(warnings)
     return result

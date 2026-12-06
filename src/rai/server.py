@@ -479,7 +479,7 @@ def make_server(project: Project) -> FastMCP:
         """List earlier sessions, newest first: handle (S14), first and last date, which
         agents took part, number of turns, and the digest's title and one-line summary.
         The title and summary are a model's summary, for finding sessions; "digest":
-        "pending" means it has not been summarised yet. Use this for questions like
+        "pending" means no digest covers its turns yet. Use this for questions like
         "when did we ..." or "what did we do last week", then read_history to read one.
 
         since, until: dates as YYYY-MM-DD, inclusive. limit: default 20, at most 100.

@@ -19,7 +19,14 @@ from pathlib import Path
 from typing import Any
 
 from .config import Project
-from .history import DIGEST_DIR, HistoryTurn, _lock, read_turns, session_index
+from .history import (
+    DIGEST_DIR,
+    HistoryTurn,
+    _lock,
+    digest_covers,
+    read_turns,
+    session_index,
+)
 from .llm import artefact_prompt_version, chat_json, load_prompt
 from .opencode_sessions import _parse_time
 from .provenance import utc_now
@@ -356,7 +363,9 @@ def digest_session(project: Project, handle: str) -> dict[str, Any]:
     return data
 
 
-def digest_candidates(project: Project) -> list[dict[str, Any]]:
+def digest_candidates(
+    project: Project, *, quiet: timedelta = QUIET
+) -> list[dict[str, Any]]:
     """Sessions that are quiet, substantial and not already digested at this version."""
     now = _now()
     version = artefact_prompt_version("history_digest")
@@ -374,7 +383,7 @@ def digest_candidates(project: Project) -> list[dict[str, Any]]:
         if not turns:
             continue
         last = _parse_time(turns[-1].ts)
-        if last is None or now - last < QUIET:
+        if last is None or now - last < quiet:
             continue
         writers = [
             turn for turn in turns if turn.speaker == "writer" and not turn.forgotten
@@ -384,14 +393,10 @@ def digest_candidates(project: Project) -> list[dict[str, Any]]:
             continue
         current = read_digest(project, handle)
         if current is not None:
-            try:
-                covered = int(current.get("covers_through_turn") or 0)
-            except (ArithmeticError, TypeError, ValueError):
-                covered = 0
             body = current.get("digest")
             body = body if isinstance(body, dict) else {}
             if (
-                covered >= turns[-1].turn
+                digest_covers(current, turns[-1].turn)
                 and current.get("prompt_version") == version
                 and current.get("model") == project.models.summarising
                 and str(body.get("title") or "").strip()
@@ -436,7 +441,9 @@ def try_lock(project: Project) -> Iterator[bool]:
                     pass
 
 
-def run_background(project: Project, *, max_digests: int = 20) -> dict[str, Any]:
+def run_background(
+    project: Project, *, max_digests: int = 20, quiet: timedelta = QUIET
+) -> dict[str, Any]:
     """Ingest, embed, digest and rebuild, each step isolated from the others."""
     from .brief import build_brief
     from .history import ingest_sessions
@@ -464,7 +471,7 @@ def run_background(project: Project, *, max_digests: int = 20) -> dict[str, Any]
         except Exception:  # noqa: BLE001
             log.exception("history digest: indexing failed")
         try:
-            candidates = digest_candidates(project)
+            candidates = digest_candidates(project, quiet=quiet)
         except Exception:  # noqa: BLE001
             log.exception("history digest: could not list sessions needing a digest")
             candidates = []
@@ -500,7 +507,15 @@ def spawn_background(project: Project) -> None:
     logs.mkdir(parents=True, exist_ok=True)
     out = (logs / "history.out").open("ab")
     subprocess.Popen(
-        [*rai_command(project), "--project", str(project.root), "history", "digest"],
+        [
+            *rai_command(project),
+            "--project",
+            str(project.root),
+            "history",
+            "digest",
+            "--quiet-minutes",
+            "0",
+        ],
         cwd=project.root,
         stdin=subprocess.DEVNULL,
         stdout=out,

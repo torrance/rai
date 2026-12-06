@@ -21,7 +21,7 @@ from .candidates import (
 )
 from .cards import open_questions, read_json
 from .config import Project, estimate_tokens
-from .history import latest_session_end
+from .history import digest_covers, latest_session_end
 from .history_index import history_sessions, links_for
 from .manuscript import chapter_json_path, draft_files
 from .memory import CommitmentsStore
@@ -352,43 +352,48 @@ class ContextCompiler:
     ) -> str | None:
         if not self.history_sessions:
             return None
-        digested = [item for item in self.history_sessions if item["digest"]]
-        if not digested:
-            body = "Earlier sessions are being summarised; use list_sessions."
-        else:
-            lines = [
-                "These are a model's summaries of the last sessions, for orientation. "
-                "Before you rely on one, open its turns with read_history."
-            ]
-            for item in digested[:n]:
-                digest = item["digest"]
-                title = str(digest.get("title") or f"Session {item['session']}")
+        lines = [
+            "The most recent sessions, newest first. Titles and 'left off' are a "
+            "model's summaries, for orientation: open the turns with read_history "
+            "before relying on one."
+        ]
+        for item in self.history_sessions[:n]:
+            turns = len(item["turns"])
+            last_turn = int(item["turns"][-1].turn)
+            digest = item["digest"]
+            covered = digest_covers(digest, last_turn)
+            attrs = dict(
+                id=item["session"],
+                date=item["last_date"],
+                agents=", ".join(item["agents"]),
+                turns=str(turns),
+            )
+            if covered:
+                text = str(digest.get("title") or f"Session {item['session']}")
                 left = str(digest.get("left_off") or "").strip()
-                text = title
                 if left:
                     text += ". Left off: " + _clip(left, left_off_limit)
-                lines.append(
-                    render_xml_block(
-                        "session",
-                        _esc(text),
-                        id=item["session"],
-                        date=item["first_date"],
-                        agents=", ".join(item["agents"]),
-                        turns=str(len(item["turns"])),
-                    )
+            else:
+                attrs["digest"] = "pending"
+                text = (
+                    "Not summarised yet. Its last turns: "
+                    f"read_history(session='{item['session']}', "
+                    f"from_turn={max(1, last_turn - 9)}, to_turn={last_turn})"
                 )
-            body = "\n".join(lines)
+            lines.append(render_xml_block("session", _esc(text), **attrs))
         return render_xml_block(
             "recent_sessions",
-            body,
+            "\n".join(lines),
             origin="history_digest",
             epistemic_status="orientation_only",
             voice="pipeline_model",
         )
 
     def _possibly_unrecorded_block(self) -> str | None:
-        recent = next((item for item in self.history_sessions if item["digest"]), None)
-        if recent is None:
+        if not self.history_sessions:
+            return None
+        recent = self.history_sessions[0]
+        if not digest_covers(recent["digest"], int(recent["turns"][-1].turn)):
             return None
         positions = [
             position

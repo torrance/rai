@@ -333,6 +333,16 @@ def _assign_handle(project: Project, info: SessionInfo) -> str:
     return _ensure_handle(project, info)[0]
 
 
+def digest_covers(digest: Any, last_turn: int) -> bool:
+    """Whether a digest was written after the session's last turn."""
+    if not isinstance(digest, dict):
+        return False
+    try:
+        return int(digest.get("covers_through_turn") or 0) >= int(last_turn)
+    except (ArithmeticError, TypeError, ValueError):
+        return False
+
+
 def read_turns(project: Project, handle: str) -> list[HistoryTurn]:
     turns: list[HistoryTurn] = []
     for record in _read_jsonl(turn_path(project, handle)):

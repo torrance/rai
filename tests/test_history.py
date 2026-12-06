@@ -22,7 +22,7 @@ from rai.history import (
     session_index,
     turn_path,
 )
-from rai.history_index import read_history, search_history
+from rai.history_index import list_sessions, read_history, search_history
 from rai.opencode_sessions import SessionInfo
 
 
@@ -421,6 +421,10 @@ def test_only_quiet_sessions_need_a_digest(project, monkeypatch):
 
     set_time(now - timedelta(minutes=5))
     assert history_digest.digest_candidates(project) == []
+    assert [
+        item["session"]
+        for item in history_digest.digest_candidates(project, quiet=timedelta(0))
+    ] == ["S1"]
 
     set_time(now - timedelta(minutes=20))
     assert [item["session"] for item in history_digest.digest_candidates(project)] == [
@@ -473,7 +477,9 @@ def test_brief_shows_recent_sessions_and_dated_decisions(project, monkeypatch):
     from rai.notes import read_notes
     from rai.store import now
 
-    created = datetime.now(UTC)
+    created = (datetime.now(UTC) - timedelta(days=2)).replace(
+        hour=9, minute=0, second=0, microsecond=0
+    )
     utterance = "I'll drop the Weber comparison from chapter 2."
     second = "Maybe the survey should stay after all."
     data = export(
@@ -489,8 +495,23 @@ def test_brief_shows_recent_sessions_and_dated_decisions(project, monkeypatch):
         user(second, ms(created) + 9000),
         sid="ses_a",
     )
-    fake_open_code(monkeypatch, [session("ses_a", created, created)], {"ses_a": data})
+    newer_created = (created + timedelta(days=1)).replace(hour=23, minute=59, second=30)
+    newer_last = newer_created + timedelta(minutes=1)
+    newer = export(
+        user("A thought in the newer session.", ms(newer_created)),
+        user("Another thought there.", ms(newer_last)),
+        sid="ses_b",
+    )
+    fake_open_code(
+        monkeypatch,
+        [
+            session("ses_a", created, created),
+            session("ses_b", newer_created, newer_created, title="The newer session"),
+        ],
+        {"ses_a": data, "ses_b": newer},
+    )
     ingest_sessions(project)
+    monkeypatch.setattr("rai.memory.now", lambda: created.isoformat())
     decisions = CommitmentsStore(project)
     decisions.record_decision(
         "Drop the Weber comparison", writer_utterance=utterance, agent="peer"
@@ -544,18 +565,57 @@ def test_brief_shows_recent_sessions_and_dated_decisions(project, monkeypatch):
 
     brief = build_brief(project)
 
-    assert "<recent_sessions " in brief and 'id="S1"' in brief
-    assert "Deactivation" in brief and "Next: revise chapter 2." in brief
+    recent = brief[brief.index("<recent_sessions ") : brief.index("</recent_sessions>")]
+    assert recent.index('id="S2"') < recent.index('id="S1"')
+    assert re.search(r'<session [^>]*id="S2"[^>]*digest="pending"', recent)
+    newer_tag = re.search(r'<session [^>]*id="S2"[^>]*>', recent).group(0)
+    assert f'date="{newer_last.date().isoformat()}"' in newer_tag
+    assert f'date="{newer_created.date().isoformat()}"' not in newer_tag
+    assert "read_history(session='S2'" in recent
+    assert "Deactivation" in recent and "Next: revise chapter 2." in recent
     assert re.search(r'<decision id="D1"[^>]*\bdate="\d{4}-\d{2}-\d{2}"', brief)
     assert 'said_in="S1 T1"' in brief
-    assert "<possibly_unrecorded" in brief
-    assert "S1 T10" in brief and "S1 T1:" not in brief
+    assert "<possibly_unrecorded" not in brief
     for gone in ("working_memory", "pending_tend_plan", "last_episode"):
         assert f"<{gone}" not in brief
 
-    (directory / "S1.json").unlink()
-    pending = build_brief(project)
-    assert "Earlier sessions are being summarised; use list_sessions." in pending
+    listed = {item["session"]: item for item in list_sessions(project)["sessions"]}
+    assert listed["S2"]["digest"] == "pending"
+    assert listed["S2"]["title"] == "The newer session"
+    assert listed["S2"]["summary"] == ""
+
+    newer_digest = {
+        "session": "S2",
+        "opencode_id": "ses_b",
+        "covers_through_turn": 2,
+        "prompt_version": "test",
+        "model": "test",
+        "generated_at": now(),
+        "digest": {
+            "title": "The newer session",
+            "summary": "The writer thought aloud.",
+            "topics": [],
+            "sources": [],
+            "writer_positions": [
+                {
+                    "gist": "an unrecorded decision",
+                    "quote": "A thought in the newer session.",
+                    "turn": "T1",
+                    "firmness": "decided",
+                }
+            ],
+            "agent_proposals": [],
+            "open_threads": [],
+            "left_off": "",
+        },
+    }
+    (directory / "S2.json").write_text(json.dumps(newer_digest), encoding="utf-8")
+    with_possible = build_brief(project)
+    assert "<possibly_unrecorded" in with_possible
+    assert "S2 T1" in with_possible
+    listed = {item["session"]: item for item in list_sessions(project)["sessions"]}
+    assert listed["S2"]["digest"] == "yes"
+    assert listed["S2"]["summary"] == "The writer thought aloud."
 
 
 def test_forget_blanks_turns_and_survives_reingest(project, fake_ollama, monkeypatch):

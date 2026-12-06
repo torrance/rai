@@ -248,7 +248,7 @@ Then:
 
 ## A working session
 
-`rai open` brings recent conversations into the project's history, rebuilds the briefing, starts a background job that summarises quiet sessions, and then starts OpenCode in your project.
+`rai open` brings recent conversations into the project's history, rebuilds the briefing, starts a background job that summarises the sessions that have ended, and then starts OpenCode in your project.
 
 OpenCode starts with **Peer**. Switch to **Critic** with `/agents` or Shift+Tab, and start a fresh session with `/new` when you do (the two partners work from different instructions, and a fresh session keeps each fast and uncluttered). The first time you start OpenCode in a while, its tools can take around twenty seconds to connect.
 
@@ -350,7 +350,7 @@ rai keeps two things beside your sources:
 - **Every conversation, word for word.** Each session gets a handle (`S1`, `S2`, ...) and each numbered entry in it is a **turn** (`S14 T32`). Every turn carries its date and who produced it: you, an AI agent, or a tool.
 - **Your records.** Decisions (`D1`, ...), your responses to objections (`O1`, ...), your reading log, your shortlist and maybe pile, and works you dismissed (`C1`, ...). These are written only when you say them, in your words.
 
-Afterwards, a model writes a short **digest** of each quiet session: a title, a summary, the topics, the writer's positions and where the session left off, with turn numbers. A digest is an index into the conversation, never a record of what was said. The agents are told to open the turns before relying on one.
+Afterwards, a model writes a short **digest** of each session: a title, a summary, the topics, the writer's positions and where the session left off, with turn numbers. A digest is an index into the conversation, never a record of what was said. The agents are told to open the turns before relying on one.
 
 ### How the agents use it
 
@@ -469,7 +469,7 @@ You will use a handful of these constantly and the rest rarely. Commands that ru
 | `rai history show S14 [--turns 30-40]` | Show a session's digest or read its turns |
 | `rai history search "query" [--exact] [--speaker writer]` | Search earlier conversations |
 | `rai history sync [--reparse S14]` | Bring sessions in from OpenCode, or rebuild one |
-| `rai history digest [--max N] [--dry-run]` | Write or inspect the session digests |
+| `rai history digest [--max N] [--quiet-minutes N] [--dry-run]` | Write or inspect the session digests; `--quiet-minutes 0` treats every ended session as ready |
 | `rai history forget S14 [--turns 3-7] [--reason TEXT]` | Remove text from the history and search |
 | `rai audit` | List everything recorded as yours, who really wrote it, and where you said it |
 | `rai check [FILES]` | Check every quotation in `reports/` and source cards against the real source text |
