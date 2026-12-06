@@ -428,7 +428,7 @@ class ContextCompiler:
         if not shown:
             return None
         lines = [
-            f"In the last session ({recent['session']}, {recent['first_date']}) "
+            f"In the last session ({recent['session']}, {recent['last_date']}) "
             "the writer said the following plainly, but",
             "nothing was recorded as a decision. The selection was made by a model "
             "and may be",

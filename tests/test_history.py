@@ -858,6 +858,8 @@ def test_brief_shows_recent_sessions_and_dated_decisions(project, monkeypatch):
     with_possible = build_brief(project)
     assert "<possibly_unrecorded" in with_possible
     assert "S2 T1" in with_possible
+    assert f"S2, {newer_last.date().isoformat()}" in with_possible
+    assert f"S2, {newer_created.date().isoformat()}" not in with_possible
     listed = {item["session"]: item for item in list_sessions(project)["sessions"]}
     assert listed["S2"]["digest"] == "yes"
     assert listed["S2"]["summary"] == "The writer thought aloud."
