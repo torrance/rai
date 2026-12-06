@@ -350,7 +350,7 @@ def test_reembed_rebuilds_history_vectors_and_marks_the_map_stale(
         hit["matched_by"] == "words" for hit in before["hits"]
     )
 
-    reembed_history(project, say=lambda _: None)
+    reembed_history(project)
 
     store = Store(project)
     try:
@@ -718,6 +718,51 @@ def test_brief_shows_recent_sessions_and_dated_decisions(project, monkeypatch):
     assert "<possibly_unrecorded" not in recorded
 
 
+def test_reembed_reports_history_embedding_failures(project, monkeypatch):
+    from rai.reembed import reembed
+
+    monkeypatch.setattr(
+        history_index,
+        "sync_history_index",
+        lambda *args, **kwargs: {"warning": "index warning"},
+    )
+    monkeypatch.setattr(
+        history_index,
+        "_embed_history",
+        lambda *args, **kwargs: (0, 0, ["embedding down"]),
+    )
+    said: list[str] = []
+
+    result = reembed(project, say=said.append)
+
+    assert result["warnings"] == ["index warning", "embedding down"]
+    assert any("Re-embedded 0 history turn parts" in line for line in said)
+    assert result["history_turns"] == 0 and result["history_digests"] == 0
+
+
+def test_reembed_cli_exits_nonzero_on_a_history_warning(project, monkeypatch):
+    from typer.testing import CliRunner
+
+    import rai.reembed as reembed_module
+    from rai.cli import app
+
+    monkeypatch.setattr(
+        reembed_module,
+        "reembed",
+        lambda project, say: {
+            "chunks": 0,
+            "history_turns": 0,
+            "history_digests": 0,
+            "warnings": ["embedding down"],
+        },
+    )
+
+    result = CliRunner().invoke(app, ["--project", str(project.root), "reembed"])
+
+    assert result.exit_code == 1
+    assert "embedding down" in result.output
+
+
 def test_forget_blanks_turns_and_survives_reingest(project, fake_ollama, monkeypatch):
     created = datetime(2026, 1, 1, 9, tzinfo=UTC)
     secret = "The secret phrase is deactivation by algorithm."
@@ -733,7 +778,6 @@ def test_forget_blanks_turns_and_survives_reingest(project, fake_ollama, monkeyp
     directory = project.state_dir / "history_digests"
     directory.mkdir(parents=True, exist_ok=True)
     (directory / "S1.json").write_text("{}", encoding="utf-8")
-
     forget_session(project, "S1", [1], "private")
 
     events = [

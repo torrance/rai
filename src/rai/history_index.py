@@ -10,7 +10,6 @@ import hashlib
 import json
 import logging
 import sqlite3
-from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -310,6 +309,13 @@ def _embed_rows(
     rows = store.conn.execute(
         f"SELECT rowid, text FROM {table} WHERE embedding IS NULL{where} ORDER BY rowid"
     ).fetchall()
+    existing = store.conn.execute(
+        "SELECT (SELECT count(*) FROM history_turns "
+        "WHERE embedding IS NOT NULL) + "
+        "(SELECT count(*) FROM history_digest_rows "
+        "WHERE embedding IS NOT NULL) AS n"
+    ).fetchone()
+    claim_model = not existing or not int(existing["n"])
     done = 0
     for start in range(0, len(rows), EMBED_BATCH):
         batch = rows[start : start + EMBED_BATCH]
@@ -323,14 +329,9 @@ def _embed_rows(
                 "still works and the next background run or `rai refresh` will "
                 "try again."
             )
-        existing = store.conn.execute(
-            "SELECT (SELECT count(*) FROM history_turns "
-            "WHERE embedding IS NOT NULL) + "
-            "(SELECT count(*) FROM history_digest_rows "
-            "WHERE embedding IS NOT NULL) AS n"
-        ).fetchone()
-        if not existing or not int(existing["n"]):
+        if claim_model:
             _set_history_meta(store, project)  # claim the first vectors
+            claim_model = False
         for row, vector in zip(batch, matrix, strict=True):
             blob = np.asarray(vector, dtype=np.float32).tobytes()
             rowid = int(row["rowid"])
@@ -346,6 +347,20 @@ def _embed_rows(
         store.conn.commit()
         done += len(batch)
     return done, ""
+
+
+def _embed_history(project: Project, store: Store) -> tuple[int, int, list[str]]:
+    turns, turn_warning = _embed_rows(
+        project,
+        store,
+        "history_turns",
+        "history_turns_vec",
+        " AND speaker != 'tool'",
+    )
+    digests, digest_warning = _embed_rows(
+        project, store, "history_digest_rows", "history_digest_vec", ""
+    )
+    return turns, digests, [m for m in (turn_warning, digest_warning) if m]
 
 
 def sync_history_index(
@@ -375,21 +390,9 @@ def sync_history_index(
         if embed and mismatch:
             warning = "; ".join(message for message in (warning, mismatch) if message)
         elif embed:
-            turns, turn_warning = _embed_rows(
-                project,
-                active,
-                "history_turns",
-                "history_turns_vec",
-                " AND speaker != 'tool'",
-            )
-            digests, digest_warning = _embed_rows(
-                project, active, "history_digest_rows", "history_digest_vec", ""
-            )
+            turns, digests, embed_warnings = _embed_history(project, active)
             embedded = turns + digests
-            warnings = [m for m in (warning, turn_warning, digest_warning) if m]
-            warning = "; ".join(warnings)
-            if not turn_warning and not digest_warning:
-                _set_history_meta(active, project)
+            warning = "; ".join([m for m in (warning, *embed_warnings) if m])
         active.conn.commit()
         return {
             "ok": True,
@@ -402,34 +405,25 @@ def sync_history_index(
             active.close()
 
 
-def reembed_history(
-    project: Project, say: Callable[[str], None] = print
-) -> dict[str, int]:
-    """Drop all history vectors and rebuild them with the configured model."""
+def reembed_history(project: Project) -> dict[str, Any]:
+    """Drop and rebuild all history vectors; return counts and warnings."""
+    warnings: list[str] = []
     store = Store(project)
     try:
-        sync_history_index(project, store, embed=False)  # text rows up to date
+        sync = sync_history_index(project, store, embed=False)
+        if sync.get("warning"):
+            warnings.append(str(sync["warning"]))
         _reset_vectors(project, store)
         store.conn.commit()
-        turns, warning = _embed_rows(
-            project,
-            store,
-            "history_turns",
-            "history_turns_vec",
-            " AND speaker != 'tool'",
-        )
-        digests, warning2 = _embed_rows(
-            project, store, "history_digest_rows", "history_digest_vec", ""
-        )
-        if not warning and not warning2:
-            _set_history_meta(store, project)
+        turns, digests, embed_warnings = _embed_history(project, store)
+        warnings.extend(embed_warnings)
     finally:
         store.close()
-    for message in (warning, warning2):
-        if message:
-            say(message)
-    say(f"Re-embedded {turns} history turn parts and {digests} digests.")
-    return {"history_turns": turns, "history_digests": digests}
+    return {
+        "history_turns": turns,
+        "history_digests": digests,
+        "warnings": warnings,
+    }
 
 
 def _filters(

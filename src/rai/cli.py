@@ -436,7 +436,15 @@ def reembed() -> None:
     from .reembed import reembed as do_reembed
 
     project = _project()
-    do_reembed(project, say=say)
+    try:
+        result = do_reembed(project, say=say)
+    except Exception as exc:  # noqa: BLE001 - report the command's failure
+        typer.secho(str(exc), fg="red")
+        raise typer.Exit(1) from exc
+    for warning in result.get("warnings") or []:
+        typer.secho(str(warning), fg="yellow")
+    if result.get("warnings"):
+        raise typer.Exit(1)
 
 
 @app.command()
