@@ -562,7 +562,7 @@ class ContextCompiler:
         lines = [
             "- read_notes: corpus_map, manuscript_map, chapter_note (file=), "
             "claims, objections, decisions, reading, sources, candidates, "
-            "sessions, annotations, pairings",
+            "annotations, pairings",
             '- read_notes("pairings"): sources already cited together in '
             "claims or reports",
             "- read_card: a source's card (orientation_only); confirm text "

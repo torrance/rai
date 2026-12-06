@@ -652,7 +652,7 @@ def show(
         str,
         typer.Argument(
             help="brief, corpus_map, manuscript_map, chapter_note, claims, "
-            "objections, decisions, reading, sources, candidates, sessions, "
+            "objections, decisions, reading, sources, candidates, "
             "annotations or pairings"
         ),
     ],

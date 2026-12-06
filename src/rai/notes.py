@@ -28,7 +28,6 @@ WHAT = {
         "your shortlist, maybe pile, works read and dismissed, with library "
         "markers and possible library matches"
     ),
-    "sessions": "past conversations, newest first, with their dates and digests",
     "annotations": "the writer's own Zotero highlights, comments and notes (source=)",
     "pairings": "library sources already cited together in claims or reports",
 }
@@ -61,31 +60,6 @@ def _objections(items: list[dict]) -> str:
             line += "\n    (the draft has changed since this was raised)"
         lines.append(line)
     return "\n".join(lines)
-
-
-def _sessions(project: Project, limit: int) -> str:
-    from .history_index import list_sessions
-
-    data = list_sessions(project, limit=limit or 5)
-    if not data["sessions"]:
-        return "No sessions in the history yet."
-    out = []
-    for item in data["sessions"]:
-        agents = ", ".join(item["agents"]) or "no named agent"
-        line = (
-            f"{item['session']} ({item['first_date']}..{item['last_date']}, "
-            f"{agents}; {item['turns']} turns; digest {item['digest']}) "
-            f"{item['title']}"
-        )
-        if item["summary"]:
-            line += f"\n  {item['summary']}"
-        out.append(line)
-    if data["total"] > len(data["sessions"]):
-        out.append(
-            f"({data['total'] - len(data['sessions'])} earlier; "
-            "`rai show sessions --limit N`)"
-        )
-    return "\n\n".join(out)
 
 
 def _citation_counts(project: Project) -> dict[str, int]:
@@ -429,8 +403,6 @@ def read_notes(
                     f'"{possible["title"]}")'
                 )
         return "\n".join(lines)
-    if key == "sessions":
-        return _sessions(project, limit)
     if key == "annotations":
         return _annotations(project, source, limit)
     if key == "pairings":

@@ -466,9 +466,8 @@ def make_server(project: Project) -> FastMCP:
         draft path) | claims | objections (optionally file=, and status= open,
         will_address, answered, dismissed or unresolved) | decisions | reading |
         sources | candidates (optionally status= shortlisted, maybe, read,
-        dismissed or possible_match) | sessions (past conversations, newest
-        first; limit= how many, default 5) | annotations (source= filters by cite
-        key) | pairings (library sources cited together in claims or reports).
+        dismissed or possible_match) | annotations (source= filters by cite key) |
+        pairings (library sources cited together in claims or reports).
         """
         return notes_view.read_notes(project, what, file, status, limit, source)
 
