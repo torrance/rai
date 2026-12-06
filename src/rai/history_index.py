@@ -982,19 +982,21 @@ def _link_record_id(
     return ""
 
 
-def sync_links(project: Project) -> int:
+def sync_links(project: Project) -> tuple[int, str]:
     """Link writer records to the turn where the writer said them.
 
     A link is derived: every event that carries the writer's words is compared
     with writer turns within 24 hours, and the best match at 90+ is kept. The
-    table is rebuilt whole each time.
+    table is rebuilt whole each time, unless a session cannot be read: then it
+    is left untouched and a warning is returned alongside a zero count.
     """
     from .memory import CommitmentsStore, _source_maps
 
     sessions, warnings = history_sessions(project)
     if warnings:
-        log.warning("Not rebuilding history links: %s", "; ".join(warnings))
-        return 0
+        message = "History links were not rebuilt: " + "; ".join(warnings)
+        log.warning(message)
+        return 0, message
     writer_turns = [
         (row["session"], turn)
         for row in sessions

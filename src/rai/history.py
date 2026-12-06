@@ -642,6 +642,48 @@ def ingest_sessions(project: Project, *, limit: int | None = None) -> IngestRepo
     return report
 
 
+def _refresh_derived_after_change(project: Project, action: str) -> list[str]:
+    """Rebuild the derived index and links after a history rewrite."""
+    warnings: list[str] = []
+    try:
+        from .history_index import sync_history_index
+
+        result = sync_history_index(project, embed=False)
+        if result.get("warning"):
+            warning = str(result["warning"])
+            warnings.append(warning)
+            log.warning("%s: %s", action, warning)
+    except Exception as exc:  # noqa: BLE001 - the turns are already written
+        message = f"The history search index could not be updated: {exc}"
+        warnings.append(message)
+        log.warning("%s: %s", action, message)
+    try:
+        from .history_index import sync_links
+
+        _, link_warning = sync_links(project)
+        if link_warning:
+            message = (
+                f"{link_warning} Repair the unreadable session with "
+                "`rai history sync --reparse SESSION`, then retry."
+            )
+            warnings.append(message)
+            log.warning("%s: %s", action, message)
+    except Exception as exc:  # noqa: BLE001 - the turns are already written
+        message = f"History links could not be updated: {exc}"
+        warnings.append(message)
+        log.warning("%s: %s", action, message)
+    return warnings
+
+
+def _rebuild_brief_after_change(project: Project, action: str) -> None:
+    try:
+        from .brief import build_brief
+
+        build_brief(project)
+    except Exception as exc:  # noqa: BLE001 - the turns are already written
+        log.warning("%s: could not rebuild the briefing: %s", action, exc)
+
+
 def reparse_session(project: Project, handle: str) -> int:
     """Rebuild one session's turn file from its export, re-applying tombstones."""
     handle = handle.strip().upper()
@@ -665,22 +707,8 @@ def reparse_session(project: Project, handle: str) -> int:
                 turn.forgotten = True
         _write_turns(turn_path(project, handle), parsed)
         digest_path(project, handle).unlink(missing_ok=True)
-        from .history_index import sync_history_index, sync_links
-
-        try:
-            sync_history_index(project, embed=False)
-        except Exception as exc:  # noqa: BLE001 - the turns are already written
-            log.warning("Could not update the history index after reparsing: %s", exc)
-        try:
-            sync_links(project)
-        except Exception as exc:  # noqa: BLE001 - the turns are already written
-            log.warning("Could not update history links after reparsing: %s", exc)
-    try:
-        from .brief import build_brief
-
-        build_brief(project)
-    except Exception as exc:  # noqa: BLE001 - the turns are already written
-        log.warning("Could not rebuild the briefing after reparsing: %s", exc)
+        _refresh_derived_after_change(project, "reparsing")
+    _rebuild_brief_after_change(project, "reparsing")
     return len(parsed)
 
 
@@ -723,22 +751,9 @@ def forget_session(
         _write_turns(path, stored)
         digest_path(project, handle).unlink(missing_ok=True)
 
-        warning = ""
-        try:
-            from .history_index import sync_history_index
-
-            result = sync_history_index(project, embed=False)
-            warning = str(result.get("warning") or "")
-        except Exception as exc:  # noqa: BLE001 - the text is already gone
-            warning = f"The history search index could not be updated: {exc}"
-            log.warning(warning)
-    try:
-        from .brief import build_brief
-
-        build_brief(project)
-    except Exception as exc:  # noqa: BLE001 - the text is already gone
-        log.warning("Could not rebuild the briefing after forgetting: %s", exc)
-    return {"removed": count, "warning": warning}
+        warnings = _refresh_derived_after_change(project, "forgetting")
+    _rebuild_brief_after_change(project, "forgetting")
+    return {"removed": count, "warning": "; ".join(warnings)}
 
 
 def _last_turn_ts(path: Path) -> str:

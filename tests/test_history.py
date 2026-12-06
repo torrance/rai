@@ -763,6 +763,21 @@ def test_reembed_cli_exits_nonzero_on_a_history_warning(project, monkeypatch):
     assert "embedding down" in result.output
 
 
+def test_forget_warns_when_links_cannot_be_rebuilt(project, monkeypatch):
+    created = datetime(2026, 1, 1, 9, tzinfo=UTC)
+    data = export(user("A thought to forget.", ms(created)), sid="ses_a")
+    fake_open_code(monkeypatch, [session("ses_a", created, created)], {"ses_a": data})
+    ingest_sessions(project)
+    monkeypatch.setattr(
+        history_index, "history_sessions", lambda project: ([], ["unreadable"])
+    )
+
+    result = forget_session(project, "S1", [1], "private")
+
+    assert "History links were not rebuilt" in result["warning"]
+    assert "rai history sync --reparse" in result["warning"]
+
+
 def test_forget_blanks_turns_and_survives_reingest(project, fake_ollama, monkeypatch):
     created = datetime(2026, 1, 1, 9, tzinfo=UTC)
     secret = "The secret phrase is deactivation by algorithm."
@@ -778,7 +793,22 @@ def test_forget_blanks_turns_and_survives_reingest(project, fake_ollama, monkeyp
     directory = project.state_dir / "history_digests"
     directory.mkdir(parents=True, exist_ok=True)
     (directory / "S1.json").write_text("{}", encoding="utf-8")
+    from rai.brief import build_brief
+    from rai.history_index import link_for, sync_links
+    from rai.memory import CommitmentsStore
+
+    monkeypatch.setattr("rai.memory.now", lambda: created.isoformat())
+    CommitmentsStore(project).record_decision(
+        "Keep the deactivation analysis", writer_utterance=secret
+    )
+    sync_links(project)
+    assert link_for(project, "D1") == "S1 T1"
+    assert 'said_in="S1 T1"' in build_brief(project)
+
     forget_session(project, "S1", [1], "private")
+
+    assert link_for(project, "D1") == ""
+    assert 'said_in="S1 T1"' not in build_brief(project)
 
     events = [
         json.loads(line)
