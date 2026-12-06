@@ -820,7 +820,7 @@ def read_history(
     *,
     include_tool_output: bool = False,
 ) -> dict[str, Any]:
-    """Read one session's turns verbatim, or its digest and first 20 turns."""
+    """Read a session's digest and first turns, or a range of turns verbatim."""
     handle = session.strip().upper()
     try:
         index = session_index(project)
@@ -835,13 +835,16 @@ def read_history(
         return {"error": f"Could not read {handle}: {exc}"}
 
     if from_turn <= 0 and to_turn <= 0:
-        return {
-            "digest": _digest_data(project, handle),
-            "turns": [
-                _turn_dict(turn, handle, include_tool_output=include_tool_output)
-                for turn in turns[:20]
-            ],
-        }
+        digest = _digest_data(project, handle)
+        result: dict[str, Any] = {"digest": digest}
+        if digest is not None:
+            result["digest_note"] = DIGEST_NOTE
+        result["turns"] = [
+            _turn_dict(turn, handle, include_tool_output=include_tool_output)
+            for turn in turns[:20]
+        ]
+        result["total_turns"] = len(turns)
+        return result
 
     start = max(1, int(from_turn or 1))
     end = int(to_turn or 0)
@@ -864,7 +867,8 @@ def read_history(
         "turns": [
             _turn_dict(turn, handle, include_tool_output=include_tool_output)
             for turn in selected
-        ]
+        ],
+        "total_turns": len(turns),
     }
     if warning:
         result["warning"] = warning
