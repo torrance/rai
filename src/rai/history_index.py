@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import sqlite3
 from pathlib import Path
 from typing import Any
 
@@ -348,6 +349,7 @@ def _embed_missing(project: Project, store: Store) -> tuple[int, str]:
                     (rowid, blob),
                 )
             embedded += 1
+        store.conn.commit()
     if embedded:
         _set_history_meta(store, project)
 
@@ -389,6 +391,7 @@ def _embed_missing(project: Project, store: Store) -> tuple[int, str]:
                     (rowid, blob),
                 )
             digest_embedded += 1
+        store.conn.commit()
     if digest_embedded:
         _set_history_meta(store, project)
     return embedded + digest_embedded, warning
@@ -739,8 +742,15 @@ def search_history(
         return {"hits": [], "sessions": [], "warnings": []}
     store = Store(project)
     try:
-        sync = sync_history_index(project, store, embed=False)
-        warnings = [sync["warning"]] if sync.get("warning") else []
+        try:
+            sync = sync_history_index(project, store, embed=False)
+            warnings = [sync["warning"]] if sync.get("warning") else []
+        except sqlite3.OperationalError as exc:  # busy: search the index as it is
+            store.conn.rollback()
+            warnings = [
+                f"The history index could not be updated just now ({exc}); "
+                "the newest turns may be missing."
+            ]
         where, args = _filters(speaker, since, until, session)
         filtered = bool(
             speaker.strip() or since.strip() or until.strip() or session.strip()
