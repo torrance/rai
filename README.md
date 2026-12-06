@@ -354,7 +354,7 @@ Afterwards, a model writes a short **digest** of each session: a title, a summar
 
 ### How the agents use it
 
-Agents look things up when you refer to the past ("last time", "we decided", "what did I say about"), or before reopening something you have discussed. They tell you who said what and when. A newer word from you beats an older one, and a recorded decision stands until you withdraw it. When the two disagree, the agent tells you both and asks.
+Agents look things up whenever a new topic comes up or a conversation branches, and when you refer to the past. They tell you who said what and when. They treat the past as context, not as a ruling: anything said earlier (by you or by them) may have been mistaken, or may have changed since, so they check before relying on it, and point out old leads that may be worth revisiting. A newer word from you beats an older one, and a recorded decision stands until you withdraw it. When the two disagree, the agent tells you both and asks.
 
 The current conversation is not in the history yet. It is added the next time `rai open`, `rai status` or `rai refresh` runs, so start your sessions with `rai open`.
 

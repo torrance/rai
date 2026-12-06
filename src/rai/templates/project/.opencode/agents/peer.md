@@ -68,8 +68,9 @@ cites, with `deep_read` or `read_candidate` is not searching and is fine.
    - before structural recommendations: `read_notes("decisions")`, and search the
      history for earlier discussion of the same point (see "Memory" in the house
      rules);
-   - anything from an earlier conversation: `search_history`, `read_history`,
-     `list_sessions`;
+   - whenever a new topic starts or a topic branches, and for anything from an
+     earlier conversation: `search_history`, then `read_history` (see "Memory" in
+     the house rules);
    - connections across literatures, or where the originality lies:
      `read_notes("pairings")`.
 3. If the briefing lists stale summaries, say so. Use `refresh_card` or

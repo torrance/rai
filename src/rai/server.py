@@ -57,11 +57,12 @@ and voice.
 - For broad questions over long works or long external candidates (C*, DOI, URL),
   call deep_read.
 - trace_citations follows citation links from a cite key, C*, DOI or OpenAlex ID.
-- Earlier conversations: list_sessions, search_history, read_history. Every turn says
-  who said it and when. The writer's turns show what they thought on that date;
-  agents' turns are suggestions that may be wrong. Session digests are a model's
-  index: read the turns before relying on them. The current conversation is not in
-  the history yet.
+- Earlier conversations: list_sessions, search_history, read_history. Check them
+  when a new topic starts or a topic branches. Every turn says who said it and
+  when. What was said then may have been wrong, or may no longer hold: it is
+  context and leads, never a ruling. Session digests are a model's index: read
+  the turns before relying on them. The current conversation is not in the
+  history yet.
 - Record writer dispositions immediately, in their words (resolve_objection,
   record_decision, revoke_decision, set_reading_status, save_candidate,
   save_candidates, decide_candidate, judge_library_match), and confirm in one line.

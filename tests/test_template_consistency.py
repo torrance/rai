@@ -369,6 +369,8 @@ def test_agents_get_history_tools_and_memory_rules(project):
         }, name
     agents = (TEMPLATE_DIR / "AGENTS.md").read_text()
     assert "Memory: what you can know about earlier conversations" in agents
+    assert "What the history is, and what it is not" in agents
+    assert "How to use what you found" in agents
     assert "When things disagree" in agents
 
     import hashlib
