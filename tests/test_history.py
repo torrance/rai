@@ -421,9 +421,12 @@ def test_background_run_skips_when_locked(project):
 
 
 def test_brief_shows_recent_sessions_and_dated_decisions(project, monkeypatch):
+    from rai.audit import audit
     from rai.brief import build_brief
+    from rai.history_index import link_for, sync_links
     from rai.memory import CommitmentsStore
-    from rai.store import Store, now
+    from rai.notes import read_notes
+    from rai.store import now
 
     created = datetime.now(UTC)
     utterance = "I'll drop the Weber comparison from chapter 2."
@@ -433,7 +436,12 @@ def test_brief_shows_recent_sessions_and_dated_decisions(project, monkeypatch):
         user("A passing thought.", ms(created) + 1000),
         user("Another passing thought.", ms(created) + 2000),
         user("One more.", ms(created) + 3000),
-        user(second, ms(created) + 4000),
+        user("And another.", ms(created) + 4000),
+        user("I've read the whole book.", ms(created) + 5000),
+        user("Still thinking.", ms(created) + 6000),
+        user("A later thought.", ms(created) + 7000),
+        user("One more aside.", ms(created) + 8000),
+        user(second, ms(created) + 9000),
         sid="ses_a",
     )
     fake_open_code(monkeypatch, [session("ses_a", created, created)], {"ses_a": data})
@@ -442,23 +450,22 @@ def test_brief_shows_recent_sessions_and_dated_decisions(project, monkeypatch):
     decisions.record_decision(
         "Drop the Weber comparison", writer_utterance=utterance, agent="peer"
     )
-    event = next(
-        item
-        for item in decisions._events()
-        if item.get("entity") == "decision" and item.get("event") == "decide"
+    decisions.set_reading_status(
+        "book2020", "read", writer_utterance="I've read the whole book."
     )
-    store = Store(project)
-    store.conn.execute(
-        "INSERT INTO history_links(record_id, event_ts, session, turn) VALUES(?,?,?,?)",
-        (event["id"], event["ts"], "S1", 1),
-    )
-    store.conn.commit()
-    store.close()
+    sync_links(project)
+    assert link_for(project, "D1") == "S1 T1"
+    assert link_for(project, "reading:book2020") == "S1 T6"
+    assert "(said in S1 T1)" in read_notes(project, "decisions")
+    reading_rows = [
+        row for row in audit(project).writer_records if row.kind == "reading"
+    ]
+    assert reading_rows and reading_rows[0].said_in == "S1 T6"
 
     digest = {
         "session": "S1",
         "opencode_id": "ses_a",
-        "covers_through_turn": 5,
+        "covers_through_turn": 10,
         "prompt_version": "test",
         "model": "test",
         "generated_at": now(),
@@ -477,7 +484,7 @@ def test_brief_shows_recent_sessions_and_dated_decisions(project, monkeypatch):
                 {
                     "gist": "keep survey",
                     "quote": second,
-                    "turn": "T5",
+                    "turn": "T10",
                     "firmness": "decided",
                 },
             ],
@@ -497,7 +504,7 @@ def test_brief_shows_recent_sessions_and_dated_decisions(project, monkeypatch):
     assert re.search(r'<decision id="D1"[^>]*\bdate="\d{4}-\d{2}-\d{2}"', brief)
     assert 'said_in="S1 T1"' in brief
     assert "<possibly_unrecorded" in brief
-    assert "S1 T5" in brief and "S1 T1:" not in brief
+    assert "S1 T10" in brief and "S1 T1:" not in brief
     for gone in ("working_memory", "pending_tend_plan", "last_episode"):
         assert f"<{gone}" not in brief
 

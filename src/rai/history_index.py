@@ -13,10 +13,12 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+from rapidfuzz import fuzz
 
 from .config import Project, parse_ref
 from .embed import embed_query
 from .history import history_dir, read_turns, session_index, turn_path
+from .opencode_sessions import _parse_time
 from .search import RRF_K, fts_query
 from .store import VEC_K_MAX, Store
 
@@ -927,6 +929,124 @@ def list_sessions(
     if warnings:
         result["warning"] = "; ".join(warnings)
     return result
+
+
+def _link_record_id(
+    event: dict[str, Any],
+    key_to_cite: dict[str, str],
+    cite_to_key: dict[str, str],
+) -> str:
+    entity = str(event.get("entity") or "")
+    if entity == "reading":
+        stored_cite = str(event.get("cite_key") or "").strip()
+        stored_key = str(event.get("source_key") or "").strip() or stored_cite
+        canonical = (
+            stored_key
+            if stored_key in key_to_cite
+            else cite_to_key.get(stored_key, cite_to_key.get(stored_cite, stored_key))
+        )
+        return f"reading:{canonical}" if canonical else ""
+    if entity == "library_match":
+        candidate = str(event.get("candidate") or "")
+        source_key = str(event.get("source_key") or "")
+        return f"library:{candidate}:{source_key}" if candidate else ""
+    if entity in {"decision", "anchor", "candidate"}:
+        return str(event.get("id") or "")
+    return ""
+
+
+def sync_links(project: Project) -> int:
+    """Link writer records to the turn where the writer said them.
+
+    A link is derived: every event that carries the writer's words is compared
+    with writer turns within 24 hours, and the best match at 90+ is kept. The
+    table is rebuilt whole each time.
+    """
+    from .memory import CommitmentsStore, _source_maps
+
+    sessions, warnings = history_sessions(project)
+    if warnings:
+        log.warning("Not rebuilding history links: %s", "; ".join(warnings))
+        return 0
+    writer_turns = [
+        (row["session"], turn)
+        for row in sessions
+        for turn in row["turns"]
+        if turn.speaker == "writer" and not turn.forgotten
+    ]
+    key_to_cite, cite_to_key = _source_maps(project)
+
+    rows: list[tuple[str, str, str, int]] = []
+    for event in CommitmentsStore(project)._events():
+        utterance = str(event.get("writer_utterance") or "").strip()
+        record_id = _link_record_id(event, key_to_cite, cite_to_key)
+        if not utterance or not record_id:
+            continue
+        event_time = _parse_time(event.get("ts"))
+        if event_time is None:
+            continue
+        best_score = 0.0
+        best: tuple[str, int] | None = None
+        for session, turn in writer_turns:
+            turn_time = _parse_time(turn.ts)
+            if turn_time is None:
+                continue
+            if abs((turn_time - event_time).total_seconds()) > 24 * 60 * 60:
+                continue
+            score = fuzz.partial_ratio(
+                " ".join(utterance.casefold().split()),
+                " ".join(turn.text.casefold().split()),
+            )
+            if score >= 90 and score > best_score:
+                best_score = score
+                best = (session, turn.turn)
+        if best is not None:
+            rows.append((record_id, str(event.get("ts") or ""), best[0], best[1]))
+
+    unique: dict[tuple[str, str], tuple[str, str, str, int]] = {}
+    for row in rows:
+        unique[(row[0], row[1])] = row
+    rows = list(unique.values())
+    store = Store(project)
+    try:
+        store.conn.execute("DELETE FROM history_links")
+        store.conn.executemany(
+            "INSERT OR REPLACE INTO history_links(record_id, event_ts, session, turn) "
+            "VALUES(?,?,?,?)",
+            rows,
+        )
+        store.conn.commit()
+    finally:
+        store.close()
+    return len(rows)
+
+
+def links_for(project: Project, record_ids: set[str] | None = None) -> dict[str, str]:
+    """Latest ``record_id -> "S14 T32"`` links, optionally only for some ids."""
+    if not project.db_path.exists():
+        return {}
+    store = Store(project)
+    try:
+        rows = list(
+            store.conn.execute(
+                "SELECT record_id, session, turn FROM history_links ORDER BY event_ts"
+            )
+        )
+    except Exception:  # noqa: BLE001 - the link table is derived
+        return {}
+    finally:
+        store.close()
+    links: dict[str, str] = {}
+    for row in rows:
+        record_id = str(row["record_id"])
+        if record_ids is None or record_id in record_ids:
+            links[record_id] = f"{row['session']} T{row['turn']}"
+    return links
+
+
+def link_for(project: Project, record_id: str) -> str:
+    """The latest turn linked to a writer record, as ``S14 T32``, or ``""``."""
+    return links_for(project, {record_id}).get(record_id, "")
 
 
 def history_index_problem(project: Project) -> str:

@@ -35,6 +35,7 @@ class AuditRow:
     writer_utterance: str
     summary: str = ""
     detail: str = ""
+    said_in: str = ""
 
 
 @dataclass
@@ -70,7 +71,7 @@ class AuditReport:
 def _row(kind: str, rec: Any, summary: str = "", detail: str = "") -> AuditRow:
     return AuditRow(
         kind=kind,
-        id=str(rec.id),
+        id=str(getattr(rec, "id", None) or getattr(rec, "source_key", "")),
         author=rec.author,
         recorded_by=rec.recorded_by,
         writer_utterance=rec.writer_utterance,
@@ -189,6 +190,13 @@ def audit(project: Project) -> AuditReport:
         if not quote.strip():
             report.unquoted.append(row)
 
+    from .history_index import links_for
+
+    links = links_for(project)
+    for row in report.writer_records:
+        record_id = f"reading:{row.id}" if row.kind == "reading" else row.id
+        row.said_in = links.get(record_id, "")
+
     events = ks._events()
     for node in nodes:
         if node.author == Author.WRITER and node.lifecycle.value == "active":
@@ -227,6 +235,8 @@ def format_audit(report: AuditReport) -> str:
         lines.append(f"  {r.kind} {r.id}: {who}")
         if r.writer_utterance:
             lines.append(f'      writer said: "{r.writer_utterance[:100]}"')
+        if r.said_in:
+            lines.append(f"      said in {r.said_in}")
 
     def section(title: str, rows: list[AuditRow]) -> None:
         if not rows:

@@ -484,6 +484,8 @@ def read_notes(
     if key == "objections":
         return _objections(commitments.list_objections(file, status))
     if key == "decisions":
+        from .history_index import link_for
+
         items = commitments.list_decisions()
         if not items:
             return "No decisions recorded."
@@ -492,6 +494,8 @@ def read_notes(
             line = f"{d['id']} ({d['date']}): {d['text']}"
             if d["refs"]:
                 line += f" [{d['refs']}]"
+            if said := link_for(project, d["id"]):
+                line += f" (said in {said})"
             if d.get("writer_utterance"):
                 line += f'\n    writer said: "{d["writer_utterance"]}"'
             if d.get("recorded_by"):

@@ -431,7 +431,7 @@ def run_background(project: Project, *, max_digests: int = 20) -> dict[str, Any]
     """Ingest, embed, digest and rebuild, each step isolated from the others."""
     from .brief import build_brief
     from .history import ingest_sessions
-    from .history_index import sync_history_index
+    from .history_index import sync_history_index, sync_links
 
     with try_lock(project) as locked:
         if not locked:
@@ -472,6 +472,10 @@ def run_background(project: Project, *, max_digests: int = 20) -> dict[str, Any]
                 log.warning("history digest: %s", indexed["warning"])
         except Exception:  # noqa: BLE001
             log.exception("history digest: indexing new digests failed")
+        try:
+            sync_links(project)
+        except Exception:  # noqa: BLE001
+            log.exception("history digest: linking writer records failed")
         try:
             build_brief(project)
         except Exception:  # noqa: BLE001

@@ -23,7 +23,7 @@ from .candidates import (
 from .cards import open_questions, read_json
 from .config import Project, estimate_tokens
 from .history import latest_session_end
-from .history_index import history_sessions
+from .history_index import history_sessions, links_for
 from .manuscript import chapter_json_path, draft_files
 from .memory import CommitmentsStore
 from .provenance import (
@@ -106,32 +106,20 @@ def _clip(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
 
 
-def _history_links(
-    project: Project,
-) -> tuple[dict[str, dict[str, Any]], list[tuple[str, int]]]:
-    """Latest link per record (for said_in) and every link (for the ±3 window)."""
+def _linked_turns(project: Project) -> list[tuple[str, int]]:
+    """Every linked turn, for the ±3 window around a writer record."""
     if not project.db_path.exists():
-        return {}, []
+        return []
     store = Store(project)
     try:
-        rows = list(
-            store.conn.execute(
-                "SELECT record_id, session, turn FROM history_links ORDER BY event_ts"
-            )
-        )
+        return [
+            (str(row["session"]), int(row["turn"]))
+            for row in store.conn.execute("SELECT session, turn FROM history_links")
+        ]
     except Exception:  # noqa: BLE001 - the link table is derived
-        return {}, []
+        return []
     finally:
         store.close()
-    latest = {
-        str(row["record_id"]): {
-            "session": str(row["session"]),
-            "turn": int(row["turn"]),
-        }
-        for row in rows
-    }
-    pairs = [(str(row["session"]), int(row["turn"])) for row in rows]
-    return latest, pairs
 
 
 class ContextCompiler:
@@ -141,11 +129,8 @@ class ContextCompiler:
         self.project = project
         self.commitments = CommitmentsStore(project)
         self.history_sessions, _ = history_sessions(project)
-        self.links, self.linked_turns = _history_links(project)
-
-    def _said_in(self, record_id: str) -> str:
-        link = self.links.get(record_id)
-        return f"{link['session']} T{link['turn']}" if link else ""
+        self.linked_turns = _linked_turns(project)
+        self.said_in = links_for(project)
 
     def _how_to_read_block(self) -> str:
         body = (
@@ -534,7 +519,7 @@ class ContextCompiler:
         for decision in decisions:
             text = _clip(" ".join(decision["text"].split()), limit)
             refs = _clip(" ".join((decision.get("refs") or "").split()), 120)
-            said_in = self._said_in(decision["id"])
+            said_in = self.said_in.get(decision["id"], "")
             lines.append(
                 render_xml_block(
                     "decision",
