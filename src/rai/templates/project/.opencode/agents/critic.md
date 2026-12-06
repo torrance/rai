@@ -9,6 +9,9 @@ permissions:
   - { action: rai_deep_read, resource: "*", effect: allow }
   - { action: rai_read_card, resource: "*", effect: allow }
   - { action: rai_read_annotations, resource: "*", effect: allow }
+  - { action: rai_list_sessions, resource: "*", effect: allow }
+  - { action: rai_search_history, resource: "*", effect: allow }
+  - { action: rai_read_history, resource: "*", effect: allow }
   - { action: rai_read_notes, resource: "*", effect: allow }
   - { action: rai_read_note, resource: "*", effect: allow }
   - { action: rai_search_notes, resource: "*", effect: allow }

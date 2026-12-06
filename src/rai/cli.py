@@ -991,6 +991,107 @@ def history_sync(
         )
 
 
+def _turn_range(text: str) -> tuple[int, int]:
+    if not text.strip():
+        return 0, 0
+    match = re.fullmatch(r"\s*(\d+)\s*(?:-\s*(\d+))?\s*", text)
+    if not match:
+        raise ValueError("--turns must be N or N-M, for example 30-40.")
+    start = int(match.group(1))
+    end = int(match.group(2) or start)
+    if end < start:
+        raise ValueError("--turns must not end before it starts.")
+    return start, end
+
+
+@history_app.command("list")
+def history_list() -> None:
+    """List earlier sessions, newest first."""
+    from .history_index import list_sessions
+
+    project = _project()
+    result = list_sessions(project)
+    if result.get("warning"):
+        typer.secho(str(result["warning"]), fg="yellow")
+    if not result["sessions"]:
+        say("No sessions in the history yet.")
+        return
+    for item in result["sessions"]:
+        agents = ", ".join(item["agents"]) or "no named agent"
+        say(
+            f"{item['session']}  {item['first_date']}..{item['last_date']}  "
+            f"{agents}  {item['turns']} turns  [{item['digest']}] {item['title']}"
+        )
+        if item["summary"]:
+            say(f"  {item['summary']}")
+    say(f"{result['total']} session(s).")
+
+
+@history_app.command("show")
+def history_show(
+    session: Annotated[str, typer.Argument(help="Session handle, e.g. S14")],
+    turns: Annotated[str, typer.Option("--turns", help="Turn range, e.g. 30-40")] = "",
+) -> None:
+    """Show one session's digest or turns."""
+    from .history_index import read_history
+
+    project = _project()
+    try:
+        start, end = _turn_range(turns)
+    except ValueError as exc:
+        typer.secho(str(exc), fg="red")
+        raise typer.Exit(1) from None
+    result = read_history(project, session, start, end)
+    if result.get("error"):
+        typer.secho(str(result["error"]), fg="red")
+        raise typer.Exit(1)
+    if result.get("warning"):
+        typer.secho(str(result["warning"]), fg="yellow")
+    if digest := result.get("digest"):
+        say(str(digest.get("title") or ""))
+        if digest.get("summary"):
+            say(str(digest["summary"]))
+    if not result["turns"]:
+        say("No turns in that range.")
+    for turn in result["turns"]:
+        say(f"{turn['ref']} · {turn['date']} · {turn['speaker']}")
+        say(f"  {turn['text']}")
+
+
+@history_app.command("search")
+def history_search(
+    query: Annotated[str, typer.Argument(help="Words or phrase to find")],
+    exact: Annotated[
+        bool, typer.Option("--exact", help="Match the exact phrase")
+    ] = False,
+    speaker: Annotated[str, typer.Option(help="writer, peer, critic or tool")] = "",
+) -> None:
+    """Search earlier conversations."""
+    from .history_index import search_history
+
+    project = _project()
+    result = search_history(
+        project,
+        query,
+        mode="exact" if exact else "hybrid",
+        speaker=speaker,
+    )
+    for warning in result["warnings"]:
+        typer.secho(str(warning), fg="yellow")
+    if not result["hits"]:
+        say("No matching turns.")
+    for hit in result["hits"]:
+        say(f"{hit['ref']}  {hit['date']}  {hit['speaker']}")
+        say(f"  {hit['text']}")
+        if hit["later_matches"]:
+            say("  later: " + ", ".join(hit["later_matches"]))
+    for digest in result["sessions"]:
+        say(
+            f"{digest['session']} ({digest['date']}): {digest['title']} — "
+            f"{digest['summary']}"
+        )
+
+
 note_app = typer.Typer(help="Add, edit or archive your own working notes.")
 app.add_typer(note_app, name="note")
 

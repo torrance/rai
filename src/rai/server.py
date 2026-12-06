@@ -38,6 +38,8 @@ from .provenance import (
     VoiceOwner,
     agent_memory_provenance,
     candidate_provenance,
+    digest_provenance,
+    history_provenance,
     pipeline_summary_provenance,
     primary_excerpt_provenance,
     writer_prose_provenance,
@@ -555,6 +557,116 @@ def make_server(project: Project) -> FastMCP:
             source,
             kind,
         )
+
+    @mcp.tool()
+    def list_sessions(
+        since: str = "", until: str = "", limit: int = 20
+    ) -> dict[str, Any]:
+        """List earlier sessions, newest first: handle (S14), first and last date, which
+        agents took part, number of turns, and the digest's title and one-line summary.
+        The title and summary are a model's summary, for finding sessions; "digest":
+        "pending" means it has not been summarised yet. Use this for questions like
+        "when did we ..." or "what did we do last week", then read_history to read one.
+
+        since, until: dates as YYYY-MM-DD, inclusive. limit: default 20, at most 100.
+        """
+        from .history_index import list_sessions as history_list_sessions
+
+        result = history_list_sessions(project, since=since, until=until, limit=limit)
+        warning = str(result.get("warning") or "")
+        return _wrap_result(
+            digest_provenance(), result, warnings=[warning] if warning else None
+        )
+
+    @mcp.tool()
+    def search_history(
+        query: str,
+        mode: str = "hybrid",
+        speaker: str = "",
+        since: str = "",
+        until: str = "",
+        session: str = "",
+        limit: int = 8,
+    ) -> dict[str, Any]:
+        """Search earlier conversations with the writer. The current conversation is not
+        included.
+
+        Returns "hits": turns that match, best first. Each hit gives:
+          ref: the session and turn, e.g. "S14 T32"
+          date: when it was said
+          speaker / said_by: who said it.
+            writer = the writer's own words on that date (they may have changed their
+                     mind since);
+            peer, critic, agent = an AI agent's words (often yours, in an earlier
+                     session): suggestions or readings that may be wrong, never
+                     evidence;
+            tool = what a tool returned at that time.
+          text: a clipped snippet. Before you quote or report it, call the read_history
+                call given in "read" to see the full turn and its context.
+          later_matches: newer turns that also match. If there are any, read them
+                before relying on this one: the topic came up again.
+        Also returns "sessions": up to 3 session digests that match.
+        These are a model's summaries, useful for finding where to look. Never report
+        them as what was said.
+
+        mode: "hybrid" (default: meaning and keywords), "exact" (the exact phrase,
+          ignoring case: use it for names, titles and quoted words), "semantic" (meaning
+          only).
+        speaker: "" (default: the writer and the agents, no tool output), "writer",
+          "peer", "critic" or "tool".
+        since, until: dates as YYYY-MM-DD, inclusive.
+        session: one session only, e.g. "S14".
+        limit: at most 20 (default 8).
+        """
+        from .history_index import search_history as history_search
+
+        result = history_search(
+            project,
+            query,
+            mode=mode,
+            speaker=speaker,
+            since=since,
+            until=until,
+            session=session,
+            limit=limit,
+        )
+        return _wrap_result(
+            history_provenance(), result, warnings=result.get("warnings") or None
+        )
+
+    @mcp.tool()
+    def read_history(
+        session: str,
+        from_turn: int = 0,
+        to_turn: int = 0,
+        include_tool_output: bool = False,
+    ) -> dict[str, Any]:
+        """Read turns of one earlier session word for word.
+
+        session: e.g. "S14" (from list_sessions or a search hit).
+        from_turn, to_turn: inclusive turn numbers; at most 40 turns per call. Omit both
+          to get the session's digest (a model's summary) and its first 20 turns.
+        include_tool_output: false (default) shortens tool output to one line.
+
+        Each turn gives its ref, date, time, speaker and said_by (see search_history).
+        A turn the writer asked rai to forget shows as "[forgotten at the writer's
+        request]": do not guess what it said.
+        """
+        from .history_index import read_history as history_read_history
+
+        result = history_read_history(
+            project,
+            session,
+            from_turn=from_turn,
+            to_turn=to_turn,
+            include_tool_output=include_tool_output,
+        )
+        warnings = [
+            str(value)
+            for value in (result.get("warning"), result.get("error"))
+            if value
+        ]
+        return _wrap_result(history_provenance(), result, warnings=warnings or None)
 
     @mcp.tool()
     def read_note(note_id: str, include_deleted: bool = False) -> str:

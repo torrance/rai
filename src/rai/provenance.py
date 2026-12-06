@@ -28,6 +28,8 @@ class Origin(StrEnum):
     EXTERNAL_CANDIDATE = "external_candidate"
     PROJECT_SPEC = "project_spec"
     HARNESS = "harness"
+    CONVERSATION_HISTORY = "conversation_history"
+    HISTORY_DIGEST = "history_digest"
 
 
 class EpistemicStatus(StrEnum):
@@ -37,6 +39,7 @@ class EpistemicStatus(StrEnum):
     ORIENTATION_ONLY = "orientation_only"
     SYNTHESIS = "synthesis"
     SUPERSEDED = "superseded"
+    HISTORICAL = "historical"
 
 
 class VoiceOwner(StrEnum):
@@ -45,6 +48,7 @@ class VoiceOwner(StrEnum):
     PIPELINE_MODEL = "pipeline_model"
     RESEARCH_AGENT = "research_agent"
     EXTERNAL = "external"
+    MIXED = "mixed"
 
 
 class Author(StrEnum):
@@ -218,6 +222,29 @@ def agent_memory_provenance(
         voice=VoiceOwner.RESEARCH_AGENT,
         source_key=source_key,
         warning=warning,
+    )
+
+
+def history_provenance() -> Provenance:
+    return Provenance(
+        origin=Origin.CONVERSATION_HISTORY,
+        epistemic_status=EpistemicStatus.HISTORICAL,
+        voice=VoiceOwner.MIXED,
+        warning=(
+            "Earlier conversations. Each item says who said it and when. The "
+            "writer's words show what they thought then; agents' words are "
+            "suggestions that may be wrong. Neither proves anything about a source."
+        ),
+    )
+
+
+def digest_provenance() -> Provenance:
+    return Provenance(
+        origin=Origin.HISTORY_DIGEST,
+        epistemic_status=EpistemicStatus.ORIENTATION_ONLY,
+        voice=VoiceOwner.PIPELINE_MODEL,
+        model_stage="summarising",
+        warning="A model's summary of a session: an index, not a record.",
     )
 
 
