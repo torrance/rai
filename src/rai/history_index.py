@@ -20,7 +20,6 @@ from .config import Project, parse_ref
 from .embed import embed_query
 from .history import (
     DIGEST_DIR,
-    forgotten_sessions,
     read_turns,
     session_index,
     turn_path,
@@ -199,12 +198,12 @@ def _delete_digest_row(store: Store, rowid: int) -> None:
         store.conn.execute("DELETE FROM history_digest_vec WHERE rowid=?", (rowid,))
 
 
-def _sync_turns(project: Project, store: Store, handle: str, *, force: bool) -> None:
+def _sync_turns(project: Project, store: Store, handle: str) -> None:
     meta_key = f"hist_sig:{handle}"
     try:
         path = turn_path(project, handle)
         sig = _stat_sig(path)
-        if not force and store.get_meta(meta_key) == sig:
+        if store.get_meta(meta_key) == sig:
             return
         turns = read_turns(project, handle)
     except (OSError, ValueError) as exc:
@@ -239,6 +238,7 @@ def _sync_turns(project: Project, store: Store, handle: str, *, force: bool) -> 
                 (handle, turn, part, ts, speaker, text, digest),
             )
             rowid = int(cur.lastrowid)
+            _set_turn_fts(store, rowid, text)
         else:
             rowid = int(row["rowid"])
             if str(row["embed_hash"]) != digest:
@@ -251,12 +251,7 @@ def _sync_turns(project: Project, store: Store, handle: str, *, force: bool) -> 
                     store.conn.execute(
                         "DELETE FROM history_turns_vec WHERE rowid=?", (rowid,)
                     )
-            else:
-                store.conn.execute(
-                    "UPDATE history_turns SET ts=?, speaker=?, text=? WHERE rowid=?",
-                    (ts, speaker, text, rowid),
-                )
-        _set_turn_fts(store, rowid, text)
+                _set_turn_fts(store, rowid, text)
     store.set_meta(meta_key, sig)
 
 
@@ -402,8 +397,8 @@ def sync_history_index(
 ) -> dict[str, Any]:
     """Bring the derived history index in line with the ledger.
 
-    Only turn files whose size or mtime changed are read, plus sessions named in
-    `forgotten.jsonl`. Embedding failures are reported, never raised.
+    Only turn files whose size or mtime changed are read. Embedding failures
+    are reported, never raised.
     """
     owns = store is None
     active = store or Store(project)
@@ -412,18 +407,13 @@ def sync_history_index(
         if _embedding_mismatch(active, project) and _has_vectors(active):
             _reset_vectors(project, active)
         try:
-            forgotten = forgotten_sessions(project)
-        except (OSError, ValueError) as exc:
-            log.warning("Could not read forgotten.jsonl: %s", exc)
-            forgotten = set()
-        try:
             handles = session_index(project)
         except (OSError, ValueError) as exc:
             log.warning("Could not read the history session index: %s", exc)
             handles = {}
             warning = f"The history index could not be fully updated: {exc}"
         for handle in handles:
-            _sync_turns(project, active, handle, force=handle in forgotten)
+            _sync_turns(project, active, handle)
         _sync_digests(project, active)
         embedded = 0
         if embed:

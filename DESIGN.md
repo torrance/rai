@@ -105,7 +105,7 @@ Turns are read only through `opencode session export`, never from OpenCode's dat
 
 - Writer and agent turns are indexed for keyword and semantic search. Tool turns are keyword-searchable but never embedded.
 - Long turns are split at paragraph breaks into parts of at most 1,500 characters; search results are de-duplicated by `(session, turn)`.
-- Only sessions whose turn file signature (`size:mtime_ns`) changed, or that are named in `forgotten.jsonl`, are re-read.
+- Only sessions whose turn file signature (`size:mtime_ns`) changed are re-read; within one, only new or changed parts are rewritten.
 - Forgotten turns are deleted from the index.
 - An embedding failure is a warning; keyword search keeps working. Changing the embedding model is reported until vectors are rebuilt.
 
