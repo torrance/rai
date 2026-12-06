@@ -431,6 +431,15 @@ def show_config() -> None:
 
 # ingest ----------------------------------------------------------------------
 @app.command()
+def reembed() -> None:
+    """Recompute all vectors after changing the embedding model or its dimensions."""
+    from .reembed import reembed as do_reembed
+
+    project = _project()
+    do_reembed(project, say=say)
+
+
+@app.command()
 def ingest(
     tag: Annotated[
         list[str] | None,
@@ -449,20 +458,13 @@ def ingest(
     ] = False,
     local: Annotated[bool, typer.Option(help="Ingest files in sources-local/")] = False,
     dry_run: Annotated[bool, typer.Option(help="List what would be ingested")] = False,
-    reembed: Annotated[
-        bool, typer.Option(help="Re-embed every chunk with the configured model")
-    ] = False,
     pdf_engine: Annotated[str, typer.Option(help="docling or pymupdf")] = "docling",
 ) -> None:
     """Index sources from Zotero (configured scope, or --tag/--collection)."""
     from .ingest import ingest_local, ingest_zotero
-    from .ingest import reembed as do_reembed
     from .zotero import ZoteroError
 
     project = _project()
-    if reembed:
-        say(f"Re-embedded {do_reembed(project, say=say)} chunks.")
-        return
     if match and match not in {"any", "all"}:
         typer.secho("--match must be 'any' or 'all'", fg="red")
         raise typer.Exit(1)
@@ -613,7 +615,9 @@ def status() -> None:
         f"{waiting} waiting for a digest; {missing} turns without vectors."
     )
     problem = history_index_problem(project)
-    if problem and not problem.startswith("History search index is missing vectors"):
+    if problem.startswith("Vectors were made with"):
+        say("History: meaning-based search is off until `rai reembed`.")
+    elif problem and not problem.startswith("History search index is missing vectors"):
         typer.secho(problem, fg="yellow")
     for warning in s.question_warnings:
         typer.secho(warning, fg="yellow")

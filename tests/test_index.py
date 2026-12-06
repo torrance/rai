@@ -3,7 +3,7 @@ import json
 import numpy as np
 import pytest
 
-from rai.ingest import ingest_local, reembed
+from rai.ingest import ingest_local, reembed_library
 from rai.memory import CommitmentsStore
 from rai.notes import read_notes
 from rai.search import (
@@ -11,6 +11,7 @@ from rai.search import (
     resolve_location,
     resolve_location_parts,
     search,
+    search_with_status,
 )
 from rai.status import embedding_problem
 from rai.store import Store
@@ -42,7 +43,7 @@ def test_reembed_can_change_the_model_and_dimensions(project, fake_ollama, monke
         "rai.ingest.embed_texts",
         lambda p, texts: np.zeros((len(texts), 8), dtype=np.float32),
     )
-    assert reembed(project) > 0
+    assert reembed_library(project) > 0
     store = Store(project)
     assert store.get_meta("embed_ref") == "ollama/e2"
     assert store.get_meta("embed_dims") == "8"
@@ -54,19 +55,19 @@ def test_reembed_can_change_the_model_and_dimensions(project, fake_ollama, monke
 def test_reembed_on_an_empty_index_updates_the_vector_setup(project):
     project.models.embedding = "ollama/e2"
     project.models.embedding_dims = 8
-    assert reembed(project) == 0
+    assert reembed_library(project) == 0
     store = Store(project)
     assert store.get_meta("embed_ref") == "ollama/e2"
     assert store.get_meta("embed_dims") == "8"
     store.close()
 
 
-def test_search_refuses_an_unreembedded_embedding_change(project, fake_ollama):
+def test_search_falls_back_to_keywords_on_an_embedding_change(project, fake_ollama):
     _ingest(project)
     project.models.embedding_dims = 8
     store = Store(project)
-    with pytest.raises(RuntimeError, match="--reembed"):
-        search(store, "deactivation")
+    hits, degraded, _warning = search_with_status(store, "deactivation")
+    assert hits and "rai reembed" in degraded
     store.close()
 
 
@@ -430,7 +431,7 @@ def test_embedding_settings_can_change_before_ingest(project):
 def test_status_reports_an_embedding_mismatch(project, fake_ollama):
     _ingest(project)
     project.models.embedding_dims = 8
-    assert "--reembed" in embedding_problem(project)
+    assert "rai reembed" in embedding_problem(project)
 
 
 def test_source_filter_uses_exact_vector_search(project, fake_ollama, monkeypatch):

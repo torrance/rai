@@ -565,7 +565,7 @@ def ingest_local(
     return report
 
 
-def reembed(project: Project, say: Callable[[str], None] = print) -> int:
+def reembed_library(project: Project, say: Callable[[str], None] = print) -> int:
     """Re-embed every chunk with the configured model, keeping all text."""
     store = Store(project)
     store.dims = project.models.embedding_dims

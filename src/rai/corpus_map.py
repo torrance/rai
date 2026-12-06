@@ -24,7 +24,7 @@ from .cards import (
     text_hash,
     write_json,
 )
-from .config import Project, model_identity, same_model
+from .config import Project, model_identity, parse_ref, same_model
 from .llm import artefact_prompt_version, chat_json, load_prompt
 from .provenance import (
     EpistemicStatus,
@@ -143,7 +143,10 @@ def _cards(project: Project, store: Store) -> list[dict[str, Any]]:
 
 
 def _hashes(
-    cards: list[dict[str, Any]], questions: list[tuple[str, str]], project_text: str
+    cards: list[dict[str, Any]],
+    questions: list[tuple[str, str]],
+    project_text: str,
+    embedding: str,
 ) -> dict[str, str]:
     out: dict[str, str] = {}
     for c in cards:
@@ -151,7 +154,15 @@ def _hashes(
         out[f"{c['cite_key']}:note"] = json_hash(c["note_data"])
     out["_questions"] = text_hash(questions_digest_text(questions))
     out["_project"] = text_hash(project_text)
+    out["_embedding"] = text_hash(embedding)
     return out
+
+
+def _embedding_key(project: Project) -> str:
+    return (
+        f"{parse_ref(project.models.embedding)}|{project.models.embedding_dims}|"
+        f"{project.models.document_template}"
+    )
 
 
 def map_hashes(project: Project, store: Store) -> dict[str, str]:
@@ -159,7 +170,12 @@ def map_hashes(project: Project, store: Store) -> dict[str, str]:
     cards = _cards(project, store)
     if not cards:
         return {}
-    return _hashes(cards, open_questions(project), relevance_spec_text(project))
+    return _hashes(
+        cards,
+        open_questions(project),
+        relevance_spec_text(project),
+        _embedding_key(project),
+    )
 
 
 def corpus_map_stale_reasons(project: Project, store: Store) -> list[str]:
@@ -187,8 +203,10 @@ def corpus_map_stale_reasons(project: Project, store: Store) -> list[str]:
         note_keys = {key for key in current if key.endswith(":note")}
         if any(recorded.get(key) != current[key] for key in note_keys):
             reasons.append("project notes changed")
+        if recorded.get("_embedding") != current.get("_embedding"):
+            reasons.append("embedding model changed")
         for key in recorded:
-            if key in current:
+            if key in current or key == "_embedding":
                 continue
             if key.endswith(":card"):
                 reasons.append("cards changed")
@@ -336,7 +354,9 @@ def build_map(
         raise RuntimeError("No cards yet. Run `rai cards` first.")
     questions = open_questions(project)
     project_text = relevance_spec(project)
-    input_hashes = _hashes(cards, questions, relevance_spec_text(project))
+    input_hashes = _hashes(
+        cards, questions, relevance_spec_text(project), _embedding_key(project)
+    )
     coverage_hits = _coverage_hits(store, questions) if questions else "(none)"
     question_text = format_questions(questions)
     spec_prov = Provenance(

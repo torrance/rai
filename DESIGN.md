@@ -107,7 +107,7 @@ Turns are read only through `opencode session export`, never from OpenCode's dat
 - Long turns are split at paragraph breaks into parts of at most 1,500 characters; search results are de-duplicated by `(session, turn)`.
 - Only sessions whose turn file signature (`size:mtime_ns`) changed are re-read; within one, only new or changed parts are rewritten.
 - Forgotten turns are deleted from the index.
-- An embedding failure is a warning; keyword search keeps working. Changing the embedding model is reported until vectors are rebuilt.
+- An embedding failure is a warning; keyword search keeps working. Changing the embedding model is reported until `rai reembed` rebuilds every vector; nothing resets automatically.
 
 ### Digests
 
@@ -230,6 +230,7 @@ Sessions have no wrap or tidy-up ceremony. Rai keeps the whole conversation; a b
 | `memory.py` | The append-only commitments ledger (`CommitmentsStore`) and its shared helpers |
 | `brief.py` | Deterministic XML `ContextCompiler` writing `.rai/brief.md` |
 | `zotero.py` | Read-only Zotero local desktop API & Better BibTeX key resolution |
+| `reembed.py` | Recompute every stored vector from its text after an embedding-model change |
 | `ingest.py` | Zotero and `sources-local/` ingestion, metadata-only records for Zotero items without attachments, source-role detection, Zotero annotation capture, re-embedding |
 | `extract.py` | CPU Docling / PyMuPDF / ebooklib / trafilatura extractors |
 | `chunk.py` | Chunking for vector retrieval & larger units for reading pipelines |

@@ -115,8 +115,9 @@ def search(
 ) -> list[dict[str, Any]]:
     """Hybrid search, optionally inside named sources and balanced across sources.
 
-    If the embedding service cannot be reached it falls back to keyword matches
-    alone, and each hit says so in `degraded`.
+    If the embedding service cannot be reached, or the vectors were built with
+    different settings, it falls back to keyword matches alone and each hit says
+    why in `degraded`.
     """
     return search_with_status(store, query, kind, limit, sources, per_source_limit)[0]
 
@@ -128,13 +129,13 @@ def search_with_status(
     limit: int = 8,
     sources: list[str] | tuple[str, ...] | None = None,
     per_source_limit: int = 0,
-) -> tuple[list[dict[str, Any]], str]:
-    """``search``, and why it was degraded to keyword matching ("" if it was not).
+) -> tuple[list[dict[str, Any]], str, str]:
+    """``search``, why it was degraded, and the warning to report ("" if none).
 
     An empty result list cannot carry a flag, so callers that report to an agent use
     this and say so even when nothing matched.
     """
-    store.check_embedding_model(
+    mismatch = store.embedding_mismatch(
         store.project.models.embedding,
         store.project.models.embedding_dims,
         store.project.models.document_template,
@@ -146,12 +147,19 @@ def search_with_status(
     vector_pool = None if per_source_limit else pool
     scores: dict[int, float] = {}
     degraded = ""
-    try:
-        qvec = embed_query(store.project, query)
-    except RuntimeError as exc:
-        # The full-text index alone still gives useful results.
+    warning = ""
+    if mismatch:
         qvec = None
-        degraded = f"keyword only: {str(exc)[:160]}"
+        degraded = mismatch
+        warning = mismatch
+    else:
+        try:
+            qvec = embed_query(store.project, query)
+        except RuntimeError as exc:
+            # The full-text index alone still gives useful results.
+            qvec = None
+            degraded = f"keyword only: {str(exc)[:160]}"
+            warning = SEARCH_DEGRADED
     for hits in (
         _vector_hits(store, qvec, kind, source_ids, vector_pool, exact)
         if qvec is not None
@@ -192,7 +200,7 @@ def search_with_status(
     if degraded:
         for hit in results:
             hit["degraded"] = degraded
-    return results, degraded
+    return results, degraded, warning
 
 
 # Locations -------------------------------------------------------------------

@@ -6,6 +6,7 @@ import json
 import re
 from datetime import UTC, datetime, timedelta
 
+import numpy as np
 import pytest
 
 import rai.history as history
@@ -23,7 +24,12 @@ from rai.history import (
     sessions_path,
     turn_path,
 )
-from rai.history_index import list_sessions, read_history, search_history
+from rai.history_index import (
+    list_sessions,
+    read_history,
+    reembed_history,
+    search_history,
+)
 from rai.opencode_sessions import SessionInfo
 
 
@@ -311,6 +317,48 @@ def test_filtered_semantic_search_finds_turns_beyond_the_vector_pool(
     result = search_history(project, "deactivation", mode="semantic", session="S30")
 
     assert [hit["ref"] for hit in result["hits"]] == ["S30 T1"]
+
+
+def test_reembed_rebuilds_history_vectors_and_marks_the_map_stale(
+    project, fake_ollama, monkeypatch
+):
+    from rai.store import Store
+
+    created = datetime(2026, 1, 1, 9, tzinfo=UTC)
+    data = export(user("The riders described deactivation.", ms(created)), sid="ses_a")
+    fake_open_code(monkeypatch, [session("ses_a", created, created)], {"ses_a": data})
+    ingest_sessions(project)
+    store = Store(project)
+    try:
+        history_index.sync_history_index(project, store, embed=True)
+    finally:
+        store.close()
+
+    project.models.embedding_dims = 8
+    monkeypatch.setattr(
+        "rai.embed.embed_texts",
+        lambda p, texts: np.zeros((len(texts), 8), dtype=np.float32),
+    )
+    monkeypatch.setattr(
+        "rai.history_index.embed_query",
+        lambda p, query: np.zeros(8, dtype=np.float32),
+    )
+
+    before = search_history(project, "deactivation")
+    assert any("rai reembed" in warning for warning in before["warnings"])
+    assert before["hits"] and all(
+        hit["matched_by"] == "words" for hit in before["hits"]
+    )
+
+    reembed_history(project, say=lambda _: None)
+
+    store = Store(project)
+    try:
+        assert store.get_meta("hist_embed_dims") == "8"
+    finally:
+        store.close()
+    after = search_history(project, "deactivation")
+    assert not any("rai reembed" in warning for warning in after["warnings"])
 
 
 def test_later_matches_point_to_newer_turns(project, fake_ollama, monkeypatch):

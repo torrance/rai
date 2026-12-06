@@ -186,7 +186,7 @@ rai uses a separate model for each job, so you can spend where it matters. All c
 | `[models] embedding` | `ollama/qwen3-embedding:8b-q4_K_M` | Turns passages into searchable meaning fingerprints (`embedding_dims = 4096`) |
 | `[ollama] host` | `http://127.0.0.1:11434` | Where rai finds Ollama for embeddings |
 
-If you change `research`, `sparring`, the `[opencode]` or `[scout]` sections, run `rai sync` so the project's OpenCode files follow (see [below](#what-rai-sync-does)). If you change the embedding model or `embedding_dims`, run `rai ingest --reembed` to recompute the library index and `rai refresh` to rebuild the history vectors.
+If you change `research`, `sparring`, the `[opencode]` or `[scout]` sections, run `rai sync` so the project's OpenCode files follow (see [below](#what-rai-sync-does)). If you change the embedding model or `embedding_dims`, run `rai reembed`: it recomputes every vector (the library, its cards and the conversation history) from text rai already holds, without re-reading any source.
 
 Other settings you may meet: `[scout] paper_sources` (which scholarly databases the paper search may use; the default leaves out science and computing sources that crowd out social science and humanities results), and `[limits]` (for example `deep_read_max_units`, how many chapters of a book one deep read may open, default 3; and `unit_read_workers`, how many unit reads may run at once in card builds and deep reads, default 4).
 
@@ -478,7 +478,8 @@ You will use a handful of these constantly and the rest rarely. Commands that ru
 
 | Command | What it does |
 | --- | --- |
-| `rai ingest [--local] [--reembed] [--dry-run] [--tag T ...] [--match any\|all] [--collection C] [--all] [--pdf-engine docling\|pymupdf]` | Read sources from Zotero (or `sources-local/`) into the search index. `--reembed` recomputes the library index after changing the embedding model or `embedding_dims` |
+| `rai ingest [--local] [--dry-run] [--tag T ...] [--match any\|all] [--collection C] [--all] [--pdf-engine docling\|pymupdf]` | Read sources from Zotero (or `sources-local/`) into the search index |
+| `rai reembed` | Recompute every vector (the library, its cards and the conversation history) from text rai already holds, after changing the embedding model or `embedding_dims`; nothing is re-read |
 | `rai cards [KEY ...] [--all] [--notes-only] [--diff KEY]` | Build or rebuild source cards and relevance notes; `--diff` shows what changed in a card; `--notes-only` redoes only the relevance notes (for example after editing open questions) |
 | `rai map [--rebuild]` | Update the corpus map |
 | `rai refs KEY` | What a source cites, and which sources in your library cite it |
@@ -510,7 +511,7 @@ You will use a handful of these constantly and the rest rarely. Commands that ru
 - **A source is flagged "needs OCR" / "low text".** The PDF has no readable text. Run `ocrmypdf in.pdf out.pdf`, re-attach the result in Zotero, and run `rai ingest`.
 - **`rai status` says something is out of date.** Run `rai refresh`. Use `rai refresh --dry-run` first if you want to see the cost.
 - **A commit's background refresh seems not to have run.** Check `.rai/logs/hook.log` for Python logs and `.rai/logs/hook.out` for command output; run `rai sync` if the hook is out of date.
-- **Search results look wrong after changing the embedding model.** Run `rai ingest --reembed` for the library index and `rai refresh` for the history vectors.
+- **Search results look wrong after changing the embedding model.** Run `rai reembed`. It recomputes every vector from text rai already holds; then `rai refresh` rebuilds the corpus map.
 - **OpenCode rejects the project's configuration ("V2 permissions...").** You have OpenCode 1 on your path. Uninstall it and install version 2.
 - **The first command in OpenCode says "No MCP servers configured".** ("MCP servers" is OpenCode's name for the connections to rai and the search tools.) OpenCode starts a background service on first use, and the connections come up about twenty seconds later. Wait and try again.
 - **A long action times out (a deep read, or rebuilding a card for a very long book).** OpenCode cuts tool calls off after 15 minutes by default in rai's setup. For a card, run `rai cards KEY` in a terminal instead: the work already done is kept, so a rerun resumes. For a deep read, lower `[limits] deep_read_max_units` in `rai.toml`. If you have edited `opencode.jsonc` by hand and rai has a newer version, `rai sync` writes it beside the file as `opencode.jsonc.rai-new`; merge its `timeout` line.

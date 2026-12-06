@@ -350,9 +350,9 @@ def test_index_refuses_a_changed_embedding_setup(project):
     )
     store.conn.commit()
     store.check_embedding_model("ollama/m", 1024, "search_document: {text}")
-    with pytest.raises(RuntimeError, match="--reembed"):
+    with pytest.raises(RuntimeError, match="rai reembed"):
         store.check_embedding_model("ollama/m", 1024, "{text}")
-    with pytest.raises(RuntimeError, match="--reembed"):
+    with pytest.raises(RuntimeError, match="rai reembed"):
         store.check_embedding_model("ollama/m2", 1024, "search_document: {text}")
     store.close()
 

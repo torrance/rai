@@ -36,8 +36,8 @@ from .provenance import (
     writer_prose_provenance,
     writer_record_provenance,
 )
-from .search import SEARCH_DEGRADED, search_with_status
 from .search import read_location as _read_location
+from .search import search_with_status
 from .store import (
     Store,
     is_metadata_only,
@@ -179,7 +179,7 @@ def make_server(project: Project) -> FastMCP:
         )
         s = store()
         try:
-            hits, degraded = search_with_status(
+            hits, degraded, warning = search_with_status(
                 s,
                 query,
                 kind=kind,
@@ -227,7 +227,7 @@ def make_server(project: Project) -> FastMCP:
                         voice=VoiceOwner.SOURCE_AUTHOR,
                         warning="mixed sources; see per-hit voice and origin",
                     )
-            warnings = [SEARCH_DEGRADED] if degraded else []
+            warnings = [warning] if warning else []
             if sources:
                 named = []
                 for ref in sources:

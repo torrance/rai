@@ -10,6 +10,7 @@ import hashlib
 import json
 import logging
 import sqlite3
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -117,23 +118,11 @@ def _embedding_mismatch(store: Store, project: Project) -> str:
     ).fetchone()
     if not row or not int(row["n"]):
         return ""
-    stored_ref = store.get_meta("hist_embed_ref")
-    if stored_ref is None:
-        return ""
-    parsed = parse_ref(project.models.embedding, field="[models] embedding")
-    stored_dims = store.get_meta("hist_embed_dims")
-    stored_template = store.get_meta("hist_embed_doc_template")
-    if (
-        stored_ref == str(parsed)
-        and int(stored_dims or 0) == project.models.embedding_dims
-        and stored_template == project.models.document_template
-    ):
-        return ""
-    return (
-        f"History index was built with {stored_ref} ({stored_dims} dims, "
-        f"document template {stored_template!r}) but the settings now say "
-        f"{parsed} ({project.models.embedding_dims} dims, "
-        f"{project.models.document_template!r}). Run `rai refresh` to rebuild it."
+    return store.embedding_settings_differ(
+        "hist_embed",
+        project.models.embedding,
+        project.models.embedding_dims,
+        project.models.document_template,
     )
 
 
@@ -143,14 +132,6 @@ def _set_history_meta(store: Store, project: Project) -> None:
     store.set_meta("hist_embed_dims", str(project.models.embedding_dims))
     store.set_meta("hist_embed_doc_template", project.models.document_template)
     store.conn.commit()
-
-
-def _has_vectors(store: Store) -> bool:
-    row = store.conn.execute(
-        "SELECT (SELECT count(*) FROM history_turns WHERE embedding IS NOT NULL) + "
-        "(SELECT count(*) FROM history_digest_rows WHERE embedding IS NOT NULL) AS n"
-    ).fetchone()
-    return bool(row and int(row["n"]))
 
 
 def _reset_vectors(project: Project, store: Store) -> None:
@@ -326,7 +307,7 @@ def _embed_rows(
         except Exception as exc:  # noqa: BLE001 - keyword search must survive
             return done, (
                 f"History vectors could not be built ({exc}); keyword "
-                "search still works and `rai refresh` will try again."
+                "search still works and `rai reembed` will try again."
             )
         for row, vector in zip(batch, matrix, strict=True):
             blob = np.asarray(vector, dtype=np.float32).tobytes()
@@ -340,7 +321,7 @@ def _embed_rows(
                     f"INSERT INTO {vec_table}(rowid, embedding) VALUES(?, ?)",
                     (rowid, blob),
                 )
-        _set_history_meta(store, project)  # commits
+        store.conn.commit()
         done += len(batch)
     return done, ""
 
@@ -357,8 +338,7 @@ def sync_history_index(
     active = store or Store(project)
     warning = ""
     try:
-        if _embedding_mismatch(active, project) and _has_vectors(active):
-            _reset_vectors(project, active)
+        mismatch = _embedding_mismatch(active, project)
         try:
             handles = session_index(project)
         except (OSError, ValueError) as exc:
@@ -369,7 +349,9 @@ def sync_history_index(
             _sync_turns(project, active, handle)
         _sync_digests(project, active)
         embedded = 0
-        if embed:
+        if embed and mismatch:
+            warning = "; ".join(message for message in (warning, mismatch) if message)
+        elif embed:
             turns, turn_warning = _embed_rows(
                 project,
                 active,
@@ -381,7 +363,10 @@ def sync_history_index(
                 project, active, "history_digest_rows", "history_digest_vec", ""
             )
             embedded = turns + digests
-            warning = warning or turn_warning or digest_warning
+            warnings = [m for m in (warning, turn_warning, digest_warning) if m]
+            warning = "; ".join(warnings)
+            if not turn_warning and not digest_warning:
+                _set_history_meta(active, project)
         active.conn.commit()
         return {
             "ok": True,
@@ -392,6 +377,36 @@ def sync_history_index(
     finally:
         if owns:
             active.close()
+
+
+def reembed_history(
+    project: Project, say: Callable[[str], None] = print
+) -> dict[str, int]:
+    """Drop all history vectors and rebuild them with the configured model."""
+    store = Store(project)
+    try:
+        sync_history_index(project, store, embed=False)  # text rows up to date
+        _reset_vectors(project, store)
+        store.conn.commit()
+        turns, warning = _embed_rows(
+            project,
+            store,
+            "history_turns",
+            "history_turns_vec",
+            " AND speaker != 'tool'",
+        )
+        digests, warning2 = _embed_rows(
+            project, store, "history_digest_rows", "history_digest_vec", ""
+        )
+        if not warning and not warning2:
+            _set_history_meta(store, project)
+    finally:
+        store.close()
+    for message in (warning, warning2):
+        if message:
+            say(message)
+    say(f"Re-embedded {turns} history turn parts and {digests} digests.")
+    return {"history_turns": turns, "history_digests": digests}
 
 
 def _filters(
@@ -688,6 +703,12 @@ def search_history(
                 f"The history index could not be updated just now ({exc}); "
                 "the newest turns may be missing."
             ]
+        mismatch = _embedding_mismatch(store, project)
+        if mismatch:
+            warnings.append(
+                "Meaning-based search is off until the history is re-embedded "
+                "(`rai reembed`); these are keyword matches only."
+            )
         where, args = _filters(speaker, since, until, session)
         filtered = bool(
             speaker.strip() or since.strip() or until.strip() or session.strip()
@@ -698,12 +719,13 @@ def search_history(
         if mode == "exact":
             ranked = _exact_hits(store, query, where, args)
         else:
-            try:
-                qvec = embed_query(project, query)
-                vec = _vector_hits(store, qvec, where, args, filtered=filtered)
-            except Exception:  # noqa: BLE001 - keyword search must survive
-                warnings.append(SEARCH_DEGRADED)
-            if mode == "hybrid" or (mode == "semantic" and not vec):
+            if not mismatch:
+                try:
+                    qvec = embed_query(project, query)
+                    vec = _vector_hits(store, qvec, where, args, filtered=filtered)
+                except Exception:  # noqa: BLE001 - keyword search must survive
+                    warnings.append(SEARCH_DEGRADED)
+            if mode == "hybrid" or mismatch or (mode == "semantic" and not vec):
                 keyword = _keyword_hits(store, query, where, args)
             ranked = _rrf([vec, keyword])
         rows = _dedupe_by_turn(store, ranked)
@@ -1038,7 +1060,7 @@ def history_index_problem(project: Project) -> str:
         if missing:
             messages.append(
                 f"History search index is missing vectors for {missing} turn "
-                "part(s); run `rai refresh`."
+                "part(s); run `rai reembed`."
             )
         return " ".join(messages)
     finally:

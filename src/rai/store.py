@@ -259,18 +259,16 @@ class Store:
         self.set_meta("embed_doc_template", doc_template)
         self.conn.commit()
 
-    def embedding_mismatch(
-        self, ref: str, dims: int, doc_template: str = "{text}"
+    def embedding_settings_differ(
+        self, prefix: str, ref: str, dims: int, doc_template: str
     ) -> str:
-        """Return a description of an embedding mismatch, without changing meta."""
-        parsed = parse_ref(ref, field="[models] embedding")
-        if self.conn.execute("SELECT 1 FROM chunks LIMIT 1").fetchone() is None:
-            return ""
-        stored_ref = self.get_meta("embed_ref")
+        """Describe how vectors recorded under `prefix` differ from the settings."""
+        stored_ref = self.get_meta(f"{prefix}_ref")
         if stored_ref is None:
-            return ""  # nothing has been recorded about the vectors yet
-        stored_dims = self.get_meta("embed_dims")
-        stored_template = self.get_meta("embed_doc_template")
+            return ""
+        parsed = parse_ref(ref, field="[models] embedding")
+        stored_dims = self.get_meta(f"{prefix}_dims")
+        stored_template = self.get_meta(f"{prefix}_doc_template")
         if (
             stored_ref == str(parsed)
             and int(stored_dims or 0) == dims
@@ -278,11 +276,18 @@ class Store:
         ):
             return ""
         return (
-            f"Index was built with {stored_ref} ({stored_dims} dims, document "
+            f"Vectors were made with {stored_ref} ({stored_dims} dims, document "
             f"template {stored_template!r}) but the settings now say {parsed} "
-            f"({dims} dims, {doc_template!r}). "
-            "Run `rai ingest --reembed` to rebuild the vectors."
+            f"({dims} dims, {doc_template!r}). Run `rai reembed`."
         )
+
+    def embedding_mismatch(
+        self, ref: str, dims: int, doc_template: str = "{text}"
+    ) -> str:
+        """Return a description of an embedding mismatch, without changing meta."""
+        if self.conn.execute("SELECT 1 FROM chunks LIMIT 1").fetchone() is None:
+            return ""
+        return self.embedding_settings_differ("embed", ref, dims, doc_template)
 
     def check_embedding_model(
         self, ref: str, dims: int, doc_template: str = "{text}"
