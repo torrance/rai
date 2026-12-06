@@ -348,6 +348,7 @@ def sync_history_index(
         for handle in handles:
             _sync_turns(project, active, handle)
         _sync_digests(project, active)
+        active.conn.commit()  # release the write lock before any embedding call
         embedded = 0
         if embed and mismatch:
             warning = "; ".join(message for message in (warning, mismatch) if message)
