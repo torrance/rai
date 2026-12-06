@@ -190,10 +190,8 @@ def test_record_decision_refreshes_the_briefing(project):
     server = make_server(project)
     call(server, "record_decision", text="Keep the Weber comparison", refs="ch. 3")
     brief = project.brief_path.read_text()
-    assert (
-        '<decision id="D1" refs="ch. 3">\nKeep the Weber comparison\n</decision>'
-        in brief
-    )
+    assert '<decision id="D1" refs="ch. 3" date="' in brief
+    assert "Keep the Weber comparison" in brief
     call(server, "revoke_decision", decision_id="D1")
     assert "Keep the Weber comparison" not in project.brief_path.read_text()
 
@@ -655,28 +653,6 @@ def test_save_candidates_tool_accepts_a_batch(project):
     assert env["provenance"]["origin"] == "external_candidate"
     assert env["data"]["results"][0]["id"] == "C1"
     assert "Batch paper" in project.reading_list.read_text()
-
-
-def test_wrap_session_round_trips_and_refreshes_the_briefing(project):
-    from rai.memory import KnowledgeStore
-
-    server = make_server(project)
-    env = payload(
-        call(
-            server,
-            "wrap_session",
-            discussed="Looked at the Rosenblat seeds.",
-            understandings=["The seeds overlap heavily."],
-            left_off="About to search around the second seed.",
-            agent="peer",
-            reports=["reports/research/seeds.md"],
-        )
-    )
-    assert env["provenance"]["origin"] == "agent_memory"
-    item = KnowledgeStore(project).episodes()[0]
-    assert item["agent"] == "peer" and item["reports"] == ["reports/research/seeds.md"]
-    brief = project.brief_path.read_text()
-    assert "About to search around the second seed." in brief
 
 
 def test_tend_memory_tool_inspects_approves_and_dismisses(project, fake_ollama):

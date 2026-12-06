@@ -8,7 +8,6 @@ import sys
 import anyio
 from typer.testing import CliRunner
 
-from rai.brief import build_brief
 from rai.cli import app
 from rai.ingest import ingest_local
 from rai.memory import KnowledgeStore
@@ -111,38 +110,6 @@ def test_agents_may_add_to_a_writers_note_but_not_rewrite_its_abstract(
     assert node.abstract == "Sharper gist." and node.writer_utterance == (
         "make the gist sharper"
     )
-
-
-def test_session_understandings_keep_whose_idea_they_were(project, fake_ollama):
-    server = make_server(project)
-    call(
-        server,
-        "wrap_session",
-        discussed="Autonomy.",
-        understandings=[
-            {"text": "Autonomy is rationed by ratings", "author": "writer"},
-            {"text": "Deactivation is the stick", "author": "agent"},
-            "A plain string",
-        ],
-        left_off="Chapter 2.",
-        agent="peer",
-    )
-    ep = KnowledgeStore(project).episodes()[0]
-    assert [(u["text"], u["author"]) for u in ep["understandings_by"]] == [
-        ("Autonomy is rationed by ratings", "writer"),
-        ("Deactivation is the stick", "agent"),
-        ("A plain string", "unknown"),
-    ]
-    assert ep["understandings"][0] == "Autonomy is rationed by ratings"
-    brief = build_brief(project)
-    after = brief.split("<writer_understandings", 1)[1]
-    inner = after.split("</writer_understandings>")[0]
-    assert 'voice="writer"' in inner and "Autonomy is rationed by ratings" in inner
-    assert "Deactivation is the stick" not in inner
-    # The agent's and the unattributed ones stay in the agent-voice block.
-    head = brief.split("<writer_understandings", 1)[0]
-    assert "Deactivation is the stick" in head and "A plain string" in head
-    assert "Writer:" not in brief
 
 
 def _ingest(project, name, role=None, cite=None, text=SAMPLE):
@@ -447,104 +414,6 @@ def test_ownership_moves_only_on_an_explicit_request_with_their_words(
     node = KnowledgeStore(project).node(made)
     assert (node.author, node.provenance.voice) == ("writer", "writer")
     assert node.writer_utterance == "that's my idea, keep it as mine"
-
-
-def test_the_writers_notes_have_their_own_block_in_the_briefing(project, fake_ollama):
-    import re
-    import xml.etree.ElementTree as ET
-
-    server = make_server(project)
-    mine = _writers_note(server)
-    call(
-        server,
-        "revise_note",
-        note_id=mine,
-        body="My thought.\n\nA source: smith2020.",
-        agent="peer",
-    )
-    call(
-        server,
-        "save_note",
-        title="Agent synthesis",
-        abstract="An agent's gist.",
-        agent="peer",
-    )
-    brief = build_brief(project)
-    root = ET.fromstring(brief)
-    children = {c.tag: c for c in root}
-    assert {"writer_notes", "working_memory"} <= set(children)
-    block = children["writer_notes"]
-    assert block.attrib["origin"] == "writer_record"
-    assert block.attrib["voice"] == "writer"
-    assert block.attrib["epistemic_status"] == "authoritative"
-    assert block.attrib["count"] == "1"
-    note = block.find("note")
-    assert note.attrib["id"] == mine and note.attrib["author"] == "writer"
-    assert note.attrib["added_to"] == "peer"
-    # The agent's note is agent memory and the writer's is not in it.
-    memory = children["working_memory"]
-    assert memory.attrib["origin"] == "agent_memory"
-    assert "Agent synthesis" in "".join(memory.itertext())
-    assert "Mine" not in "".join(memory.itertext())
-    assert re.search(r"1 durable note,", "".join(memory.itertext()))
-
-
-def test_with_no_notes_of_theirs_there_is_no_writer_notes_block(project, fake_ollama):
-    server = make_server(project)
-    call(server, "save_note", title="Agentic", abstract="a.", agent="peer")
-    assert "<writer_notes" not in build_brief(project)
-
-
-def test_the_writers_notes_outlast_agent_notes_when_the_briefing_is_squeezed(
-    project, fake_ollama, monkeypatch
-):
-    import rai.brief as brief_module
-    from rai.config import estimate_tokens
-
-    ks = KnowledgeStore(project)
-    gist = "A fairly long gist that takes up space in the briefing. " * 6
-    for i in range(40):
-        ks.create_node(title=f"Agent note {i}", abstract=gist)
-    for i in range(5):
-        ks.create_node(
-            title=f"My idea {i}",
-            abstract=gist,
-            author="writer",
-            writer_utterance="mine",
-            confirmed_by_writer=True,
-        )
-    full = build_brief(project)
-    assert full.count("My idea ") == 5 and full.count("Agent note ") == 8
-    # Squeeze: the agent's notes give way first.
-    monkeypatch.setattr(brief_module, "BUDGET_TOKENS", int(estimate_tokens(full) * 0.8))
-    text = build_brief(project)
-    assert estimate_tokens(text) <= brief_module.BUDGET_TOKENS
-    assert text.count("My idea ") == 5
-    assert text.count("Agent note ") < 8
-    # Squeezed harder, the writer's are cut last and only to their titles' worth.
-    monkeypatch.setattr(brief_module, "BUDGET_TOKENS", int(estimate_tokens(full) * 0.6))
-    harder = build_brief(project)
-    assert harder.count("Agent note ") == 0
-    assert harder.count("My idea ") >= 4
-
-
-def test_recovered_understandings_name_who_attributed_them(project, fake_ollama):
-    ks = KnowledgeStore(project)
-    ks.record_episode(
-        "Recovered",
-        [{"text": "Rationing of autonomy", "author": "writer"}],
-        "Left.",
-        author="pipeline",
-        recorded_by="wrap_recover",
-    )
-    brief = build_brief(project)
-    inner = brief.split("<writer_understandings", 1)[1].split(">", 1)[0]
-    assert 'reported_by="wrap_recover"' in inner and 'voice="writer"' in inner
-    ks.record_episode(
-        "Live", [{"text": "Another", "author": "writer"}], "Left again.", agent="peer"
-    )
-    inner = build_brief(project).split("<writer_understandings", 1)[1].split(">", 1)[0]
-    assert 'reported_by="peer"' in inner
 
 
 def test_note_edit_help_says_you_are_asked(project):

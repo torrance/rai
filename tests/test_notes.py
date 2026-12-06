@@ -335,22 +335,6 @@ def test_the_survey_and_full_node_views(project):
     assert "needs note_id" in read_notes(project, "note")
 
 
-def test_the_briefing_lists_notes_and_points_to_the_rest(project):
-    brief = build_brief(project)
-    assert "<working_memory " in brief
-    assert "No working notes yet" in brief
-    note(project)
-    text = build_brief(project)
-    assert "1 durable note, 0 session summaries" in text
-    assert 'read_notes("notes")' in text
-    assert "Abolish markets or constrain them?" in text  # the note itself
-    assert 'id="K1"' in text and 'author="agent"' in text
-    KnowledgeStore(project).archive_node("K1")
-    assert "0 durable notes, 0 session summaries, 1 archived/superseded" in (
-        build_brief(project)
-    )
-
-
 def test_rai_show_notes_and_history(project):
     note(project)
     KnowledgeStore(project).revise_node("K1", abstract="A revised gist.")
@@ -586,14 +570,6 @@ def test_save_notes_rejects_null_and_non_string_required_fields(project, fake_ol
     assert [n.title for n in KnowledgeStore(project).list_nodes()] == ["Real"]
 
 
-def test_saving_a_note_refreshes_the_brief_count(project, fake_ollama):
-    server = make_server(project)
-    call(server, "save_note", title="One", abstract="First gist.")
-    text = project.brief_path.read_text()
-    assert "1 durable note" in text and "First gist." in text
-
-
-# Episodes and durable notes ------------------------------------------------------
 def _episode(project, title="", when="", **kwargs):
     ks = KnowledgeStore(project)
     res = ks.record_episode(
@@ -755,84 +731,6 @@ def test_the_briefing_lists_every_open_question_with_its_id(project):
     assert "<open_questions " in text and 'origin="writer_prose"' in text
 
 
-def test_notes_are_ranked_by_a_combined_score(project):
-    project.project_md.write_text(
-        "# T\n\n## Open questions\n- [q-pay] How is pay set?\n"
-    )
-    note(project, title="Plain old", kind="concept_note")
-    note(project, title="Linked", kind="concept_note", links={"questions": ["q-pay"]})
-    note(project, title="Plain newest", kind="concept_note")
-    note(project, title="A tension", kind="tension")
-    text = build_brief(project)
-    # Linked to a question (2) beats an open issue (1.5); then the newer plain note.
-    titles = ("Linked", "A tension", "Plain newest", "Plain old")
-    order = [text.index(t) for t in titles]
-    assert order == sorted(order)
-
-
-def test_a_fresh_note_is_not_crowded_out_by_open_threads(project):
-    for i in range(10):
-        note(project, title=f"Thread {i}", kind="thread")
-    note(project, title="Fresh concept note", kind="concept_note")
-    text = build_brief(project)
-    assert "Fresh concept note" in text
-    # Nothing else is waiting, so the cap does not leave the slots empty: the note
-    # and seven threads fill the eight places.
-    assert text.count("<note ") == 8
-    assert sum(1 for i in range(10) if f"Thread {i}" in text) == 7
-
-
-def test_open_issues_are_capped_while_other_notes_are_waiting(project):
-    for i in range(10):
-        note(project, title=f"Thread {i}", kind="thread")
-    for i in range(10):
-        note(project, title=f"Concept {i}", kind="concept_note")
-    text = build_brief(project)
-    assert text.count("<note ") == 8
-    assert sum(1 for i in range(10) if f"Thread {i}" in text) <= 3
-    assert "Concept 9" in text  # the newest note
-
-
-def test_the_newest_note_is_kept_when_threads_fill_the_rest(project):
-    _episode(project, title="Session", left_off="Done.")
-    for i in range(10):
-        note(project, title=f"Thread {i}", kind="thread")
-    note(project, title="Saved after the session", kind="concept_note")
-    text = build_brief(project)
-    assert "Saved after the session" in text and text.count("<note ") == 8
-
-
-def test_the_newest_note_shows_even_when_older_ones_score_higher(project):
-    project.project_md.write_text(
-        "# T\n\n## Open questions\n- [q-pay] How is pay set?\n"
-    )
-    for i in range(10):
-        note(project, title=f"Linked {i}", links={"questions": ["q-pay"]})
-    _episode(project, title="Session", left_off="Done.")
-    note(project, title="Saved this session")  # unlinked, so it scores lowest
-    text = build_brief(project)
-    assert "Saved this session" in text
-    assert text.count("<note ") == 8
-
-
-def test_a_note_citing_a_changed_draft_outranks_an_older_unlinked_note(
-    project, monkeypatch
-):
-    from rai.brief import ContextCompiler
-
-    note(project, title="Old plain", sources=[])
-    note(project, title="Cites smith", sources=["smith2020"])
-    note(project, title="Newer plain", sources=[])
-    note(project, title="Newest plain", sources=[])
-    monkeypatch.setattr(
-        ContextCompiler, "_changed_cite_keys", lambda self, since: {"smith2020"}
-    )
-    text = build_brief(project)
-    assert text.index("Cites smith") < text.index("Newest plain")
-    assert text.index("Cites smith") < text.index("Newer plain")
-    assert text.index("Cites smith") < text.index("Old plain")
-
-
 def test_a_rebuild_with_no_change_is_byte_identical(project):
     project.project_md.write_text(
         "# T\n\n## Open questions\n- [q-pay] How is pay set?\n"
@@ -842,27 +740,6 @@ def test_a_rebuild_with_no_change_is_byte_identical(project):
         note(project, title=f"Note {i}", kind=kind)
     _episode(project, title="Session", left_off="Done.")
     assert build_brief(project) == build_brief(project)
-
-
-def test_a_large_memory_fits_the_budget_and_never_drops_the_questions(project):
-    from rai.config import estimate_tokens
-
-    project.project_md.write_text(
-        "# T\n\n## Thesis\nT.\n\n## Open questions\n"
-        + "".join(f"- [q-{i}] Question number {i}?\n" for i in range(6))
-    )
-    for i in range(50):
-        gist = f"A fairly long gist number {i}. " * 6
-        note(project, title=f"Note {i}", abstract=gist)
-    for i in range(30):
-        _episode(project, title=f"Session {i}", left_off=f"Left off {i}.")
-    text = build_brief(project)
-    assert estimate_tokens(text) <= 3000
-    assert text.count("<note ") <= 8
-    assert "Session 7" not in text.split("<last_episode")[0]
-    for i in range(6):
-        assert f'id="q-{i}"' in text
-    assert "50 durable notes, 30 session summaries" in text
 
 
 def test_unresolved_objections_come_first_when_the_draft_has_changed(project):
@@ -903,14 +780,7 @@ def test_rai_open_rebuilds_the_briefing_and_reports_what_changed(
     out = runner.invoke(app, ["--project", str(project.root), "open"])
     assert out.exit_code == 0 and started == ["/bin/opencode"]
     assert "<session_briefing" in project.brief_path.read_text()
-    assert "No earlier session has been wrapped." in out.output
-    assert "0 tending proposal(s) and 0 question(s) wait." in out.output
-
-    _episode(project, left_off="Stopped.")
-    from rai.brief import since_last_session
-
-    first = since_last_session(project)[0]
-    assert first.startswith("Since 20") and "0 source(s) ingested" in first
+    assert "No earlier session in the history." in out.output
 
 
 # Related notes where the work happens -------------------------------------------

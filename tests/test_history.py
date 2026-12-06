@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from datetime import UTC, datetime, timedelta
 
 import rai.history as history
@@ -417,3 +418,89 @@ def test_background_run_skips_when_locked(project):
         result = history_digest.run_background(project)
 
     assert result == {"skipped": "another run is in progress"}
+
+
+def test_brief_shows_recent_sessions_and_dated_decisions(project, monkeypatch):
+    from rai.brief import build_brief
+    from rai.memory import CommitmentsStore
+    from rai.store import Store, now
+
+    created = datetime.now(UTC)
+    utterance = "I'll drop the Weber comparison from chapter 2."
+    second = "Maybe the survey should stay after all."
+    data = export(
+        user(utterance, ms(created)),
+        user("A passing thought.", ms(created) + 1000),
+        user("Another passing thought.", ms(created) + 2000),
+        user("One more.", ms(created) + 3000),
+        user(second, ms(created) + 4000),
+        sid="ses_a",
+    )
+    fake_open_code(monkeypatch, [session("ses_a", created, created)], {"ses_a": data})
+    ingest_sessions(project)
+    decisions = CommitmentsStore(project)
+    decisions.record_decision(
+        "Drop the Weber comparison", writer_utterance=utterance, agent="peer"
+    )
+    event = next(
+        item
+        for item in decisions._events()
+        if item.get("entity") == "decision" and item.get("event") == "decide"
+    )
+    store = Store(project)
+    store.conn.execute(
+        "INSERT INTO history_links(record_id, event_ts, session, turn) VALUES(?,?,?,?)",
+        (event["id"], event["ts"], "S1", 1),
+    )
+    store.conn.commit()
+    store.close()
+
+    digest = {
+        "session": "S1",
+        "opencode_id": "ses_a",
+        "covers_through_turn": 5,
+        "prompt_version": "test",
+        "model": "test",
+        "generated_at": now(),
+        "digest": {
+            "title": "Deactivation",
+            "summary": "The writer dropped the Weber comparison.",
+            "topics": [],
+            "sources": [],
+            "writer_positions": [
+                {
+                    "gist": "drop Weber",
+                    "quote": utterance,
+                    "turn": "T1",
+                    "firmness": "decided",
+                },
+                {
+                    "gist": "keep survey",
+                    "quote": second,
+                    "turn": "T5",
+                    "firmness": "decided",
+                },
+            ],
+            "agent_proposals": [],
+            "open_threads": [],
+            "left_off": "Next: revise chapter 2.",
+        },
+    }
+    directory = project.state_dir / "history_digests"
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / "S1.json").write_text(json.dumps(digest), encoding="utf-8")
+
+    brief = build_brief(project)
+
+    assert "<recent_sessions " in brief and 'id="S1"' in brief
+    assert "Deactivation" in brief and "Next: revise chapter 2." in brief
+    assert re.search(r'<decision id="D1"[^>]*\bdate="\d{4}-\d{2}-\d{2}"', brief)
+    assert 'said_in="S1 T1"' in brief
+    assert "<possibly_unrecorded" in brief
+    assert "S1 T5" in brief and "S1 T1:" not in brief
+    for gone in ("working_memory", "pending_tend_plan", "last_episode"):
+        assert f"<{gone}" not in brief
+
+    (directory / "S1.json").unlink()
+    pending = build_brief(project)
+    assert "Earlier sessions are being summarised; use list_sessions." in pending

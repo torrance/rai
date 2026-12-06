@@ -8,7 +8,6 @@ import xml.etree.ElementTree as ET
 from rai import llm
 from rai.brief import ContextCompiler, build_brief
 from rai.config import PROMPT_DIR, PROMPT_VERSION
-from rai.tending import TendOperation, TendPlan, save_pending_tend_plan
 
 EXPECTED_PROMPTS = {
     "card_unit",
@@ -66,23 +65,7 @@ def test_every_prompt_follows_context_first_contract():
         )
 
 
-def test_context_compiler_produces_well_formed_xml_with_pending_tend(project):
-    save_pending_tend_plan(
-        project,
-        TendPlan(
-            plan_id="TP1",
-            trigger="wrap",
-            operations=[
-                TendOperation(
-                    op_id="op1",
-                    action="create_node",
-                    rationale="Capture emerging debate.",
-                    title="Market power vs exchange",
-                    abstract="Core distinction.",
-                )
-            ],
-        ),
-    )
+def test_context_compiler_produces_well_formed_xml(project):
     project.project_md.write_text(
         "# T\n\n## Thesis\nPlatforms are less flexible than claimed.\n"
     )
@@ -97,8 +80,6 @@ def test_context_compiler_produces_well_formed_xml_with_pending_tend(project):
         "library_inventory",
         "writer_reading_log",
         "state",
-        "working_memory",
-        "pending_tend_plan",
         "where_to_look",
     }.issubset(children)
     assert children["writer_thesis"].attrib["origin"] == "writer_prose"
@@ -107,7 +88,6 @@ def test_context_compiler_produces_well_formed_xml_with_pending_tend(project):
         children["library_inventory"].attrib["epistemic_status"] == "orientation_only"
     )
     assert children["writer_reading_log"].attrib["voice"] == "writer"
-    assert children["pending_tend_plan"].attrib["count"] == "1"
     assert ContextCompiler(project).compile() == xml_text
 
 

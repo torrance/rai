@@ -83,10 +83,6 @@ def test_wrap_session_records_episode_and_stages_tend_plan(
     assert plan.operations[1].action == "ask_writer"
     assert "chapter 2 centres" in plan.operations[1].question
     assert compute(project).pending_tend_ops == 2
-    brief = project.brief_path.read_text()
-    # The planner's question is for the writer; it is not a memory proposal.
-    assert "Pending tend proposals: 1" in brief
-    assert "<questions_for_writer" in brief and "chapter 2 centres" in brief
     assert "T1 [consolidate_nodes]" in read_notes(project, "pending_tend")
 
     # Approve T1 with edits, skip T2
@@ -130,7 +126,6 @@ def test_wrap_session_degrades_gracefully_when_model_offline(
     assert res["ok"]
     assert any("Sleep-time tending skipped" in w for w in res.get("warnings", []))
     assert pending_tend_plan(project) is None
-    assert "Stop at para 3." in project.brief_path.read_text()
 
 
 def test_tend_after_refresh_stages_revise_and_cli_commands(

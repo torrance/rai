@@ -845,25 +845,13 @@ def read_history(
     return result
 
 
-def _turn_dates(turns: list[Any]) -> tuple[str, str]:
-    dates = [str(turn.ts)[:10] for turn in turns if turn.ts]
-    return (dates[0], dates[-1]) if dates else ("", "")
-
-
-def list_sessions(
-    project: Project, *, since: str = "", until: str = "", limit: int = 20
-) -> dict[str, Any]:
-    """List earlier sessions, newest first, with their digest titles."""
-    limit = max(1, min(int(limit or 20), 100))
+def history_sessions(project: Project) -> tuple[list[dict[str, Any]], list[str]]:
+    """Sessions with their turns and digest, newest activity first."""
     try:
         index = session_index(project)
     except (OSError, ValueError) as exc:
         log.warning("Could not read the history session index: %s", exc)
-        return {
-            "sessions": [],
-            "total": 0,
-            "warning": f"Could not read the history index: {exc}",
-        }
+        return [], [f"Could not read the history index: {exc}"]
     rows: list[dict[str, Any]] = []
     warnings: list[str] = []
     for handle, record in index.items():
@@ -875,41 +863,64 @@ def list_sessions(
             continue
         if not turns:
             continue
-        first_date, last_date = _turn_dates(turns)
-        if since.strip() and last_date < since.strip():
-            continue
-        if until.strip() and first_date > until.strip():
-            continue
+        dates = [str(turn.ts)[:10] for turn in turns if turn.ts]
         digest = _digest_data(project, handle)
         named = {turn.speaker for turn in turns}
         for turn in turns:
             called_by = (turn.tool or {}).get("called_by")
             if called_by:
                 named.add(str(called_by))
-        agents = [
-            speaker for speaker in ("peer", "critic", "agent") if speaker in named
-        ]
         rows.append(
             {
                 "session": handle,
-                "first_date": first_date,
-                "last_date": last_date,
-                "agents": agents,
-                "turns": len(turns),
-                "title": str(
-                    (digest or {}).get("title") or record.get("title") or handle
-                ),
-                "summary": str((digest or {}).get("summary") or ""),
-                "digest": "yes" if digest is not None else "pending",
-                "_last": str(turns[-1].ts or record.get("created") or ""),
+                "turns": turns,
+                "digest": digest,
+                "first_date": dates[0] if dates else "",
+                "last_date": dates[-1] if dates else "",
+                "last_ts": str(turns[-1].ts or record.get("created") or ""),
+                "opencode_title": str(record.get("title") or ""),
+                "agents": [
+                    speaker
+                    for speaker in ("peer", "critic", "agent")
+                    if speaker in named
+                ],
             }
         )
-    rows.sort(key=lambda row: row["_last"], reverse=True)
-    total = len(rows)
+    rows.sort(key=lambda row: row["last_ts"], reverse=True)
+    return rows, warnings
+
+
+def list_sessions(
+    project: Project, *, since: str = "", until: str = "", limit: int = 20
+) -> dict[str, Any]:
+    """List earlier sessions, newest first, with their digest titles."""
+    limit = max(1, min(int(limit or 20), 100))
+    rows, warnings = history_sessions(project)
+    filtered = []
+    for row in rows:
+        if since.strip() and row["last_date"] < since.strip():
+            continue
+        if until.strip() and row["first_date"] > until.strip():
+            continue
+        filtered.append(row)
+    total = len(filtered)
     result: dict[str, Any] = {
         "sessions": [
-            {key: value for key, value in row.items() if key != "_last"}
-            for row in rows[:limit]
+            {
+                "session": row["session"],
+                "first_date": row["first_date"],
+                "last_date": row["last_date"],
+                "agents": row["agents"],
+                "turns": len(row["turns"]),
+                "title": str(
+                    (row["digest"] or {}).get("title")
+                    or row["opencode_title"]
+                    or row["session"]
+                ),
+                "summary": str((row["digest"] or {}).get("summary") or ""),
+                "digest": "yes" if row["digest"] is not None else "pending",
+            }
+            for row in filtered[:limit]
         ],
         "total": total,
     }

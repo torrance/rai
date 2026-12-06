@@ -718,25 +718,6 @@ def test_sessions_view_says_so_when_there_are_none(project):
 
 
 # Briefing --------------------------------------------------------------------
-def test_the_briefing_says_where_we_left_off(project):
-    assert "<last_episode" not in build_brief(project)
-    episode(project)
-    episode(
-        project,
-        left_off="Chasing the second seed.",
-        agent="assistant",
-        understandings=["Rosenblat is the key seed.", "Two seeds overlap."],
-    )
-    text = build_brief(project)
-    assert "<last_episode " in text
-    assert 'origin="agent_memory"' in text
-    assert "with the assistant (K2): Chasing the second seed." in text
-    assert "- Rosenblat is the key seed." in text
-    assert "1 earlier summaries" in text
-    assert text.index("<last_episode ") < text.index("<where_to_look>")
-    assert "Rewriting para 14" not in text
-
-
 def test_the_briefing_includes_all_active_decisions(project):
     cs = CommitmentsStore(project)
     cs.record_decision("Keep the Weber comparison", "ch. 3")
@@ -745,11 +726,10 @@ def test_the_briefing_includes_all_active_decisions(project):
     cs.revoke_decision(temporary["id"])
     text = build_brief(project)
     assert "<writer_decisions " in text
-    assert (
-        '<decision id="D1" refs="ch. 3">\nKeep the Weber comparison\n</decision>'
-        in text
-    )
-    assert '<decision id="D2">\nDrop the survey\n</decision>' in text
+    assert '<decision id="D1" refs="ch. 3" date="' in text
+    assert "Keep the Weber comparison" in text
+    assert '<decision id="D2" date="' in text
+    assert "Drop the survey" in text
     assert "Temporary choice" not in text
     assert text.index("<writer_decisions ") < text.index("<where_to_look>")
 
@@ -815,13 +795,6 @@ def test_an_overrun_that_cannot_be_shrunk_away_is_reported(project):
     assert estimate_tokens(text) > BUDGET_TOKENS  # the questions are never dropped
     assert "<warning>" in text and "over its budget" in text
     assert "the largest block is open_questions" in text
-
-
-def test_a_very_long_episode_is_clipped_in_the_briefing(project):
-    episode(project, left_off="word " * 2000, understandings=["long " * 500] * 9)
-    text = build_brief(project)
-    assert estimate_tokens(text) < BUDGET_TOKENS
-    assert "…" in text and text.count("- long") == 5
 
 
 def test_a_very_long_thesis_is_clipped_in_the_briefing(project):

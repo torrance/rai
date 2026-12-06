@@ -165,7 +165,6 @@ def test_the_wrap_command_recovers_from_a_file(
     assert out.exit_code == 0, out.output
     assert "Recorded K1 from 5 turns." in out.output
     assert "2 question(s) wait for you" in out.output
-    assert "Redraft chapter 2 without Weber." in project.brief_path.read_text()
     bad = tmp_path / "empty.json"
     bad.write_text("[]")
     assert (

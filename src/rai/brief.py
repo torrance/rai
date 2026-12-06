@@ -1,16 +1,15 @@
 """ContextCompiler: builds .rai/brief.md deterministically from canonical state.
 
 Every session briefing is compiled without an LLM call from canonical JSON,
-CommitmentsStore (Plane 1), KnowledgeStore (Plane 2), pending tend proposals,
-and project.md, with explicit XML tags and Provenance attributes separating
-writer authority, pipeline orientation summaries, and agent memory.
+CommitmentsStore, the conversation history and project.md, with explicit XML
+tags and provenance attributes separating writer authority, pipeline orientation,
+and agent words.
 """
 
 from __future__ import annotations
 
 import logging
 import re
-from datetime import UTC, date, datetime
 from html import escape
 from pathlib import Path
 from typing import Any
@@ -23,27 +22,27 @@ from .candidates import (
 )
 from .cards import open_questions, read_json
 from .config import Project, estimate_tokens
+from .history import latest_session_end
+from .history_index import history_sessions
 from .manuscript import chapter_json_path, draft_files
-from .memory import CommitmentsStore, KnowledgeStore, NodeKind, NodeLifecycle
+from .memory import CommitmentsStore
 from .provenance import (
     Origin,
     agent_memory_provenance,
+    digest_provenance,
     pipeline_summary_provenance,
     render_xml_block,
     writer_prose_provenance,
     writer_record_provenance,
 )
 from .status import Status, compute
-from .tending import pending_tend_plan
+from .store import Store
 
 BUDGET_TOKENS = 3000
 # A draft's file name or stem shorter than this is not used to find decisions about it.
 MIN_DRAFT_NAME = 3
 # The briefing lists at most this many decisions (fewer when it must shrink).
 MAX_DECISIONS = 25
-# The briefing shows at most this many open threads and tensions among its notes.
-MAX_OPEN_ISSUES = 3
-OPEN_ISSUES = (NodeKind.TENSION, NodeKind.THREAD)
 
 
 def _id_number(node_id: str) -> int:
@@ -107,27 +106,68 @@ def _clip(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
 
 
+def _history_links(
+    project: Project,
+) -> tuple[dict[str, dict[str, Any]], list[tuple[str, int]]]:
+    """Latest link per record (for said_in) and every link (for the ±3 window)."""
+    if not project.db_path.exists():
+        return {}, []
+    store = Store(project)
+    try:
+        rows = list(
+            store.conn.execute(
+                "SELECT record_id, session, turn FROM history_links ORDER BY event_ts"
+            )
+        )
+    except Exception:  # noqa: BLE001 - the link table is derived
+        return {}, []
+    finally:
+        store.close()
+    latest = {
+        str(row["record_id"]): {
+            "session": str(row["session"]),
+            "turn": int(row["turn"]),
+        }
+        for row in rows
+    }
+    pairs = [(str(row["session"]), int(row["turn"])) for row in rows]
+    return latest, pairs
+
+
 class ContextCompiler:
     """Deterministic compiler for `.rai/brief.md` within `BUDGET_TOKENS`."""
 
     def __init__(self, project: Project) -> None:
         self.project = project
         self.commitments = CommitmentsStore(project)
-        self.knowledge = KnowledgeStore(project)
+        self.history_sessions, _ = history_sessions(project)
+        self.links, self.linked_turns = _history_links(project)
+
+    def _said_in(self, record_id: str) -> str:
+        link = self.links.get(record_id)
+        return f"{link['session']} T{link['turn']}" if link else ""
 
     def _how_to_read_block(self) -> str:
-        body = "\n".join(
-            [
-                "Compiled by rai from the project's records: orientation, not "
-                "evidence. Lossy model summaries (pipeline_summary, "
-                "orientation_only) are never primary evidence or a record of what "
-                "the writer has read.",
-                "writer_prose / writer_record is the writer's own word; "
-                "agent_memory is an agent's synthesis (K* notes, episodes, "
-                "objections).",
-                "Confirm anything about a source with read_location / deep_read, "
-                "and quotes with verify_quote.",
-            ]
+        body = (
+            "Compiled by rai at the start of the session. It is orientation, not "
+            "evidence, and\n"
+            "the writer in this conversation outranks all of it.\n"
+            "- writer_record / writer_prose: the writer's own words or records, "
+            "each from a\n"
+            "  date. They are authoritative about what the writer said or chose "
+            "then; the\n"
+            "  writer may have changed their mind since.\n"
+            "- history_digest: a model's summary of a past session. Read the turns "
+            "with\n"
+            "  read_history before relying on it.\n"
+            "- pipeline_summary: a model's summary of sources or drafts. Check "
+            "sources with\n"
+            "  read_location.\n"
+            "- agent_memory: an AI agent's words, such as objections. Leads, not "
+            "evidence.\n"
+            "Earlier conversations: list_sessions, search_history, read_history "
+            "(see Memory in\n"
+            "the house rules)."
         )
         return render_xml_block("how_to_read", body, origin=Origin.HARNESS.value)
 
@@ -323,168 +363,92 @@ class ContextCompiler:
             >= since
         }
 
-    def _changed_cite_keys(self, since: str) -> set[str]:
-        """Cite keys used in drafts that were mapped on or after ``since``."""
-        changed_files = self._changed_drafts(since)
-        if not changed_files:
-            return set()
-        index = read_json(self.project.state_dir / "citations.json")
-        return {
-            key
-            for key, uses in index.items()
-            if isinstance(uses, dict) and changed_files & set(uses)
-        }
-
-    def _scored_notes(self) -> list:
-        """Durable notes with their scores, best first.
-
-        A score, not fixed tiers: with tiers, eight open threads kept every other
-        kind of note out of the briefing for good. Deterministic for a given ledger
-        and date (recency counts whole days), so a rebuild that changes nothing
-        gives an identical briefing and keeps prompt caching intact.
-        """
-        nodes = [
-            n
-            for n in self.knowledge.nodes_state().values()
-            if n.lifecycle == NodeLifecycle.ACTIVE and n.kind != NodeKind.EPISODE
-        ]
-        episodes = self.knowledge.episodes()
-        touched = self._changed_cite_keys(episodes[0]["date"] if episodes else "")
-        question_ids = {qid.lower() for qid, _ in open_questions(self.project)}
-        today = datetime.now(UTC).date()
-
-        def linked(node) -> bool:
-            return any(
-                label.split(":", 1)[0].strip().lower() in question_ids
-                for label in node.links.get("questions", [])
-            )
-
-        def recency(node) -> float:
-            try:
-                then = date.fromisoformat((node.revised or node.created)[:10])
-            except ValueError:
-                return 0.0
-            return 2 * 0.5 ** (max((today - then).days, 0) / 30)
-
-        def score(node) -> float:
-            return (
-                3.0 * (1 if touched & set(node.sources) else 0)  # a changed draft
-                + 2.0 * (1 if linked(node) else 0)  # an open question
-                + 1.5 * (1 if node.kind in (NodeKind.TENSION, NodeKind.THREAD) else 0)
-                + 1.0 * (1 if node.author == "writer" else 0)  # the writer's own
-                + recency(node)
-            )
-
-        # Ties: the newer note first.
-        return sorted(nodes, key=lambda n: (-score(n), -_id_number(n.id)))
-
-    def _pick_notes(self, ranked: list, limit: int) -> list:
-        """Choose the notes to show from a best-first list.
-
-        At most three tensions or threads while other notes are waiting (they are open
-        issues, and there can be many); any slots left over go to further open issues,
-        so the cap never leaves the briefing's room empty. Always the newest note if
-        it was made since the last session summary, so something saved this session
-        appears on the next turn.
-        """
-        if limit <= 0 or not ranked:
-            return []
-        episodes = self.knowledge.episodes()
-        since = episodes[0]["created_at"] if episodes else ""
-        newest = max(ranked, key=lambda n: (n.created_at, _id_number(n.id)))
-        chosen = [newest] if (not since or newest.created_at >= since) else []
-        issues = sum(1 for n in chosen if n.kind in OPEN_ISSUES)
-        for node in ranked:
-            if len(chosen) >= limit:
-                break
-            if node in chosen:
-                continue
-            if node.kind in OPEN_ISSUES:
-                if issues >= MAX_OPEN_ISSUES:
-                    continue
-                issues += 1
-            chosen.append(node)
-        # The cap keeps open issues from crowding other notes out; it is not a reason
-        # to leave slots empty. Fill what is left with the issues it skipped.
-        for node in ranked:
-            if len(chosen) >= limit:
-                break
-            if node not in chosen:
-                chosen.append(node)
-        order = {n.id: i for i, n in enumerate(ranked)}
-        return sorted(chosen[:limit], key=lambda n: order[n.id])
-
-    def _note_lines(self, notes: list, abstracts: bool) -> list[str]:
-        lines = []
-        for node in notes:
-            text = node.title
-            if abstracts and node.abstract:
-                text += f" — {_clip(node.abstract, 200)}"
-            extra = (
-                {"added_to": ", ".join(node.contributors)} if node.contributors else {}
-            )
-            lines.append(
-                render_xml_block(
-                    "note",
-                    _esc(text),
-                    id=node.id,
-                    kind=node.kind.value,
-                    author=node.author,
-                    **extra,
-                )
-            )
-        return lines
-
-    def _writer_notes_block(self, limit: int = 8, abstracts: bool = True) -> str | None:
-        """The writer's own notes, in their own block: they are not agent memory."""
-        mine = [n for n in self._scored_notes() if n.provenance.voice == "writer"]
-        if not mine:
+    def _recent_sessions_block(
+        self, n: int = 3, left_off_limit: int = 300
+    ) -> str | None:
+        if not self.history_sessions:
             return None
-        lines = self._note_lines(self._pick_notes(mine, limit), abstracts)
-        if len(mine) > limit:
-            lines.append(f"({len(mine) - limit} more of yours.)")
+        digested = [item for item in self.history_sessions if item["digest"]]
+        if not digested:
+            body = "Earlier sessions are being summarised; use list_sessions."
+        else:
+            lines = [
+                "These are a model's summaries of the last sessions, for orientation. "
+                "Before you rely on one, open its turns with read_history."
+            ]
+            for item in digested[:n]:
+                digest = item["digest"]
+                title = str(digest.get("title") or f"Session {item['session']}")
+                left = str(digest.get("left_off") or "").strip()
+                text = title
+                if left:
+                    text += ". Left off: " + _clip(left, left_off_limit)
+                lines.append(
+                    render_xml_block(
+                        "session",
+                        _esc(text),
+                        id=item["session"],
+                        date=item["first_date"],
+                        agents=", ".join(item["agents"]),
+                        turns=str(len(item["turns"])),
+                    )
+                )
+            body = "\n".join(lines)
         return render_xml_block(
-            "writer_notes",
-            "\n".join(lines),
-            provenance=writer_record_provenance(),
-            count=str(len(mine)),
+            "recent_sessions",
+            body,
+            origin="history_digest",
+            epistemic_status="orientation_only",
+            voice="pipeline_model",
         )
 
-    def _working_memory_block(self, limit: int = 8, abstracts: bool = True) -> str:
-        nodes = self.knowledge.nodes_state().values()
-        durable = sum(
-            1
-            for n in nodes
-            if n.lifecycle == NodeLifecycle.ACTIVE
-            and n.kind != NodeKind.EPISODE
-            and n.provenance.voice != "writer"
-        )
-        sessions = sum(
-            1
-            for n in nodes
-            if n.lifecycle == NodeLifecycle.ACTIVE and n.kind == NodeKind.EPISODE
-        )
-        inactive = sum(1 for n in nodes if n.lifecycle != NodeLifecycle.ACTIVE)
-        if not (durable or sessions or inactive):
-            return render_xml_block(
-                "working_memory",
-                "- No working notes yet.",
-                provenance=agent_memory_provenance(),
+    def _possibly_unrecorded_block(self) -> str | None:
+        recent = next((item for item in self.history_sessions if item["digest"]), None)
+        if recent is None:
+            return None
+        positions = [
+            position
+            for position in recent["digest"].get("writer_positions") or []
+            if isinstance(position, dict)
+            and position.get("firmness") == "decided"
+            and str(position.get("quote") or "").strip()
+        ]
+        links = self.linked_turns
+        shown: list[tuple[int, dict[str, Any]]] = []
+        for position in positions:
+            match = re.search(r"\d+", str(position.get("turn") or ""))
+            if match is None:
+                continue
+            turn = int(match.group(0))
+            if any(
+                session == recent["session"] and abs(linked_turn - turn) <= 3
+                for session, linked_turn in links
+            ):
+                continue
+            shown.append((turn, position))
+            if len(shown) >= 3:
+                break
+        if not shown:
+            return None
+        lines = [
+            f"In the last session ({recent['session']}, {recent['first_date']}) "
+            "the writer said the following plainly, but",
+            "nothing was recorded as a decision. The selection was made by a model "
+            "and may be",
+            "wrong. At a natural pause, ask the writer about each once, quoting them. "
+            "Record a",
+            "decision only if they confirm it, in their words. If they say no or don't "
+            "answer,",
+            "drop it.",
+        ]
+        for turn, position in shown:
+            lines.append(
+                f'- {recent["session"]} T{turn}: "{str(position["quote"]).strip()}"'
             )
-        counts = f"- {durable} durable note{'s' if durable != 1 else ''}"
-        counts += f", {sessions} session summar{'ies' if sessions != 1 else 'y'}"
-        if inactive:
-            counts += f", {inactive} archived/superseded"
-        lines = [counts]
-        shown = self._pick_notes(
-            [n for n in self._scored_notes() if n.provenance.voice != "writer"], limit
-        )
-        lines.extend(self._note_lines(shown, abstracts))
-        if durable > len(shown):
-            lines.append(f"({durable - len(shown)} more.)")
-        lines.append('read_notes("notes") to survey; search_notes to find one.')
         return render_xml_block(
-            "working_memory", "\n".join(lines), provenance=agent_memory_provenance()
+            "possibly_unrecorded",
+            _esc("\n".join(lines)),
+            provenance=digest_provenance(),
         )
 
     def _objections_block(self, limit: int = 5) -> str | None:
@@ -514,52 +478,6 @@ class ContextCompiler:
             ),
         )
 
-    def _questions_for_writer_block(self) -> str | None:
-        plan = pending_tend_plan(self.project)
-        asks = [
-            op
-            for op in (plan.operations if plan else [])
-            if op.action == "ask_writer" and op.status == "pending"
-        ]
-        if not asks:
-            return None
-        lines = [
-            render_xml_block("question", _esc(_clip(op.question, 300)), op=op.op_id)
-            for op in asks
-        ]
-        return render_xml_block(
-            "questions_for_writer",
-            "\n".join(lines),
-            provenance=agent_memory_provenance(
-                warning=(
-                    "Put these to the writer. Record a decision only from their "
-                    "own answer, with record_decision."
-                )
-            ),
-            count=str(len(asks)),
-        )
-
-    def _pending_tend_block(self) -> str | None:
-        plan = pending_tend_plan(self.project)
-        if not plan:
-            return None
-        pending_cnt = sum(
-            1
-            for op in plan.operations
-            if op.status == "pending" and op.action != "ask_writer"
-        )
-        if not pending_cnt:
-            return None
-        return render_xml_block(
-            "pending_tend_plan",
-            _esc(
-                f"Pending tend proposals: {pending_cnt} "
-                "(review via `rai tend` or `tend_memory`)."
-            ),
-            provenance=agent_memory_provenance(),
-            count=str(pending_cnt),
-        )
-
     def _pick_decisions(
         self, decisions: list[dict], max_items: int
     ) -> tuple[list[dict], int]:
@@ -572,8 +490,7 @@ class ContextCompiler:
         """
         if len(decisions) <= max_items:
             return decisions, 0
-        episodes = self.knowledge.episodes()
-        changed = self._changed_drafts(episodes[0]["date"] if episodes else "")
+        changed = self._changed_drafts(latest_session_end(self.project)[:10])
         # Full paths always; file names and stems only if they are long enough to
         # mean something (a draft called "a.md" or "1.md" must not match everything).
         names = set(changed)
@@ -617,12 +534,15 @@ class ContextCompiler:
         for decision in decisions:
             text = _clip(" ".join(decision["text"].split()), limit)
             refs = _clip(" ".join((decision.get("refs") or "").split()), 120)
+            said_in = self._said_in(decision["id"])
             lines.append(
                 render_xml_block(
                     "decision",
                     _esc(text),
                     id=decision["id"],
                     refs=refs or None,
+                    date=decision.get("date") or None,
+                    said_in=said_in or None,
                 )
             )
         if left_out:
@@ -637,44 +557,6 @@ class ContextCompiler:
             "writer_decisions",
             "\n".join(lines),
             provenance=writer_record_provenance(),
-        )
-
-    def _last_episode_block(self, left_off_limit: int = 800) -> str | None:
-        items = self.knowledge.episodes()
-        if not items:
-            return None
-        last = items[0]
-        who = f" with the {last['agent']}" if last["agent"] else ""
-        lines = [
-            f"{last['date']}{who} ({last['id']}): "
-            + _clip(last["left_off"] or last["discussed"], left_off_limit)
-        ]
-        mine = [u["text"] for u in last["understandings_by"] if u["author"] == "writer"]
-        rest = [u["text"] for u in last["understandings_by"] if u["author"] != "writer"]
-        if rest:
-            lines.append(
-                "New understandings then:\n"
-                + "\n".join(f"- {_clip(u, 200)}" for u in rest[:5])
-            )
-        if len(items) > 1:
-            lines.append(f'{len(items) - 1} earlier summaries: read_notes("sessions").')
-        content = _esc("\n".join(lines))
-        if mine:
-            # The writer's own ideas, as the agent attributed them at /wrap.
-            content += "\n" + render_xml_block(
-                "writer_understandings",
-                _esc("\n".join(f"- {_clip(u, 200)}" for u in mine[:5])),
-                voice="writer",
-                origin="agent_memory",
-                # Whoever attributed the ideas: the agent at /wrap, or a model
-                # recovering the session (wrap_recover).
-                reported_by=last.get("recorded_by") or last.get("author") or "agent",
-            )
-        return render_xml_block(
-            "last_episode",
-            content,
-            provenance=agent_memory_provenance(),
-            id=last["id"],
         )
 
     def _where_to_look_block(self) -> str:
@@ -711,30 +593,22 @@ class ContextCompiler:
         sections.append(self._library_block(status, corpus_json))
         sections.append(self._reading_log_block(status))
         sections.append(self._state_block(status))
-        writer_notes_index: int | None = None
-        if (mine := self._writer_notes_block()) is not None:
-            writer_notes_index = len(sections)
-            sections.append(mine)
-        notes_index = len(sections)
-        sections.append(self._working_memory_block())
         objections_index: int | None = None
         if (objections := self._objections_block(5)) is not None:
             objections_index = len(sections)
             sections.append(objections)
-        if (asks := self._questions_for_writer_block()) is not None:
-            sections.append(asks)
-        if (tend := self._pending_tend_block()) is not None:
-            sections.append(tend)
 
         decision_index: int | None = None
         if decisions:
             decision_index = len(sections)
             sections.append(self._decisions_block(decisions, 240))
 
-        episode_index: int | None = None
-        if (last_ep := self._last_episode_block(800)) is not None:
-            episode_index = len(sections)
-            sections.append(last_ep)
+        sessions_index: int | None = None
+        if (recent := self._recent_sessions_block()) is not None:
+            sessions_index = len(sections)
+            sections.append(recent)
+        if (possible := self._possibly_unrecorded_block()) is not None:
+            sections.append(possible)
 
         sections.append(self._where_to_look_block())
 
@@ -760,22 +634,6 @@ class ContextCompiler:
             sections[draft_index] = self._draft_map_block(draft_lines, truncated=True)
             text = render()
 
-        for limit, abstracts in ((4, True), (4, False), (0, False)):
-            if not over():
-                break
-            sections[notes_index] = self._working_memory_block(limit, abstracts)
-            text = render()
-
-        # The writer's own notes are the last notes to be cut back.
-        if writer_notes_index is not None:
-            for limit, abstracts in ((4, True), (4, False)):
-                if not over():
-                    break
-                shrunk = self._writer_notes_block(limit, abstracts)
-                if shrunk is not None:
-                    sections[writer_notes_index] = shrunk
-                    text = render()
-
         if decision_index is not None:
             for limit in (120, 60):
                 if not over():
@@ -790,14 +648,15 @@ class ContextCompiler:
                 )
                 text = render()
 
-        if episode_index is not None:
-            for limit in (300, 120):
-                if not over():
-                    break
-                ep = self._last_episode_block(limit)
-                if ep is not None:
-                    sections[episode_index] = ep
-                    text = render()
+        if sessions_index is not None:
+            if over():
+                sections[sessions_index] = self._recent_sessions_block(n=1)
+                text = render()
+            if over():
+                sections[sessions_index] = self._recent_sessions_block(
+                    n=1, left_off_limit=120
+                )
+                text = render()
 
         if objections_index is not None and over():
             shrunk = self._objections_block(2)
@@ -829,21 +688,12 @@ class ContextCompiler:
 
 
 def since_last_session(project: Project) -> list[str]:
-    """Two lines on what changed since the last wrapped session."""
-    since = ""
-    episodes = KnowledgeStore(project).episodes()
-    if episodes:
-        since = str(episodes[0]["date"])
-    plan = pending_tend_plan(project)
-    pending = [op for op in (plan.operations if plan else []) if op.status == "pending"]
-    asks = sum(1 for op in pending if op.action == "ask_writer")
-    waiting = f"{len(pending) - asks} tending proposal(s) and {asks} question(s) wait."
+    """What changed since the last turn in the history."""
+    since = latest_session_end(project)[:10]
     if not since:
-        return ["No earlier session has been wrapped.", waiting]
+        return ["No earlier session in the history."]
     ingested = rebuilt = 0
     if project.db_path.exists():
-        from .store import Store
-
         store = Store(project)
         try:
             ingested = store.conn.execute(
@@ -863,7 +713,6 @@ def since_last_session(project: Project) -> list[str]:
     return [
         f"Since {since}: {ingested} source(s) ingested, {rebuilt} card(s) rebuilt, "
         f"{drafts} draft(s) changed.",
-        waiting,
     ]
 
 
