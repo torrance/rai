@@ -85,9 +85,11 @@ library.db: history_turns, history_turns_fts, history_turns_vec,
             history_links       # derived index
 ```
 
-\* A turn file is append-only. The single exception is `rai history forget`, which blanks the text of named turns in place.
+\* A turn file is append-only. The single exception is `rai history forget`, which blanks the text and tool record of named turns in place.
 
-`sessions.jsonl` records `{"event": "add", "handle": "S14", "opencode_id": "ses_...", "created": ..., "title": ..., "ts": ...}`. Handles are assigned oldest first and never reused. A turn has `v`, `turn`, `ts`, `ts_estimated`, `speaker` (`writer`, `peer`, `critic`, `agent`, `tool`), `text`, an optional `tool` record, and `forgotten`.
+`sessions.jsonl` records `{"event": "add", "handle": "S14", "opencode_id": "ses_...", "created": ..., "title": ..., "ts": ...}`. Handles are assigned oldest first and never reused. A turn has `turn`, `ts`, `ts_estimated`, `speaker` (`writer`, `peer`, `critic`, `agent`, `tool`), `text`, an optional `tool` record, and `forgotten`. There is one current format; `rai history sync` reports sessions with old tool records, and each is rebuilt one at a time with `rai history sync --reparse SESSION`.
+
+A tool record has `name`, `called_by`, `status`, `args`, `args_chars`, `args_clipped`, `result`, `result_chars`, `result_clipped`, `error`, `error_chars`, `error_clipped` and `truncated_by_opencode`. Arguments, results and errors are clipped at 24,000, 64,000 and 8,000 characters and a `[clipped: N chars]` marker is appended, so the stored string is slightly longer than the nominal cap. `*_chars` is the length of the text rai received before its own clipping; when `truncated_by_opencode` is true, OpenCode had already cut the result, so the original tool output may be larger. `truncated_by_opencode` comes from OpenCode's own metadata, not from rai's cap.
 
 ### Ingestion
 
@@ -97,17 +99,22 @@ Turns are read only through `opencode session export`, never from OpenCode's dat
 - New sessions are exported oldest first by `created`, so handles follow time order.
 - The export is the whole session each time; only turns past the stored count are appended. If the stored turns are no longer a prefix, ingestion reports a mismatch instead of rewriting; `rai history sync --reparse S14` is the repair path.
 - Sessions with no writer turn are skipped.
-- `rai history forget` appends a tombstone, blanks the named turns, deletes the session's digest and updates the index. Ingestion and reparse re-apply the tombstone, so text cannot return from a later export.
+- If a session is exported while a tool call is still running, a later completed export changes that turn; ingestion reports a mismatch and asks for `--reparse`. The export is the whole session, and a tool call is expected to be terminal when ingested.
+- `rai history forget` appends a tombstone, blanks the named turns and their tool records, deletes the session's digest and updates the index. Ingestion and reparse re-apply the tombstone, so text or tool output cannot return from a later export.
 
 ### Derived search index
 
 `history_index.py` builds SQLite tables from the ledger:
 
-- Writer and agent turns are indexed for keyword and semantic search. Tool turns are keyword-searchable but never embedded.
+- Writer and agent turns are indexed for keyword and semantic search. Tool turns are keyword-searchable through their compact one-line text but never embedded; the full tool record is not indexed.
 - Long turns are split at paragraph breaks into parts of at most 1,500 characters; search results are de-duplicated by `(session, turn)`.
 - Only sessions whose turn file signature (`size:mtime_ns`) changed are re-read; within one, only new or changed parts are rewritten.
 - Forgotten turns are deleted from the index.
 - An embedding failure is a warning; keyword search keeps working. Changing the embedding model is reported until `rai reembed` rebuilds every vector; nothing resets automatically.
+
+`read_history` returns a tool turn with compact metadata: name, caller, status, received sizes and clipping flags. A failed call's compact text begins with `[failed]` and a short error; the full error is part of the payload. `include_tool_output=True` adds the stored arguments, result and error, but only when the selected turns contain one tool turn; with several, all tool turns stay compact and the result carries a warning. The CLI exposes the same option as `rai history show --tool-output`. Full tool payloads are retrieved by turn, not searched. The one-tool-turn rule prevents multiplying payloads across a range; it is not a total response-size cap, and a single tool turn remains bounded by the field limits.
+
+Storing tool payloads makes turn files larger. Readers that only need counts, dates or writer text (`history_sessions`, `digest_candidates`, `sync_links`, `_last_turn_ts`) still read the turn files; `_last_turn_ts` tail-reads and falls back to the whole file only when the last turn is larger than its tail window. `stale_tool_sessions` scans every session on `rai history sync` to detect records from before the current format. At the current scale this is acceptable; adding more full-turn readers would not be.
 
 ### Digests
 
@@ -115,7 +122,7 @@ A digest is a model's index entry for one session, written by `history_digest.py
 
 - A session is digested when its last turn is old enough (15 minutes for `rai refresh` and a bare `rai history digest`; no wait for the job `rai open` spawns), has real writer input (at least two writer turns or 200 writer characters), and has no current digest or its digest is behind, or its prompt version or model changed.
 - The transcript is rendered with numbered turns and split into parts if needed (120,000 characters). The model returns a fixed JSON object: title, summary, topics, sources, writer positions, agent proposals, open threads, and where the session left off.
-- Output is validated against the turns before it is stored. Writer-position quotes must be verbatim from a writer turn and at most 40 words; proposals must point at agent turns; every turn reference must exist. Records made (`D4`, `O12`, ...) are found in tool results by code, not by the model.
+- Output is validated against the turns before it is stored. Writer-position quotes must be verbatim from a writer turn and at most 40 words; proposals must point at agent turns; every turn reference must exist. Records made (`D4`, `O12`, ...) are found by code in the structured results of successful creating tools, not by the model; an explicitly failed entry (`ok: false`) and a non-JSON result with no readable id are ignored. A failed tool turn's compact line begins with `[failed]`, and the digest prompt says not to treat it as a read.
 - The digest file records `covers_through_turn`, `prompt_version`, `model` and `generated_at`. It is an index, never a record. `read_history` returns it only when it covers the session's last turn; otherwise `digest` is null and `digest_note` gives the range for the last turns.
 
 ### Links

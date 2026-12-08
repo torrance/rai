@@ -52,7 +52,8 @@ to judge, interpret, advise or fill gaps.
    (yes, with changes), `rejected` (no), or `unanswered` (the writer did not respond
    to it). Give `response_turn` for the first three.
 8. Tool turns: use them only to see which sources were read. Do not report tool
-   output as anyone's view.
+   output as anyone's view. A tool turn marked `[failed]` did not succeed; do not
+   record it as a read.
 9. Name sources the way the transcript names them (cite key, title, or C id).
 10. Write plainly and briefly. A short session gets a short digest. An empty list
     is `[]`.

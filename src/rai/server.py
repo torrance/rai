@@ -514,7 +514,9 @@ def make_server(project: Project) -> FastMCP:
                 hit may not be about your topic at all: read it before treating it as a
                 match.
           text: a clipped snippet. Before you quote or report it, call the read_history
-                call given in "read" to see the full turn and its context.
+                call given in "read" to see the full turn. For a tool hit, that call
+                reads the single tool turn and its stored arguments and result; read
+                around it separately if you need the conversation context.
           later_matches: newer turns that also match. If there are any, read them
                 before relying on this one: the topic came up again.
         Also returns "sessions": up to 3 session digests that match.
@@ -554,7 +556,8 @@ def make_server(project: Project) -> FastMCP:
         to_turn: int = 0,
         include_tool_output: bool = False,
     ) -> dict[str, Any]:
-        """Read turns of one earlier session word for word.
+        """Read turns of one earlier session; writer and agent turns are verbatim,
+        and tool turns are bounded records.
 
         session: e.g. "S14" (from list_sessions or a search hit).
         from_turn, to_turn: inclusive turn numbers; at most 40 turns per call.
@@ -563,7 +566,12 @@ def make_server(project: Project) -> FastMCP:
         from_turn=last_turn-9.
         If no digest covers the session, digest is null and digest_note gives the
         range for its last turns.
-        include_tool_output: false (default) shortens tool output to one line.
+        include_tool_output: false (default) shows a tool turn as one line plus its
+        name, caller, status and stored sizes. True adds the stored arguments,
+        result and error for that tool turn. To avoid multiplying payloads across
+        a range, details are included only when the selected turns have one tool
+        turn; with several, all tool turns stay compact and the result includes a
+        warning. Read one tool turn at a time when you need its payload.
 
         Each turn gives its ref, date, time, speaker and said_by (see search_history).
         A turn the writer asked rai to forget shows as "[forgotten at the writer's

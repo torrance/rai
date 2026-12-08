@@ -552,20 +552,30 @@ def _clip_search(text: str, limit: int = 600) -> str:
     return text if len(text) <= limit else text[: limit - 3].rstrip() + "..."
 
 
+def _read_hint(session: str, turn: int, *, context: bool = True) -> str:
+    if context:
+        return (
+            f"read_history(session='{session}', from_turn={max(1, turn - 3)}, "
+            f"to_turn={turn + 3})"
+        )
+    return (
+        f"read_history(session='{session}', from_turn={turn}, to_turn={turn}, "
+        "include_tool_output=True)"
+    )
+
+
 def _hit(row: Any, matched_by: str = "words") -> dict[str, Any]:
     turn = int(row["turn"])
     session = str(row["session"])
+    speaker = str(row["speaker"])
     return {
         "ref": f"{session} T{turn}",
         "date": str(row["ts"])[:10],
-        "speaker": str(row["speaker"]),
-        "said_by": SAID_BY.get(str(row["speaker"]), SAID_BY["agent"]),
+        "speaker": speaker,
+        "said_by": SAID_BY.get(speaker, SAID_BY["agent"]),
         "matched_by": matched_by,
         "text": _clip_search(str(row["text"])),
-        "read": (
-            f"read_history(session='{session}', from_turn={max(1, turn - 3)}, "
-            f"to_turn={turn + 3})"
-        ),
+        "read": _read_hint(session, turn, context=speaker != "tool"),
         "later_matches": [],
     }
 
@@ -790,15 +800,67 @@ def search_history(
         store.close()
 
 
-def _turn_dict(turn: Any, session: str, *, include_tool_output: bool) -> dict[str, Any]:
+def _tool_view(
+    tool: dict[str, Any], *, full: bool, session: str, turn: int
+) -> dict[str, Any]:
+    view: dict[str, Any] = {
+        "name": str(tool.get("name") or ""),
+        "called_by": str(tool.get("called_by") or ""),
+    }
+    status = str(tool.get("status") or "")
+    if status:
+        view["status"] = status
+    for key in ("args_chars", "result_chars", "error_chars"):
+        if key in tool:
+            view[key] = tool[key]
+    for key in (
+        "args_clipped",
+        "result_clipped",
+        "error_clipped",
+        "truncated_by_opencode",
+    ):
+        if key in tool:
+            view[key] = bool(tool[key])
+    if full:
+        view["args"] = str(tool.get("args") or "")
+        view["result"] = str(tool.get("result") or "")
+        error = str(tool.get("error") or "")
+        if error:
+            view["error"] = error
+    else:
+        view["read"] = _read_hint(session, turn, context=False)
+    return view
+
+
+def _tool_payload_turn(
+    turns: list[Any], include_tool_output: bool
+) -> tuple[int | None, str]:
+    if not include_tool_output:
+        return None, ""
+    tool_turns = [
+        turn
+        for turn in turns
+        if turn.speaker == "tool" and isinstance(turn.tool, dict) and not turn.forgotten
+    ]
+    if len(tool_turns) > 1:
+        return None, (
+            f"Tool details were omitted because these turns have {len(tool_turns)} "
+            "tool turns; read one tool turn at a time."
+        )
+    return (tool_turns[0].turn if tool_turns else None), ""
+
+
+def _turn_dict(
+    turn: Any, session: str, *, include_tool_output: bool, tool_payload: bool
+) -> dict[str, Any]:
     if turn.forgotten:
         text = "[forgotten at the writer's request]"
-    elif turn.speaker == "tool" and not include_tool_output:
+    elif turn.speaker == "tool" and not (include_tool_output and tool_payload):
         text = turn.text[:300]
     else:
         text = turn.text
     stamp = turn.ts
-    return {
+    result = {
         "ref": f"{session} T{turn.turn}",
         "date": stamp[:10],
         "time": stamp[11:19] if len(stamp) >= 19 else stamp,
@@ -806,6 +868,14 @@ def _turn_dict(turn: Any, session: str, *, include_tool_output: bool) -> dict[st
         "said_by": SAID_BY.get(turn.speaker, SAID_BY["agent"]),
         "text": text,
     }
+    if not turn.forgotten and isinstance(turn.tool, dict):
+        result["tool"] = _tool_view(
+            turn.tool,
+            full=include_tool_output and tool_payload,
+            session=session,
+            turn=turn.turn,
+        )
+    return result
 
 
 def last_turns_hint(session: str, last_turn: int) -> str:
@@ -853,41 +923,61 @@ def read_history(
                 )
             else:
                 result["digest_note"] = "This session has no turns yet."
+        selected = turns[:20]
+        payload_turn, payload_warning = _tool_payload_turn(
+            selected, include_tool_output
+        )
         result["turns"] = [
-            _turn_dict(turn, handle, include_tool_output=include_tool_output)
-            for turn in turns[:20]
+            _turn_dict(
+                turn,
+                handle,
+                include_tool_output=include_tool_output,
+                tool_payload=turn.turn == payload_turn,
+            )
+            for turn in selected
         ]
         result["total_turns"] = len(turns)
         result["last_turn"] = last
+        if payload_warning:
+            result["warning"] = payload_warning
         return result
 
     start = max(1, int(from_turn or 1))
     end = int(to_turn or 0)
     if end < start:
         end = start + 39
-    warning = ""
+    warnings: list[str] = []
     if end - start + 1 > 40:
         cut = start + 39
         if cut < last:
             end = cut
             next_end = min(cut + 40, last)
-            warning = (
+            tool_flag = ", include_tool_output=True" if include_tool_output else ""
+            warnings.append(
                 f"Next: read_history(session='{handle}', from_turn={cut + 1}, "
-                f"to_turn={next_end})"
+                f"to_turn={next_end}{tool_flag})"
             )
         else:
             end = min(end, last)
     selected = [turn for turn in turns if start <= turn.turn <= end]
+    payload_turn, payload_warning = _tool_payload_turn(selected, include_tool_output)
+    if payload_warning:
+        warnings.append(payload_warning)
     result: dict[str, Any] = {
         "turns": [
-            _turn_dict(turn, handle, include_tool_output=include_tool_output)
+            _turn_dict(
+                turn,
+                handle,
+                include_tool_output=include_tool_output,
+                tool_payload=turn.turn == payload_turn,
+            )
             for turn in selected
         ],
         "total_turns": len(turns),
         "last_turn": last,
     }
-    if warning:
-        result["warning"] = warning
+    if warnings:
+        result["warning"] = " ".join(warnings)
     return result
 
 

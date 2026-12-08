@@ -950,6 +950,19 @@ history_app = typer.Typer(
 app.add_typer(history_app, name="history")
 
 
+def _warn_stale_tool_sessions(project) -> bool:
+    from .history import stale_tool_sessions
+
+    stale = stale_tool_sessions(project)
+    if stale:
+        typer.secho(
+            f"{len(stale)} session(s) have old tool records; run "
+            f"`rai history sync --reparse SESSION` for each: {', '.join(stale)}",
+            fg="yellow",
+        )
+    return bool(stale)
+
+
 @history_app.command("sync")
 def history_sync(
     reparse: Annotated[
@@ -974,15 +987,17 @@ def history_sync(
             typer.secho(str(exc), fg="red")
             raise typer.Exit(1) from exc
         say(f"Rebuilt {reparse.strip().upper()}: {turns} turns.")
+        _warn_stale_tool_sessions(project)
         return
     report = ingest_sessions(project)
     _say_ingest(report)
+    stale = _warn_stale_tool_sessions(project)
     if report.new_sessions or report.new_turns:
         say(
             f"Added {report.new_sessions} session(s) and "
             f"{report.new_turns} turn(s) to the history."
         )
-    elif not report.unavailable and not report.mismatched:
+    elif not report.unavailable and not report.mismatched and not stale:
         say("History is up to date.")
 
 
@@ -1101,6 +1116,12 @@ def history_list() -> None:
 def history_show(
     session: Annotated[str, typer.Argument(help="Session handle, e.g. S14")],
     turns: Annotated[str, typer.Option("--turns", help="Turn range, e.g. 30-40")] = "",
+    tool_output: Annotated[
+        bool,
+        typer.Option(
+            "--tool-output", help="Show stored tool arguments, result and error"
+        ),
+    ] = False,
 ) -> None:
     """Show one session's digest or turns."""
     from .history_index import read_history
@@ -1111,7 +1132,7 @@ def history_show(
     except ValueError as exc:
         typer.secho(str(exc), fg="red")
         raise typer.Exit(1) from None
-    result = read_history(project, session, start, end)
+    result = read_history(project, session, start, end, include_tool_output=tool_output)
     if result.get("error"):
         typer.secho(str(result["error"]), fg="red")
         raise typer.Exit(1)
@@ -1128,6 +1149,26 @@ def history_show(
     for turn in result["turns"]:
         say(f"{turn['ref']} · {turn['date']} · {turn['speaker']}")
         say(f"  {turn['text']}")
+        tool = turn.get("tool")
+        if tool and tool_output:
+            caller = tool.get("called_by") or "unknown"
+            status = tool.get("status") or "unknown"
+            say(f"  tool: {tool.get('name', '')} by {caller} [{status}]")
+            for key in ("args_chars", "result_chars", "error_chars"):
+                if key in tool:
+                    say(f"  {key}: {tool[key]}")
+            if tool.get("args_clipped"):
+                say("  arguments clipped")
+            if tool.get("result_clipped"):
+                say("  result clipped")
+            if tool.get("error_clipped"):
+                say("  error clipped")
+            if tool.get("truncated_by_opencode"):
+                say("  OpenCode truncated this result")
+            for key in ("args", "result", "error"):
+                value = tool.get(key)
+                if value:
+                    say(f"  {key}: {value}")
 
 
 @history_app.command("search")

@@ -73,15 +73,28 @@ def fake_open_code(monkeypatch, sessions, exports):
     monkeypatch.setattr(history, "export_session", lambda project, sid: exports[sid])
 
 
-def tool(name, args, result, t=0):
+def tool(
+    name,
+    args,
+    result="",
+    t=0,
+    *,
+    status="completed",
+    error=None,
+    metadata=None,
+):
+    state = {
+        "status": status,
+        "input": args,
+        "content": [{"type": "text", "text": result}],
+        "metadata": metadata if metadata is not None else {"truncated": False},
+    }
+    if error is not None:
+        state["error"] = error
     return {
         "type": "tool",
         "name": name,
-        "state": {
-            "status": "completed",
-            "input": args,
-            "content": [{"type": "text", "text": result}],
-        },
+        "state": state,
         "time": {"created": t},
     }
 
@@ -117,6 +130,700 @@ def test_parse_export_numbers_turns_and_keeps_speakers():
     assert "rai_record_decision" in turns[2].text
     assert "D4" in turns[2].text
     assert all(t.ts and not t.ts_estimated for t in turns)
+
+
+def test_tool_record_keeps_status_error_and_received_sizes(project, monkeypatch):
+    created = datetime(2026, 1, 1, 9, tzinfo=UTC)
+    data = export(
+        user("Read the source.", ms(created)),
+        peer(
+            tool(
+                "read",
+                {"path": "a.md"},
+                "",
+                status="error",
+                error="note_id: Missing key",
+                metadata={"truncated": True},
+            ),
+            t=ms(created) + 1000,
+        ),
+        sid="ses_a",
+    )
+    fake_open_code(monkeypatch, [session("ses_a", created, created)], {"ses_a": data})
+
+    ingest_sessions(project)
+
+    record = read_turns(project, "S1")[1].tool
+    assert record["status"] == "error"
+    assert record["error"] == "note_id: Missing key"
+    assert record["error_chars"] == len("note_id: Missing key")
+    assert record["error_clipped"] is False
+    assert record["args"] == '{"path": "a.md"}'
+    assert record["args_chars"] == len(record["args"])
+    assert record["args_clipped"] is False
+    assert record["result"] == ""
+    assert record["result_chars"] == 0
+    assert record["truncated_by_opencode"] is True
+    assert "v" not in record
+    assert "fingerprint" not in record
+
+    shown = read_history(project, "S1", from_turn=2, to_turn=2)
+    view = shown["turns"][0]["tool"]
+    assert view["status"] == "error"
+    assert "error" not in view
+    assert view["error_chars"] == len("note_id: Missing key")
+    assert view["truncated_by_opencode"] is True
+    assert shown["turns"][0]["text"].startswith("[failed]")
+    full = read_history(project, "S1", from_turn=2, to_turn=2, include_tool_output=True)
+    assert full["turns"][0]["tool"]["error"] == "note_id: Missing key"
+
+
+def test_failed_tool_uses_its_content_as_the_error(project, monkeypatch):
+    created = datetime(2026, 1, 1, 9, tzinfo=UTC)
+    data = export(
+        user("Read the source.", ms(created)),
+        peer(
+            tool("read", {"path": "a.md"}, "Missing key", status="error"),
+            t=ms(created) + 1000,
+        ),
+        sid="ses_a",
+    )
+    fake_open_code(monkeypatch, [session("ses_a", created, created)], {"ses_a": data})
+    ingest_sessions(project)
+
+    record = read_turns(project, "S1")[1].tool
+    assert record["error"] == "Missing key"
+    assert record["error_chars"] == len("Missing key")
+    assert record["result"] == ""
+    assert record["result_chars"] == 0
+    shown = read_history(project, "S1", from_turn=2, to_turn=2)
+    assert "error" not in shown["turns"][0]["tool"]
+    assert "[failed]" in shown["turns"][0]["text"]
+    full = read_history(project, "S1", from_turn=2, to_turn=2, include_tool_output=True)
+    assert full["turns"][0]["tool"]["error"] == "Missing key"
+
+
+def test_failed_marker_survives_long_arguments(project, monkeypatch):
+    created = datetime(2026, 1, 1, 9, tzinfo=UTC)
+    data = export(
+        user("Read the source.", ms(created)),
+        peer(
+            tool(
+                "read",
+                {"query": "x" * 400},
+                "",
+                status="error",
+                error="boom",
+            ),
+            t=ms(created) + 1000,
+        ),
+        sid="ses_a",
+    )
+    fake_open_code(monkeypatch, [session("ses_a", created, created)], {"ses_a": data})
+    ingest_sessions(project)
+
+    shown = read_history(project, "S1", from_turn=2, to_turn=2)
+    assert shown["turns"][0]["text"].startswith("[failed]")
+    assert "[failed]" in history_digest.render_transcript(read_turns(project, "S1"))
+
+
+def test_multiple_failed_tools_stay_compact(project, monkeypatch):
+    created = datetime(2026, 1, 1, 9, tzinfo=UTC)
+    data = export(
+        user("Read two sources.", ms(created)),
+        peer(
+            tool("read", {"path": "a.md"}, "", status="error", error="first"),
+            tool("read", {"path": "b.md"}, "", status="error", error="second"),
+            t=ms(created) + 1000,
+        ),
+        sid="ses_a",
+    )
+    fake_open_code(monkeypatch, [session("ses_a", created, created)], {"ses_a": data})
+    ingest_sessions(project)
+
+    result = read_history(project, "S1", include_tool_output=True)
+    assert "one tool turn" in result["warning"]
+    for turn in result["turns"]:
+        if turn["speaker"] == "tool":
+            assert "error" not in turn["tool"]
+            assert turn["text"].startswith("[failed]")
+
+
+def test_tool_record_clips_at_the_limits(project, monkeypatch):
+    monkeypatch.setattr(history, "TOOL_ARGS_CHARS", 20)
+    monkeypatch.setattr(history, "TOOL_RESULT_CHARS", 30)
+    monkeypatch.setattr(history, "TOOL_ERROR_CHARS", 10)
+    created = datetime(2026, 1, 1, 9, tzinfo=UTC)
+    args = {"body": "a" * 50}
+    result = "b" * 50
+    error = "c" * 50
+    data = export(
+        user("Read the source.", ms(created)),
+        peer(
+            tool("read", args, result, status="error", error=error),
+            t=ms(created) + 1000,
+        ),
+        sid="ses_a",
+    )
+    fake_open_code(monkeypatch, [session("ses_a", created, created)], {"ses_a": data})
+
+    ingest_sessions(project)
+
+    record = read_turns(project, "S1")[1].tool
+    assert record["args_clipped"] is True
+    assert record["args_chars"] > 20
+    assert record["args"].endswith(f"[clipped: {record['args_chars']} chars]")
+    assert record["result_clipped"] is True
+    assert record["result_chars"] == 50
+    assert record["result"].endswith("[clipped: 50 chars]")
+    assert record["error_clipped"] is True
+    assert record["error_chars"] == 50
+    assert record["error"].endswith("[clipped: 50 chars]")
+
+
+def test_read_history_exposes_tool_payload_only_when_requested(project, monkeypatch):
+    created = datetime(2026, 1, 1, 9, tzinfo=UTC)
+    data = export(
+        user("Read the source.", ms(created)),
+        peer(
+            tool("read", {"path": "a.md"}, "The source text."),
+            t=ms(created) + 1000,
+        ),
+        sid="ses_a",
+    )
+    fake_open_code(monkeypatch, [session("ses_a", created, created)], {"ses_a": data})
+    ingest_sessions(project)
+
+    compact = read_history(project, "S1", from_turn=2, to_turn=2)
+    record = compact["turns"][0]["tool"]
+    assert record["name"] == "read"
+    assert record["called_by"] == "peer"
+    assert record["status"] == "completed"
+    assert record["args_chars"] > 0
+    assert "args" not in record
+    assert "result" not in record
+    assert "include_tool_output=True" in record["read"]
+    assert "v" not in record
+    assert "fingerprint" not in record
+
+    full = read_history(project, "S1", from_turn=2, to_turn=2, include_tool_output=True)
+    record = full["turns"][0]["tool"]
+    assert json.loads(record["args"]) == {"path": "a.md"}
+    assert record["result"] == "The source text."
+    assert "error" not in record
+    assert "read" not in record
+
+    no_range = read_history(project, "S1", include_tool_output=True)
+    assert no_range["turns"][1]["tool"]["result"] == "The source text."
+
+
+def test_read_history_limits_tool_payloads_to_one_tool_turn(project, monkeypatch):
+    created = datetime(2026, 1, 1, 9, tzinfo=UTC)
+    data = export(
+        user("Read two sources.", ms(created)),
+        peer(
+            tool("read", {"path": "a.md"}, "First source."),
+            tool("read", {"path": "b.md"}, "Second source."),
+            t=ms(created) + 1000,
+        ),
+        sid="ses_a",
+    )
+    fake_open_code(monkeypatch, [session("ses_a", created, created)], {"ses_a": data})
+    ingest_sessions(project)
+
+    both = read_history(project, "S1", from_turn=1, to_turn=3, include_tool_output=True)
+    assert len(both["turns"]) == 3
+    assert all("args" not in turn.get("tool", {}) for turn in both["turns"])
+    assert "one tool turn" in both["warning"]
+    assert all(len(turn["text"]) <= 300 for turn in both["turns"])
+
+    no_range = read_history(project, "S1", include_tool_output=True)
+    assert all("args" not in turn.get("tool", {}) for turn in no_range["turns"])
+    assert "one tool turn" in no_range["warning"]
+
+    one = read_history(project, "S1", from_turn=2, to_turn=2, include_tool_output=True)
+    assert one["turns"][0]["tool"]["result"] == "First source."
+    assert "warning" not in one
+
+
+def test_read_history_pagination_keeps_the_tool_flag(project, monkeypatch):
+    created = datetime(2026, 1, 1, 9, tzinfo=UTC)
+    messages = [
+        user(f"Thought {number}.", ms(created) + number * 1000)
+        for number in range(1, 51)
+    ]
+    data = export(*messages, sid="ses_a")
+    fake_open_code(monkeypatch, [session("ses_a", created, created)], {"ses_a": data})
+    ingest_sessions(project)
+
+    result = read_history(
+        project, "S1", from_turn=1, to_turn=100, include_tool_output=True
+    )
+
+    assert "from_turn=41" in result["warning"]
+    assert "include_tool_output=True" in result["warning"]
+
+
+def test_tool_payload_change_beyond_the_preview_is_detected(project, monkeypatch):
+    created = datetime(2026, 1, 1, 9, tzinfo=UTC)
+    result = "x" * 500 + "original" + "y" * 500
+    data = export(
+        user("Read the source.", ms(created)),
+        peer(
+            tool("read", {"path": "a.md"}, result),
+            t=ms(created) + 1000,
+        ),
+        sid="ses_a",
+    )
+    info = session("ses_a", created, created)
+    fake_open_code(monkeypatch, [info], {"ses_a": data})
+    ingest_sessions(project)
+
+    data["messages"][1]["content"][0]["state"]["content"][0]["text"] = result.replace(
+        "original", "changed"
+    )
+    info.updated = created + timedelta(minutes=1)
+    report = ingest_sessions(project)
+
+    assert report.mismatched == ["S1"]
+
+
+def test_tool_caller_change_is_detected(project, monkeypatch):
+    created = datetime(2026, 1, 1, 9, tzinfo=UTC)
+    data = export(
+        user("Read the source.", ms(created)),
+        peer(
+            tool("read", {"path": "a.md"}, "The source."),
+            t=ms(created) + 1000,
+        ),
+        sid="ses_a",
+    )
+    info = session("ses_a", created, created)
+    fake_open_code(monkeypatch, [info], {"ses_a": data})
+    ingest_sessions(project)
+
+    data["messages"][1]["agent"] = "critic"
+    info.updated = created + timedelta(minutes=1)
+    report = ingest_sessions(project)
+
+    assert report.mismatched == ["S1"]
+
+
+def test_reingesting_an_unchanged_tool_turn_is_idempotent(project, monkeypatch):
+    created = datetime(2026, 1, 1, 9, tzinfo=UTC)
+    data = export(
+        user("Read the source.", ms(created)),
+        peer(
+            tool("read", {"path": "a.md"}, "The source."),
+            t=ms(created) + 1000,
+        ),
+        sid="ses_a",
+    )
+    info = session("ses_a", created, created)
+    fake_open_code(monkeypatch, [info], {"ses_a": data})
+    ingest_sessions(project)
+    before = turn_path(project, "S1").read_text(encoding="utf-8")
+
+    info.updated = created + timedelta(minutes=1)
+    report = ingest_sessions(project)
+
+    assert report.new_turns == 0
+    assert report.mismatched == []
+    assert turn_path(project, "S1").read_text(encoding="utf-8") == before
+
+
+def test_forget_removes_the_stored_tool_payload(project, monkeypatch):
+    created = datetime(2026, 1, 1, 9, tzinfo=UTC)
+    secret = "The secret tool result."
+    data = export(
+        user("Read the source.", ms(created)),
+        peer(
+            tool("read", {"path": "a.md"}, secret),
+            t=ms(created) + 1000,
+        ),
+        sid="ses_a",
+    )
+    info = session("ses_a", created, created)
+    fake_open_code(monkeypatch, [info], {"ses_a": data})
+    ingest_sessions(project)
+
+    forget_session(project, "S1", [2], "private")
+    info.updated = created + timedelta(minutes=1)
+    ingest_sessions(project)
+
+    assert secret not in turn_path(project, "S1").read_text(encoding="utf-8")
+    shown = read_history(
+        project, "S1", from_turn=2, to_turn=2, include_tool_output=True
+    )
+    assert "tool" not in shown["turns"][0]
+
+
+def test_records_made_reads_beyond_the_old_preview():
+    turn = HistoryTurn(
+        turn=1,
+        ts="",
+        speaker="tool",
+        text="",
+        tool={
+            "name": "rai_record_decision",
+            "called_by": "peer",
+            "status": "completed",
+            "args": "",
+            "result": json.dumps({"data": {"id": "D999", "padding": "x" * 5000}}),
+        },
+    )
+
+    assert history_digest.records_made([turn]) == [{"id": "D999", "turn": "T1"}]
+
+
+def test_records_made_ignores_source_failed_and_mutating_tools():
+    source = HistoryTurn(
+        turn=1,
+        ts="",
+        speaker="tool",
+        text="",
+        tool={
+            "name": "rai_read_location",
+            "status": "completed",
+            "result": json.dumps({"data": {"id": "D4"}}),
+        },
+    )
+    failed = HistoryTurn(
+        turn=2,
+        ts="",
+        speaker="tool",
+        text="",
+        tool={
+            "name": "rai_record_decision",
+            "status": "error",
+            "result": json.dumps({"data": {"id": "D5"}}),
+        },
+    )
+    logically_failed = HistoryTurn(
+        turn=3,
+        ts="",
+        speaker="tool",
+        text="",
+        tool={
+            "name": "rai_save_candidate",
+            "status": "completed",
+            "result": json.dumps({"data": {"ok": False, "id": "C7"}}),
+        },
+    )
+    mutator = HistoryTurn(
+        turn=4,
+        ts="",
+        speaker="tool",
+        text="",
+        tool={
+            "name": "rai_revoke_decision",
+            "status": "completed",
+            "result": json.dumps({"data": {"ok": True, "id": "D6"}}),
+        },
+    )
+
+    assert (
+        history_digest.records_made([source, failed, logically_failed, mutator]) == []
+    )
+
+
+def test_records_made_reads_ids_from_a_clipped_result():
+    turn = HistoryTurn(
+        turn=1,
+        ts="",
+        speaker="tool",
+        text="",
+        tool={
+            "name": "rai_save_candidates",
+            "status": "completed",
+            "result": '{"data": [{"id": "C99"} [clipped: 9000 chars]',
+        },
+    )
+
+    assert history_digest.records_made([turn]) == [{"id": "C99", "turn": "T1"}]
+
+
+def test_history_sync_reports_old_tool_records(project, monkeypatch):
+    from typer.testing import CliRunner
+
+    from rai.cli import app
+
+    created = datetime(2026, 1, 1, 9, tzinfo=UTC)
+    data = export(
+        user("Read the source.", ms(created)),
+        peer(
+            tool("read", {"path": "a.md"}, "The source."),
+            t=ms(created) + 1000,
+        ),
+        sid="ses_a",
+    )
+    fake_open_code(monkeypatch, [session("ses_a", created, created)], {"ses_a": data})
+    ingest_sessions(project)
+    assert history.stale_tool_sessions(project) == []
+
+    turns = read_turns(project, "S1")
+    turns[1].tool = {
+        "name": "read",
+        "called_by": "peer",
+        "args": '{"path": "a.md"}',
+        "result": "The source.",
+    }
+    turn_path(project, "S1").write_text(
+        "".join(json.dumps(turn.to_json()) + "\n" for turn in turns),
+        encoding="utf-8",
+    )
+
+    assert history.stale_tool_sessions(project) == ["S1"]
+    result = CliRunner().invoke(
+        app, ["--project", str(project.root), "history", "sync"]
+    )
+    assert result.exit_code == 0
+    assert "old tool records" in result.output
+
+
+def test_digest_marks_a_failed_tool_turn():
+    record = history._tool_record(
+        tool("read", {"path": "a.md"}, "", status="error", error="Missing key"),
+        "peer",
+    )
+    turn = HistoryTurn(
+        turn=1,
+        ts="2026-01-01T09:00:00+00:00",
+        speaker="tool",
+        text=history._tool_line(record),
+        tool=record,
+    )
+
+    assert "[failed" in history_digest.render_transcript([turn])
+
+
+def test_digest_aborts_if_a_turn_is_forgotten_while_summarising(project, monkeypatch):
+    created = datetime(2026, 1, 1, 9, tzinfo=UTC)
+    data = export(
+        user("First writer thought.", ms(created)),
+        user("Second writer thought.", ms(created) + 1000),
+        sid="ses_a",
+    )
+    fake_open_code(monkeypatch, [session("ses_a", created, created)], {"ses_a": data})
+    ingest_sessions(project)
+    raw = {
+        "title": "A session",
+        "summary": "The writer thought.",
+        "topics": [],
+        "sources": [],
+        "writer_positions": [],
+        "agent_proposals": [],
+        "open_threads": [],
+        "left_off": "",
+    }
+
+    def forget_then_reply(*args, **kwargs):
+        forget_session(project, "S1", [1], "private")
+        return raw
+
+    monkeypatch.setattr(history_digest, "chat_json", forget_then_reply)
+
+    with pytest.raises(ValueError, match="changed while it was being digested"):
+        history_digest.digest_session(project, "S1")
+
+
+def test_digest_aborts_if_a_tool_payload_changes_while_summarising(
+    project, monkeypatch
+):
+    created = datetime(2026, 1, 1, 9, tzinfo=UTC)
+    data = export(
+        user("Read the source.", ms(created)),
+        peer(
+            tool("read", {"path": "a.md"}, "First result."),
+            t=ms(created) + 1000,
+        ),
+        sid="ses_a",
+    )
+    fake_open_code(monkeypatch, [session("ses_a", created, created)], {"ses_a": data})
+    ingest_sessions(project)
+    raw = {
+        "title": "A session",
+        "summary": "The writer thought.",
+        "topics": [],
+        "sources": [],
+        "writer_positions": [],
+        "agent_proposals": [],
+        "open_threads": [],
+        "left_off": "",
+    }
+
+    def change_then_reply(*args, **kwargs):
+        turns = read_turns(project, "S1")
+        turns[1].tool["result"] = "Changed result."
+        turn_path(project, "S1").write_text(
+            "".join(json.dumps(turn.to_json()) + "\n" for turn in turns),
+            encoding="utf-8",
+        )
+        return raw
+
+    monkeypatch.setattr(history_digest, "chat_json", change_then_reply)
+
+    with pytest.raises(ValueError, match="changed while it was being digested"):
+        history_digest.digest_session(project, "S1")
+
+
+def test_tool_search_points_at_the_stored_payload(project, monkeypatch):
+    created = datetime(2026, 1, 1, 9, tzinfo=UTC)
+    data = export(
+        user("Use the unique tool.", ms(created)),
+        peer(
+            tool("unique_tool", {"query": "marker"}, "Stored result."),
+            t=ms(created) + 1000,
+        ),
+        sid="ses_a",
+    )
+    fake_open_code(monkeypatch, [session("ses_a", created, created)], {"ses_a": data})
+    ingest_sessions(project)
+
+    result = search_history(project, "unique_tool", mode="exact", speaker="tool")
+
+    assert result["hits"]
+    assert "from_turn=2, to_turn=2" in result["hits"][0]["read"]
+    assert "include_tool_output=True" in result["hits"][0]["read"]
+    assert search_history(project, "unique_tool", mode="exact")["hits"] == []
+
+
+def test_failed_tool_search_shows_the_failure(project, monkeypatch):
+    created = datetime(2026, 1, 1, 9, tzinfo=UTC)
+    data = export(
+        user("Use the unique tool.", ms(created)),
+        peer(
+            tool("unique_tool", {"query": "marker"}, "", status="error", error="boom"),
+            t=ms(created) + 1000,
+        ),
+        sid="ses_a",
+    )
+    fake_open_code(monkeypatch, [session("ses_a", created, created)], {"ses_a": data})
+    ingest_sessions(project)
+
+    result = search_history(project, "unique_tool", mode="exact", speaker="tool")
+
+    assert result["hits"]
+    assert result["hits"][0]["text"].startswith("[failed]")
+    assert "boom" in result["hits"][0]["text"]
+
+
+def test_tool_turns_are_never_embedded(project, fake_ollama, monkeypatch):
+    from rai.store import Store
+
+    created = datetime(2026, 1, 1, 9, tzinfo=UTC)
+    data = export(
+        user("The writer's thought.", ms(created)),
+        peer(
+            tool("read", {"path": "a.md"}, "The source."),
+            t=ms(created) + 1000,
+        ),
+        sid="ses_a",
+    )
+    fake_open_code(monkeypatch, [session("ses_a", created, created)], {"ses_a": data})
+    ingest_sessions(project)
+    store = Store(project)
+    try:
+        history_index.sync_history_index(project, store, embed=True)
+    finally:
+        store.close()
+
+    store = Store(project)
+    try:
+        rows = list(
+            store.conn.execute(
+                "SELECT speaker, embedding FROM history_turns WHERE session='S1'"
+            )
+        )
+    finally:
+        store.close()
+
+    assert any(
+        row["speaker"] == "writer" and row["embedding"] is not None for row in rows
+    )
+    assert all(row["embedding"] is None for row in rows if row["speaker"] == "tool")
+
+
+def test_cli_history_show_can_print_tool_output(project, monkeypatch):
+    from typer.testing import CliRunner
+
+    from rai.cli import app
+
+    created = datetime(2026, 1, 1, 9, tzinfo=UTC)
+    data = export(
+        user("Read the source.", ms(created)),
+        peer(
+            tool(
+                "read",
+                {"path": "a.md"},
+                "The source text.",
+                metadata={"truncated": True},
+            ),
+            t=ms(created) + 1000,
+        ),
+        sid="ses_a",
+    )
+    fake_open_code(monkeypatch, [session("ses_a", created, created)], {"ses_a": data})
+    ingest_sessions(project)
+
+    result = CliRunner().invoke(
+        app,
+        [
+            "--project",
+            str(project.root),
+            "history",
+            "show",
+            "S1",
+            "--turns",
+            "2",
+            "--tool-output",
+        ],
+    )
+
+    assert result.exit_code == 0
+    assert "args:" in result.output
+    assert "result: The source text." in result.output
+    assert "args_chars:" in result.output
+    assert "OpenCode truncated this result" in result.output
+
+
+def test_cli_history_show_suppresses_multiple_tool_payloads(project, monkeypatch):
+    from typer.testing import CliRunner
+
+    from rai.cli import app
+
+    created = datetime(2026, 1, 1, 9, tzinfo=UTC)
+    data = export(
+        user("Read two sources.", ms(created)),
+        peer(
+            tool("read", {"path": "a.md"}, "", status="error", error="first"),
+            tool("read", {"path": "b.md"}, "", status="error", error="second"),
+            t=ms(created) + 1000,
+        ),
+        sid="ses_a",
+    )
+    fake_open_code(monkeypatch, [session("ses_a", created, created)], {"ses_a": data})
+    ingest_sessions(project)
+
+    result = CliRunner().invoke(
+        app,
+        [
+            "--project",
+            str(project.root),
+            "history",
+            "show",
+            "S1",
+            "--turns",
+            "1-3",
+            "--tool-output",
+        ],
+    )
+
+    assert result.exit_code == 0
+    assert "one tool turn" in result.output
+    assert "args:" not in result.output
+    assert "error:" not in result.output
+    assert "[failed]" in result.output
 
 
 def test_ingest_is_append_only_and_idempotent(project, monkeypatch):

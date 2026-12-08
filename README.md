@@ -56,7 +56,7 @@ The briefing is rebuilt whenever something is recorded, so when you tell Peer a 
 
 ### 3. Everything you say is kept; only your records are authoritative
 
-rai keeps every conversation in the project word for word. When you refer to the past, an agent searches it, reads around the hits, and tells you who said what and when: "On 3 October you said ...", or "I suggested ... and you weren't convinced."
+rai keeps every conversation turn in the project word for word; tool calls are recorded with bounded arguments and results. When you refer to the past, an agent searches it, reads around the hits, and tells you who said what and when: "On 3 October you said ...", or "I suggested ... and you weren't convinced."
 
 Alongside the conversations are your **records**: your decisions, your reading log, your responses to objections, and your candidate decisions. These are written only when you say them, in your words. A recorded decision stands until you withdraw it. If something you said later seems to contradict one, the agent tells you both, with dates, and asks rather than choosing for you.
 
@@ -366,7 +366,7 @@ If you want the feedback kept, ask: Critic saves it to `reports/feedback/<draft>
 
 rai keeps two things beside your sources:
 
-- **Every conversation, word for word.** Each session gets a handle (`S1`, `S2`, ...) and each numbered entry in it is a **turn** (`S14 T32`). Every turn carries its date and who produced it: you, an AI agent, or a tool.
+- **Every conversation turn, word for word.** Each session gets a handle (`S1`, `S2`, ...) and each numbered entry in it is a **turn** (`S14 T32`). Every turn carries its date and who produced it: you, an AI agent, or a tool. Tool calls also keep their arguments, status and result so an agent can see what was run; very large values are shortened and marked.
 - **Your records.** Decisions (`D1`, ...), your responses to objections (`O1`, ...), your reading log, your shortlist and maybe pile, and works you dismissed (`C1`, ...). These are written only when you say them, in your words.
 
 Afterwards, a model writes a short **digest** of each session: a title, a summary, the topics, the writer's positions and where the session left off, with turn numbers. A digest is an index into the conversation, never a record of what was said. The agents are told to open the turns before relying on one.
@@ -402,10 +402,11 @@ Just close OpenCode. `rai` picks the conversation up the next time you run `rai 
 The agents have `list_sessions`, `search_history` and `read_history`. From a terminal:
 
 ```bash
-rai history list                    # sessions, newest first
-rai history show S14                # a session's digest and first turns
-rai history show S14 --turns 30-40  # read a range of turns
-rai history search "deactivation"   # find turns by meaning or words
+rai history list                              # sessions, newest first
+rai history show S14                          # a session's digest and first turns
+rai history show S14 --turns 30-40            # read a range of turns
+rai history show S14 --turns 32 --tool-output # see that tool call's arguments and result
+rai history search "deactivation"             # find turns by meaning or words
 rai history search "Lundström" --exact --speaker writer
 ```
 
@@ -416,11 +417,11 @@ rai history forget S14 --turns 3-7 --reason "off the record"
 rai history forget S14 --reason "remove the whole session"
 ```
 
-This removes the text from rai's history and search. It does **not** remove it from your project's git history (until you rewrite it) or from OpenCode's own storage; delete the session in OpenCode too if you want it gone there.
+This removes the text and stored tool details from rai's history and search. It does **not** remove them from your project's git history (until you rewrite it) or from OpenCode's own storage; delete the session in OpenCode too if you want it gone there.
 
 ### Privacy
 
-The history is stored in `.rai/ledger/history/`, which is committed with your project. It includes everything typed in rai's sessions. If you share the project, you share your conversations. `rai history forget` removes text from rai, but not from your git history or OpenCode's storage.
+The history is stored in `.rai/ledger/history/`, which is committed with your project. It includes everything typed in rai's sessions and the tool calls made there, including their arguments and results. If you share the project, you share those too. `rai history forget` removes them from rai's history, but not from your git history or OpenCode's storage. OpenCode may also cut a very large tool result before rai sees it; the stored record says when that happened, and `rai history show --tool-output` prints it.
 
 ---
 
@@ -485,11 +486,11 @@ You will use a handful of these constantly and the rest rarely. Commands that ru
 | --- | --- |
 | `rai show WHAT` | Print one of the project's records: `decisions`, `objections [--status unresolved]`, `reading`, `candidates [--status shortlisted\|maybe\|read\|dismissed\|possible_match]`, `claims`, `sources`, `annotations [--source KEY] [--limit N]`, `pairings` (connections across your literatures), `brief`, `corpus_map`, `manuscript_map`, `chapter_note --file DRAFT` |
 | `rai history list` | List earlier sessions, newest first |
-| `rai history show S14 [--turns 30-40]` | Show a session's digest or read its turns; when no digest covers the session yet, it points at the turns to read instead |
+| `rai history show S14 [--turns 30-40] [--tool-output]` | Show a session's digest or read its turns; when no digest covers the session yet, it points at the turns to read instead. `--tool-output` adds a tool call's stored arguments, result and error, and reports clipping or OpenCode truncation |
 | `rai history search "query" [--exact] [--speaker writer]` | Search earlier conversations |
-| `rai history sync [--reparse S14]` | Bring sessions in from OpenCode, or rebuild one |
+| `rai history sync [--reparse S14]` | Bring sessions in from OpenCode, or rebuild one. Reports sessions whose tool records predate the current format |
 | `rai history digest [--max N] [--quiet-minutes N] [--dry-run]` | Write or inspect the session digests; `--quiet-minutes 0` treats every ended session as ready |
-| `rai history forget S14 [--turns 3-7] [--reason TEXT]` | Remove text from the history and search |
+| `rai history forget S14 [--turns 3-7] [--reason TEXT]` | Remove text and tool records from the history and search |
 | `rai audit` | List everything recorded as yours, who really wrote it, and where you said it |
 | `rai check [FILES]` | Check every quotation in `reports/` and source cards against the real source text |
 

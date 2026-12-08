@@ -16,10 +16,11 @@ Peer, tool calls and an agent switch):
   ``agent-switched`` message has ``agent`` naming the new agent.
 - An assistant message's ``content`` items are ``reasoning`` (private reasoning:
   skipped), ``text`` (``{"type": "text", "text": "..."}``) and ``tool`` (a
-  ``name`` plus ``state``). A tool's arguments are ``state["input"]`` and its
-  result is ``state["content"]``, a list of text items (an errored call may have
-  no content). Older shapes with ``input``/``args``/``arguments`` and
-  ``output``/``result`` are still accepted defensively.
+  ``name`` plus ``state``). A tool's arguments are ``state["input"]``, its result
+  is ``state["content"]`` (a list of text items), and ``state["status"]`` says
+  whether it completed or failed; a failed call carries ``state["error"]``.
+  ``state["metadata"]["truncated"]`` says OpenCode itself cut a very large
+  result before rai saw it.
 """
 
 from __future__ import annotations
@@ -48,9 +49,27 @@ from .store import now
 log = logging.getLogger("rai.history")
 
 AGENTS = {"peer", "critic"}
-TOOL_ARGS_CHARS = 2000
-TOOL_RESULT_CHARS = 4000
+TOOL_ARGS_CHARS = 24_000
+TOOL_RESULT_CHARS = 64_000
+TOOL_ERROR_CHARS = 8_000
 DIGEST_DIR = "history_digests"
+TOOL_RECORD_FIELDS = frozenset(
+    {
+        "name",
+        "called_by",
+        "status",
+        "args",
+        "args_chars",
+        "args_clipped",
+        "result",
+        "result_chars",
+        "result_clipped",
+        "error",
+        "error_chars",
+        "error_clipped",
+        "truncated_by_opencode",
+    }
+)
 
 
 def digest_path(project: Project, handle: str) -> Path:
@@ -82,7 +101,6 @@ class HistoryTurn:
     ts_estimated: bool = False
     tool: dict[str, Any] | None = None
     forgotten: bool = False
-    v: int = 1
 
     def to_json(self) -> dict[str, Any]:
         return asdict(self)
@@ -124,6 +142,12 @@ def _json_text(value: Any) -> str:
     if isinstance(value, str):
         return value
     return json.dumps(value, ensure_ascii=False)
+
+
+def _clip_field(value: Any, limit: int) -> tuple[str, int, bool]:
+    """The stored text, the length received, and whether it was clipped."""
+    text = _json_text(value)
+    return _clip(text, limit), len(text), len(text) > limit
 
 
 def parse_export(
@@ -203,32 +227,59 @@ def parse_export(
 
 def _tool_record(item: dict[str, Any], called_by: str) -> dict[str, Any]:
     state = item.get("state") if isinstance(item.get("state"), dict) else {}
-    args = (
-        item.get("input")
-        or item.get("args")
-        or item.get("arguments")
-        or state.get("input")
-    )
-    result = item.get("output") or item.get("result") or state.get("output")
-    if result is None and isinstance(state.get("content"), list):
+    args = state.get("input")
+    result = ""
+    if isinstance(state.get("content"), list):
         result = "\n".join(
             str(part.get("text") or "")
             for part in state["content"]
             if isinstance(part, dict) and part.get("text")
         )
+    status = str(state.get("status") or "").strip()
+    error = state.get("error")
+    if status == "error" and not error and result:
+        error = result
+        result = ""
+    metadata = state.get("metadata")
+    truncated = (
+        bool(metadata.get("truncated", False)) if isinstance(metadata, dict) else False
+    )
+    stored_args, args_chars, args_clipped = _clip_field(args, TOOL_ARGS_CHARS)
+    stored_result, result_chars, result_clipped = _clip_field(result, TOOL_RESULT_CHARS)
+    stored_error, error_chars, error_clipped = _clip_field(error, TOOL_ERROR_CHARS)
     return {
         "name": str(item["name"]),
         "called_by": called_by,
-        "args": _clip(_json_text(args), TOOL_ARGS_CHARS),
-        "result": _clip(_json_text(result), TOOL_RESULT_CHARS),
+        "status": status,
+        "args": stored_args,
+        "args_chars": args_chars,
+        "args_clipped": args_clipped,
+        "result": stored_result,
+        "result_chars": result_chars,
+        "result_clipped": result_clipped,
+        "error": stored_error,
+        "error_chars": error_chars,
+        "error_clipped": error_clipped,
+        "truncated_by_opencode": truncated,
     }
 
 
 def _tool_line(tool: dict[str, Any]) -> str:
     """A one-line rendering for search and digests."""
-    args = " ".join(tool["args"].split())[:300]
-    result = " ".join(tool["result"].split())[:300]
-    return f"{tool['name']}({args}) -> {result}".strip()
+    args = " ".join(str(tool.get("args") or "").split())[:300]
+    if str(tool.get("status") or "") == "error":
+        error = " ".join(str(tool.get("error") or "").split())[:300]
+        line = f"[failed] {tool.get('name', '')}({args})"
+        if error:
+            line += f": {error}"
+        return line.strip()
+    result = " ".join(str(tool.get("result") or "").split())[:300]
+    return f"{tool.get('name', '')}({args}) -> {result}".strip()
+
+
+def _tool_changed(a: dict[str, Any] | None, b: dict[str, Any] | None) -> bool:
+    """Whether two stored tool records differ."""
+    return a != b
 
 
 class HistoryMismatch(RuntimeError):
@@ -399,7 +450,6 @@ def read_turns(project: Project, handle: str) -> list[HistoryTurn]:
                     if isinstance(record.get("tool"), dict)
                     else None,
                     forgotten=bool(record.get("forgotten", False)),
-                    v=int(record.get("v", 1)),
                 )
             )
         except (KeyError, TypeError, ValueError):
@@ -408,8 +458,30 @@ def read_turns(project: Project, handle: str) -> list[HistoryTurn]:
     return turns
 
 
+def stale_tool_sessions(project: Project) -> list[str]:
+    """Sessions with a tool record from before the current format."""
+    try:
+        handles = session_index(project)
+    except (OSError, ValueError):
+        return []
+    stale: list[str] = []
+    for handle in handles:
+        try:
+            turns = read_turns(project, handle)
+        except (OSError, ValueError):
+            continue
+        if any(
+            isinstance(turn.tool, dict) and not TOOL_RECORD_FIELDS <= turn.tool.keys()
+            for turn in turns
+        ):
+            stale.append(handle)
+    return sorted(stale)
+
+
 def _same_turn(a: HistoryTurn, b: HistoryTurn) -> bool:
-    return a.speaker == b.speaker and (a.forgotten or a.text == b.text)
+    return a.speaker == b.speaker and (
+        a.forgotten or (a.text == b.text and not _tool_changed(a.tool, b.tool))
+    )
 
 
 def append_turns(project: Project, handle: str, parsed: list[HistoryTurn]) -> int:

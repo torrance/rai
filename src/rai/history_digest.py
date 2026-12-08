@@ -21,6 +21,7 @@ from .config import Project
 from .history import (
     HistoryTurn,
     _lock,
+    _tool_changed,
     atomic_write_text,
     digest_body,
     digest_covers,
@@ -275,18 +276,57 @@ def validate_digest(raw: dict[str, Any], turns: list[HistoryTurn]) -> dict[str, 
     return out
 
 
-_RECORD_ID = re.compile(r"""["']?\bid["']?\s*:\s*["']([DOC]\d+)["']""")
+_RECORD_TOOLS = frozenset(
+    {
+        "rai_record_decision",
+        "rai_raise_objections",
+        "rai_save_candidate",
+        "rai_save_candidates",
+    }
+)
+_RECORD_ID = re.compile(r"[DOC]\d+")
+
+
+def _record_ids(value: Any) -> set[str]:
+    found: set[str] = set()
+
+    def walk(item: Any) -> None:
+        if isinstance(item, dict):
+            if item.get("ok") is False:
+                return
+            record_id = item.get("id")
+            if isinstance(record_id, str) and _RECORD_ID.fullmatch(record_id):
+                found.add(record_id)
+            for child in item.values():
+                walk(child)
+        elif isinstance(item, list):
+            for child in item:
+                walk(child)
+
+    walk(value)
+    return found
 
 
 def records_made(turns: list[HistoryTurn]) -> list[dict[str, str]]:
-    """Ids of records the agents made, found in tool results, not by the model."""
+    """Ids of records the agents made, from successful creating tools."""
     found: dict[str, str] = {}
     for turn in turns:
         if turn.speaker != "tool" or not turn.tool:
             continue
-        text = str(turn.tool.get("result") or "")
-        for match in _RECORD_ID.finditer(text):
-            found.setdefault(match.group(1), f"T{turn.turn}")
+        if str(turn.tool.get("name") or "") not in _RECORD_TOOLS:
+            continue
+        if str(turn.tool.get("status") or "") == "error":
+            continue
+        result = str(turn.tool.get("result") or "")
+        try:
+            value = json.loads(result)
+        except (TypeError, ValueError):
+            # A clipped or non-JSON result can still contain an early id.
+            ids = set(_RECORD_ID.findall(result))
+        else:
+            ids = _record_ids(value)
+        for record_id in ids:
+            found.setdefault(record_id, f"T{turn.turn}")
     return [{"id": record_id, "turn": turn} for record_id, turn in found.items()]
 
 
@@ -327,6 +367,7 @@ def digest_session(project: Project, handle: str) -> dict[str, Any]:
             or new.speaker != old.speaker
             or new.text != old.text
             or new.forgotten != old.forgotten
+            or _tool_changed(old.tool, new.tool)
             for new, old in zip(fresh, turns, strict=False)
         ):
             raise ValueError(f"{handle} changed while it was being digested.")
