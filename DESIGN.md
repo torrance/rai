@@ -46,7 +46,7 @@ The harness checkout and writer projects are independent: rai can be installed a
 
 | Layer / Component | Responsibility | Guarantee |
 | --- | --- | --- |
-| **PyMuPDF & CPU Docling** | PDF/EPUB/HTML block extraction | Printed page labels preserved; `needs_ocr` / `low_text` quality gates (no silent OCR guessing) |
+| **PyMuPDF & Docling** | PDF/EPUB/HTML block extraction | Printed page labels preserved; Docling runs on the installed PyTorch backend (CPU by default on Linux/Windows, MPS on Apple Silicon; CUDA/ROCm optional); `needs_ocr` / `low_text` quality gates (no silent OCR guessing) |
 | **Metadata-only sources** | Zotero items with no file attachment | `status=metadata_only`: bibliographic record, reading status and the writer's Zotero notes only; no blocks, chunks or card. A file attachment that is missing on disk remains a skip, so text is never silently discarded. |
 | **Pandoc-based Markdown/Typst parser** | Draft AST & claim extraction | Exact paragraph indexing + cited key tracking into the claims ledger & `.rai/citations.json`; regex fallback when Pandoc is unavailable |
 | **Hybrid retrieval** | `search_passages` & `search_history` | SQLite FTS5 + sqlite-vec/NumPy fused with Reciprocal Rank Fusion (`1 / (60 + rank + 1)` for 1-based ranks) |
@@ -54,7 +54,7 @@ The harness checkout and writer projects are independent: rai can be installed a
 | **Typed `Provenance`** | `provenance.py` (`Origin`, `EpistemicStatus`, `VoiceOwner`) | Separates writer prose and records, project specs, primary excerpts, pipeline orientation, agent synthesis, external candidates and harness text |
 | **Hardened `llm.py`** | Structured JSON extraction/synthesis | Defensive JSON cleanup + invalid-JSON retry; transient transport errors and HTTP 408/409/425/429/500/502/503/504 retried with backoff and a 10 s connect timeout; one `_post` stops scheduling retries after its 600 s deadline and reports a read timeout rather than retrying it; a model that rejects response_format is remembered and later calls ask for JSON in the prompt; Pydantic validation, where present, is done by the caller |
 
-All chat stages (`reading`, `summarising`, `research`, `sparring`) run on OpenCode Go. Only `embedding` runs on Ollama.
+All chat stages (`reading`, `summarising`, `research`, `sparring`) run on OpenCode Go. Only `embedding` runs on Ollama. Docling's PyTorch backend is a local install choice: `uv` dependency groups install the default build (CPU on Linux/Windows, MPS on Apple Silicon), or the CUDA/ROCm build explicitly; at runtime `DOCLING_DEVICE` can force a device.
 
 ---
 
@@ -232,7 +232,7 @@ Sessions have no wrap or tidy-up ceremony. Rai keeps the whole conversation; a b
 | `zotero.py` | Read-only Zotero local desktop API & Better BibTeX key resolution |
 | `reembed.py` | Recompute every stored vector from its text after an embedding-model change |
 | `ingest.py` | Zotero and `sources-local/` ingestion, metadata-only records for Zotero items without attachments, source-role detection, Zotero annotation capture, re-embedding |
-| `extract.py` | CPU Docling / PyMuPDF / ebooklib / trafilatura extractors |
+| `extract.py` | Docling / PyMuPDF / ebooklib / trafilatura extractors |
 | `chunk.py` | Chunking for vector retrieval & larger units for reading pipelines |
 | `embed.py` | Ollama embedding client |
 | `store.py` | SQLite schema and queries for sources, source identifiers, blocks, chunks, annotations, references and notes |

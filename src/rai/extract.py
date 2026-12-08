@@ -58,14 +58,7 @@ class _Headings:
 def extract(path: Path, pdf_engine: str = "docling") -> Extracted:
     suffix = path.suffix.lower()
     if suffix in PDF_SUFFIXES:
-        if pdf_engine == "docling":
-            try:
-                result = _pdf_docling(path)
-            except ImportError:
-                result = _pdf_pymupdf(path)
-                result.detail = "docling unavailable; used PyMuPDF"
-        else:
-            result = _pdf_pymupdf(path)
+        result = _pdf_docling(path) if pdf_engine == "docling" else _pdf_pymupdf(path)
         _apply_page_labels(path, result)
         _quality_gate(result)
         return result
@@ -85,19 +78,17 @@ def _pdf_docling(path: Path) -> Extracted:
     from .config import MODEL_CACHE
 
     os.environ.setdefault("HF_HOME", str(MODEL_CACHE))  # before Docling imports
-    from docling.datamodel.accelerator_options import (
-        AcceleratorDevice,
-        AcceleratorOptions,
-    )
+    from docling.datamodel.accelerator_options import AcceleratorOptions
     from docling.datamodel.base_models import InputFormat
     from docling.datamodel.pipeline_options import PdfPipelineOptions
     from docling.document_converter import DocumentConverter, PdfFormatOption
 
     options = PdfPipelineOptions()
     options.do_ocr = False  # scanned PDFs are flagged; OCR them with OCRmyPDF
-    # Layout models run on this machine's CPU, never a local GPU. Chat runs
-    # through OpenCode Go; embeddings run on the Ollama server.
-    options.accelerator_options = AcceleratorOptions(device=AcceleratorDevice.CPU)
+    # The installed PyTorch build chooses the available backend. Construct this
+    # here, after the project's .env is loaded, so DOCLING_DEVICE is honoured;
+    # `cpu` is useful while Ollama is using the GPU.
+    options.accelerator_options = AcceleratorOptions()
     converter = DocumentConverter(
         format_options={InputFormat.PDF: PdfFormatOption(pipeline_options=options)}
     )

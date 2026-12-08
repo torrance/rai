@@ -118,9 +118,28 @@ Clone the rai repository wherever you keep programs, then install its dependenci
 
 ```bash
 cd /path/to/rai
-uv sync
+uv sync                                      # default PyTorch (CPU; MPS on Apple Silicon)
 alias rai='uv run --project /path/to/rai rai'   # add to your shell profile
 ```
+
+The default install works everywhere and installs no CUDA or ROCm libraries. To use a local GPU, choose exactly one backend instead of the plain `uv sync`:
+
+```bash
+uv sync --no-group cpu --group cuda          # NVIDIA GPU
+uv sync --no-group cpu --group rocm          # AMD GPU on Linux
+```
+
+The CUDA and ROCm groups install the matching PyTorch build so Docling can use the GPU. Keep one of `cpu`, `cuda` or `rocm` enabled: dropping all three falls back to PyPI's default torch wheel, which on Linux and Windows is a CUDA build. If you choose a GPU group, use the same flags with `uv run`, or add `--no-sync` after installing, so uv does not restore the CPU build. For example:
+
+```bash
+alias rai='uv run --project /path/to/rai --no-group cpu --group rocm rai'
+```
+
+The ROCm group is set up for the gfx1030 family (Radeon Pro W6800, RX 6800/6800 XT, RX 6900 XT) and ROCm 7.14. For another AMD GPU, change the `gfx1030` entries in `pyproject.toml`; if you move to a newer ROCm wheel, update the index URL, the `7.14.*` pins and the `triton-rocm==3.9.*` pin together.
+
+Docling picks the GPU automatically when the installed PyTorch has one. To force CPU while a GPU build is installed, for example while Ollama is using the GPU, set `DOCLING_DEVICE=cpu` in the project's `.env`. Other values are `auto` (the default), `cuda`, `cuda:N`, `mps` and `xpu`; ROCm is exposed through PyTorch's CUDA API, so `cuda` is the value for ROCm too.
+
+On older Radeon hardware, PyTorch's ROCm build may throw Triton "unsupported target" errors during PDF extraction, leaving tables incomplete. If that happens, set `TORCH_DISABLE_NATIVE_JIT=1` in the project's `.env` or your Rai env file; it sends those operations through PyTorch's standard kernels instead.
 
 rai can be installed anywhere; it is not tied to where your writing project lives.
 

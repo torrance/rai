@@ -532,6 +532,16 @@ def test_doctor_checks_every_go_stage_and_the_embedding(
     assert "ok   embedding model ollama/embedding" in out
 
 
+def test_doctor_validates_the_configured_docling_device(
+    project, monkeypatch, fake_http
+):
+    fake_http["/api/tags"] = {"models": [{"name": "qwen3-embedding:0.6b"}]}
+    monkeypatch.setenv("DOCLING_DEVICE", "rocm")
+    out = cli(project, "doctor").output
+    assert "FIX  Docling device rocm" in out
+    assert "DOCLING_DEVICE" in out
+
+
 def test_doctor_flags_a_missing_go_chat_model(project, monkeypatch, fake_http):
     fake_http["/api/tags"] = {"models": [{"name": "qwen3-embedding:0.6b"}]}
     fake_http["/v1/models"] = {"data": [{"id": "test-chat"}]}

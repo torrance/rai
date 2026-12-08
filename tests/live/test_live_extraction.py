@@ -34,7 +34,6 @@ def sample_pdf(tmp_path_factory):
 def test_docling_is_installed_and_used(sample_pdf):
     pytest.importorskip("docling", reason="run `uv sync` to install Docling")
     result = extract(sample_pdf, pdf_engine="docling")
-    assert "docling unavailable" not in result.detail
     assert result.blocks, "Docling returned no text"
     labels = {b.get("page_label") for b in result.blocks}
     assert "i" in labels and "1" in labels, f"page labels lost: {labels}"

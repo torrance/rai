@@ -14,11 +14,6 @@ dependencies = [
     "pyyaml>=6.0",
     "pymupdf>=1.24",
     "docling>=2.30",
-    # Docling's layout models run on PyTorch. These two are listed directly only
-    # so [tool.uv.sources] below can take them from PyTorch's CPU-only index:
-    # no NVIDIA/CUDA libraries are installed, and nothing runs on a local GPU.
-    "torch>=2.2.2",
-    "torchvision",
     "ebooklib>=0.18",
     "beautifulsoup4>=4.12",
     "trafilatura>=1.12",
@@ -33,14 +28,66 @@ dev = [
     "pytest>=8",
     "ruff==0.17.6",
 ]
+cpu = [
+    "torch>=2.2.2",
+    "torchvision",
+]
+cuda = [
+    "torch>=2.2.2",
+    "torchvision",
+]
+rocm = [
+    "torch>=2.2.2",
+    "torchvision",
+    # Direct requirements so the explicit ROCm index is used for the runtime
+    # packages too, not just for torch itself.
+    "rocm[libraries,device-gfx1030]==7.14.* ; sys_platform == 'linux'",
+    "rocm-sdk-core==7.14.* ; sys_platform == 'linux'",
+    "rocm-sdk-libraries==7.14.* ; sys_platform == 'linux'",
+    "rocm-sdk-device-gfx1030==7.14.* ; sys_platform == 'linux'",
+    "triton-rocm==3.9.* ; sys_platform == 'linux'",
+]
+
+[tool.uv]
+default-groups = ["dev", "cpu"]
+conflicts = [[{ group = "cpu" }, { group = "cuda" }, { group = "rocm" }]]
+# The W6800 is gfx1030. Without this, AMD's ROCm wheel installs device code for
+# every supported GPU; change this and the gfx package in the rocm group for
+# another AMD card.
+override-dependencies = ["rocm[device-gfx1030,libraries] ; sys_platform == 'linux'"]
 
 [tool.uv.sources]
-torch = [{ index = "pytorch-cpu", marker = "sys_platform != 'darwin'" }]
-torchvision = [{ index = "pytorch-cpu", marker = "sys_platform != 'darwin'" }]
+torch = [
+    { index = "pytorch-cpu", group = "cpu", marker = "sys_platform != 'darwin'" },
+    { index = "pytorch-cu132", group = "cuda", marker = "sys_platform != 'darwin'" },
+    { index = "pytorch-rocm", group = "rocm", marker = "sys_platform == 'linux'" },
+]
+torchvision = [
+    { index = "pytorch-cpu", group = "cpu", marker = "sys_platform != 'darwin'" },
+    { index = "pytorch-cu132", group = "cuda", marker = "sys_platform != 'darwin'" },
+    { index = "pytorch-rocm", group = "rocm", marker = "sys_platform == 'linux'" },
+]
+rocm = [{ index = "pytorch-rocm", marker = "sys_platform == 'linux'" }]
+rocm-sdk-core = [{ index = "pytorch-rocm", marker = "sys_platform == 'linux'" }]
+rocm-sdk-libraries = [{ index = "pytorch-rocm", marker = "sys_platform == 'linux'" }]
+rocm-sdk-device-gfx1030 = [
+    { index = "pytorch-rocm", marker = "sys_platform == 'linux'" },
+]
+triton-rocm = [{ index = "pytorch-rocm", marker = "sys_platform == 'linux'" }]
 
 [[tool.uv.index]]
 name = "pytorch-cpu"
 url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[[tool.uv.index]]
+name = "pytorch-cu132"
+url = "https://download.pytorch.org/whl/cu132"
+explicit = true
+
+[[tool.uv.index]]
+name = "pytorch-rocm"
+url = "https://download.pytorch.org/whl/rocm7.14"
 explicit = true
 
 [build-system]

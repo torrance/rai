@@ -1,7 +1,9 @@
 from pathlib import Path
 
 import pymupdf
+import pytest
 
+import rai.extract as extract_module
 from rai.chunk import make_chunks, make_units, marked_text
 from rai.extract import _plain, extract
 
@@ -39,6 +41,18 @@ def test_pdf_page_labels(tmp_path: Path):
     labels = [b["page_label"] for b in result.blocks]
     assert labels[0] == "i"
     assert "1" in labels and "2" in labels
+
+
+def test_docling_import_errors_are_not_silently_replaced(tmp_path: Path, monkeypatch):
+    path = tmp_path / "doc.pdf"
+    path.write_bytes(b"%PDF-1.4")
+
+    def fail(_path):
+        raise ImportError("no docling")
+
+    monkeypatch.setattr(extract_module, "_pdf_docling", fail)
+    with pytest.raises(ImportError):
+        extract(path, pdf_engine="docling")
 
 
 def test_chunks_cover_every_block_and_respect_size():

@@ -327,18 +327,37 @@ def doctor() -> None:
         vec_ok,
         "Use a uv-managed Python: uv python install 3.12 && uv sync",
     )
-    from importlib.metadata import distributions
+    try:
+        import torch
 
-    cuda_pkgs = sorted(
-        d.metadata["Name"]
-        for d in distributions()
-        if (d.metadata["Name"] or "").lower().startswith(("nvidia-", "onnxruntime-gpu"))
-    )
-    all_ok &= _ok(
-        "no CUDA packages installed locally",
-        not cuda_pkgs,
-        f"found {', '.join(cuda_pkgs[:4])}...; run `uv sync` to remove them",
-    )
+        hip = getattr(torch.version, "hip", None)
+        cuda = torch.version.cuda
+        backend = f"ROCm {hip}" if hip else f"CUDA {cuda}" if cuda else "CPU"
+        all_ok &= _ok(f"PyTorch {backend} build", True)
+        if hip or cuda:
+            all_ok &= _ok(
+                "PyTorch can see a GPU",
+                torch.cuda.is_available(),
+                "check the GPU driver, or install the CPU dependency group",
+            )
+    except Exception as exc:  # noqa: BLE001 - a broken torch install must not crash doctor
+        all_ok &= _ok("PyTorch loads", False, f"{exc}; run `uv sync`")
+    docling_device = os.environ.get("DOCLING_DEVICE", "").strip()
+    if docling_device:
+        try:
+            from docling.datamodel.accelerator_options import AcceleratorOptions
+            from docling.utils.accelerator_utils import decide_device
+
+            options = AcceleratorOptions()
+            selected = decide_device(options.device)
+            all_ok &= _ok(f"Docling device {docling_device} -> {selected}", True)
+        except Exception as exc:  # noqa: BLE001 - report bad device settings clearly
+            all_ok &= _ok(
+                f"Docling device {docling_device}",
+                False,
+                f"{str(exc).rstrip('. ')}; fix DOCLING_DEVICE or install "
+                "the matching backend",
+            )
     found, major, version = _opencode_info()
     if not found:
         all_ok &= _ok("opencode", False, OPENCODE_INSTALL)

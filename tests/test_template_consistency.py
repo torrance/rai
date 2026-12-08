@@ -160,18 +160,69 @@ def test_no_agent_allows_every_zotero_tool():
                 assert rule["action"] != "zotero_*", f"{path.name} allows Zotero writes"
 
 
-def test_pytorch_comes_from_the_cpu_only_index():
+def test_pytorch_backends_are_uv_dependency_groups():
     import tomllib
 
     from rai.config import HARNESS_ROOT
 
     data = tomllib.loads((HARNESS_ROOT / "pyproject.toml").read_text())
+    groups = data["dependency-groups"]
+
+    def declares(deps, package):
+        return any(
+            re.match(rf"^{re.escape(package)}(?:[<>=!~\[ ]|$)", dep) for dep in deps
+        )
+
+    for backend in ("cpu", "cuda", "rocm"):
+        assert declares(groups[backend], "torch"), backend
+        assert declares(groups[backend], "torchvision"), backend
+    for package in (
+        "rocm",
+        "rocm-sdk-core",
+        "rocm-sdk-libraries",
+        "rocm-sdk-device-gfx1030",
+        "triton-rocm",
+    ):
+        assert declares(groups["rocm"], package), package
+    assert not any(
+        declares(data["project"]["dependencies"], package)
+        for package in ("torch", "torchvision")
+    )
+
     indexes = {i["name"]: i for i in data["tool"]["uv"]["index"]}
-    assert indexes["pytorch-cpu"]["url"].endswith("/whl/cpu")
-    assert indexes["pytorch-cpu"]["explicit"] is True
+    for name, suffix in (
+        ("pytorch-cpu", "/whl/cpu"),
+        ("pytorch-cu132", "/whl/cu132"),
+        ("pytorch-rocm", "/whl/rocm7.14"),
+    ):
+        assert indexes[name]["url"].endswith(suffix), name
+        assert indexes[name]["explicit"] is True, name
+
+    sources = data["tool"]["uv"]["sources"]
     for package in ("torch", "torchvision"):
-        assert data["tool"]["uv"]["sources"][package][0]["index"] == "pytorch-cpu"
-        assert any(d.startswith(package) for d in data["project"]["dependencies"])
+        by_group = {source["group"]: source["index"] for source in sources[package]}
+        assert by_group == {
+            "cpu": "pytorch-cpu",
+            "cuda": "pytorch-cu132",
+            "rocm": "pytorch-rocm",
+        }, package
+    for package in (
+        "rocm",
+        "rocm-sdk-core",
+        "rocm-sdk-libraries",
+        "rocm-sdk-device-gfx1030",
+        "triton-rocm",
+    ):
+        assert sources[package][0]["index"] == "pytorch-rocm", package
+
+    assert data["tool"]["uv"]["default-groups"] == ["dev", "cpu"]
+    assert data["tool"]["uv"]["conflicts"] == [
+        [{"group": "cpu"}, {"group": "cuda"}, {"group": "rocm"}]
+    ]
+    assert "index-strategy" not in data["tool"]["uv"]
+    assert any(
+        "device-gfx1030" in dep for dep in data["tool"]["uv"]["override-dependencies"]
+    )
 
 
 def test_model_cache_lives_in_the_harness(monkeypatch):

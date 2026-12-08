@@ -1,12 +1,11 @@
-"""This machine runs no GPU code: embeddings run on the Ollama server.
+"""The local PyTorch build matches the backend selected at install time.
 
-Only Docling's layout models run locally, on the CPU, from a CPU-only build of
-PyTorch. Its model weights are kept inside the harness folder.
+The default dependency group installs the CPU/MPS build. The `cuda` and `rocm`
+groups opt into local GPU inference, and Docling uses the GPU automatically when
+it is visible. Its model weights are kept inside the harness folder.
 """
 
 from __future__ import annotations
-
-from importlib.metadata import distributions
 
 import pytest
 
@@ -15,23 +14,18 @@ from rai.config import MODEL_CACHE, ollama_host
 pytestmark = pytest.mark.live
 
 
-def test_no_cuda_packages_installed():
-    found = sorted(
-        d.metadata["Name"]
-        for d in distributions()
-        if (d.metadata["Name"] or "").lower().startswith(("nvidia-", "onnxruntime-gpu"))
-    )
-    assert not found, (
-        f"CUDA packages are installed: {', '.join(found)}. Run `uv sync` to remove "
-        "them (the CPU-only PyTorch index is set in pyproject.toml)."
-    )
-
-
-def test_torch_is_a_cpu_only_build():
+def test_torch_backend_is_usable():
     torch = pytest.importorskip("torch", reason="run `uv sync`")
-    assert torch.version.cuda is None, f"PyTorch is a CUDA build ({torch.__version__})"
-    assert getattr(torch.version, "hip", None) is None, "PyTorch is a ROCm build"
-    assert not torch.cuda.is_available()
+    gpu_build = (
+        torch.version.cuda is not None
+        or getattr(torch.version, "hip", None) is not None
+    )
+    if gpu_build:
+        assert torch.cuda.is_available(), (
+            f"PyTorch is a {torch.__version__} GPU build, but no GPU is visible"
+        )
+    else:
+        assert not torch.cuda.is_available()
 
 
 def test_docling_cache_is_configured_inside_the_harness(tmp_path):
@@ -52,7 +46,6 @@ def test_docling_cache_is_configured_inside_the_harness(tmp_path):
     doc.save(path)
     result = extract(path, pdf_engine="docling")
     assert result.blocks
-    assert "docling unavailable" not in result.detail, result.detail
     # The cache is created lazily, when Docling actually downloads a model;
     # this synthetic PDF may be handled without one.
 
