@@ -134,7 +134,7 @@ def test_a_read_timeout_is_not_retried(project, monkeypatch, caplog):
     monkeypatch.setattr("rai.llm.httpx.Client", Client)
     monkeypatch.setattr(llm.time, "sleep", sleeps.append)
     with caplog.at_level(logging.INFO, logger="rai.llm"):
-        with pytest.raises(llm.LLMError, match="took longer than 300 s to reply"):
+        with pytest.raises(llm.LLMError, match="took longer than 600 s to reply"):
             llm.chat(project, "s", "u", stage="reading")
     assert len(calls) == 1
     assert sleeps == []

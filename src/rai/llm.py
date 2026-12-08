@@ -37,9 +37,9 @@ log = logging.getLogger("rai.llm")
 RETRY_STATUSES = {408, 409, 425, 429, 500, 502, 503, 504}
 MAX_ATTEMPTS = 4  # 1 try + 3 retries
 BACKOFF_BASE = 2.0  # seconds: 2, 4, 8 (plus jitter)
-CHAT_READ_TIMEOUT = 300.0
+CHAT_READ_TIMEOUT = 600.0
 CHAT_TIMEOUT = httpx.Timeout(CHAT_READ_TIMEOUT, connect=10)
-CHAT_DEADLINE = 600.0  # seconds for one _post, all attempts included
+CHAT_DEADLINE = 900.0  # seconds for one _post, all attempts included
 _NO_SCHEMA: set[str] = set()
 _NO_SCHEMA_LOCK = threading.Lock()
 
