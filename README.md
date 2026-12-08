@@ -126,16 +126,28 @@ The default install works everywhere and installs no CUDA or ROCm libraries. To 
 
 ```bash
 uv sync --no-group cpu --group cuda          # NVIDIA GPU
-uv sync --no-group cpu --group rocm          # AMD GPU on Linux
+uv sync --no-group cpu --group rocm-gfx10    # Radeon RX 5000/6000, Pro W5000/W6000
+uv sync --no-group cpu --group rocm-gfx11    # Radeon RX 7000, Pro W7000, Ryzen AI 300/400
+uv sync --no-group cpu --group rocm-gfx12    # Radeon RX 9000, Pro W9000
+uv sync --no-group cpu --group rocm-gfx9     # Instinct MI
 ```
 
-The CUDA and ROCm groups install the matching PyTorch build so Docling can use the GPU. Keep one of `cpu`, `cuda` or `rocm` enabled: dropping all three falls back to PyPI's default torch wheel, which on Linux and Windows is a CUDA build. If you choose a GPU group, use the same flags with `uv run`, or add `--no-sync` after installing, so uv does not restore the CPU build. For example:
+The CUDA and ROCm groups install the matching PyTorch build so Docling can use the GPU. Keep one of `cpu`, `cuda` or a `rocm-gfx*` group enabled: dropping all of them falls back to PyPI's default torch wheel, which on Linux and Windows is a CUDA build. If you choose a GPU group, use the same flags with `uv run`, or add `--no-sync` after installing, so uv does not restore the CPU build. For example, on a Radeon RX 6000 card:
 
 ```bash
-alias rai='uv run --project /path/to/rai --no-group cpu --group rocm rai'
+alias rai='uv run --project /path/to/rai --no-group cpu --group rocm-gfx10 rai'
 ```
 
-The ROCm group is set up for the gfx1030 family (Radeon Pro W6800, RX 6800/6800 XT, RX 6900 XT) and ROCm 7.14. For another AMD GPU, change the `gfx1030` entries in `pyproject.toml`; if you move to a newer ROCm wheel, update the index URL, the `7.14.*` pins and the `triton-rocm==3.9.*` pin together.
+AMD publishes ROCm's GPU-specific device code in separate packages, so the ROCm groups are split by GPU family. Each group installs only its family's device code, not every AMD GPU's. Pick the group that matches your hardware:
+
+| Group | Hardware |
+| --- | --- |
+| `rocm-gfx10` | Radeon RX 5000/6000, Radeon Pro W5000/W6000 |
+| `rocm-gfx11` | Radeon RX 7000, Radeon Pro W7000, Ryzen AI 300/400 integrated graphics |
+| `rocm-gfx12` | Radeon RX 9000, Radeon Pro W9000 |
+| `rocm-gfx9` | AMD Instinct MI |
+
+If you are unsure, check your GPU model or run `rocminfo | grep -m1 gfx` and match the prefix: `gfx10xx` uses `rocm-gfx10`, `gfx11xx` uses `rocm-gfx11`, `gfx12xx` uses `rocm-gfx12`, and `gfx9xx` uses `rocm-gfx9`. The ROCm packages are pinned to ROCm 7.14; if you move to a newer ROCm wheel, update the index URL, the `7.14.*` pins and the `triton-rocm==3.9.*` pin together.
 
 Docling picks the GPU automatically when the installed PyTorch has one. To force CPU while a GPU build is installed, for example while Ollama is using the GPU, set `DOCLING_DEVICE=cpu` in the project's `.env`. Other values are `auto` (the default), `cuda`, `cuda:N`, `mps` and `xpu`; ROCm is exposed through PyTorch's CUDA API, so `cuda` is the value for ROCm too.
 

@@ -1,8 +1,9 @@
 """The local PyTorch build matches the backend selected at install time.
 
-The default dependency group installs the CPU/MPS build. The `cuda` and `rocm`
-groups opt into local GPU inference, and Docling uses the GPU automatically when
-it is visible. Its model weights are kept inside the harness folder.
+The default dependency group installs the CPU/MPS build. The `cuda` and
+`rocm-gfx*` groups opt into local GPU inference, and Docling uses the GPU
+automatically when it is visible. Its model weights are kept inside the harness
+folder.
 """
 
 from __future__ import annotations

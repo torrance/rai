@@ -167,23 +167,57 @@ def test_pytorch_backends_are_uv_dependency_groups():
 
     data = tomllib.loads((HARNESS_ROOT / "pyproject.toml").read_text())
     groups = data["dependency-groups"]
+    rocm_devices = {
+        "rocm-gfx10": {
+            "gfx1010",
+            "gfx1011",
+            "gfx1012",
+            "gfx1030",
+            "gfx1031",
+            "gfx1032",
+            "gfx1033",
+            "gfx1034",
+            "gfx1035",
+            "gfx1036",
+        },
+        "rocm-gfx11": {
+            "gfx1100",
+            "gfx1101",
+            "gfx1102",
+            "gfx1103",
+            "gfx1150",
+            "gfx1151",
+            "gfx1152",
+            "gfx1153",
+        },
+        "rocm-gfx12": {"gfx1200", "gfx1201", "gfx1250"},
+        "rocm-gfx9": {"gfx908", "gfx90a", "gfx942", "gfx950"},
+    }
 
     def declares(deps, package):
         return any(
             re.match(rf"^{re.escape(package)}(?:[<>=!~\[ ]|$)", dep) for dep in deps
         )
 
-    for backend in ("cpu", "cuda", "rocm"):
+    for backend in ("cpu", "cuda", *rocm_devices):
         assert declares(groups[backend], "torch"), backend
         assert declares(groups[backend], "torchvision"), backend
-    for package in (
-        "rocm",
-        "rocm-sdk-core",
-        "rocm-sdk-libraries",
-        "rocm-sdk-device-gfx1030",
-        "triton-rocm",
-    ):
-        assert declares(groups["rocm"], package), package
+    assert "rocm" not in groups
+    for group, devices in rocm_devices.items():
+        for package in ("rocm", "rocm-sdk-core", "rocm-sdk-libraries", "triton-rocm"):
+            assert declares(groups[group], package), (group, package)
+        for device in devices:
+            assert declares(groups[group], f"rocm-sdk-device-{device}"), (
+                group,
+                device,
+            )
+    declared_devices = [
+        dep.split("==", 1)[0].removeprefix("rocm-sdk-device-")
+        for group in rocm_devices
+        for dep in groups[group]
+        if dep.startswith("rocm-sdk-device-")
+    ]
+    assert sorted(declared_devices) == sorted(set().union(*rocm_devices.values()))
     assert not any(
         declares(data["project"]["dependencies"], package)
         for package in ("torch", "torchvision")
@@ -204,25 +238,30 @@ def test_pytorch_backends_are_uv_dependency_groups():
         assert by_group == {
             "cpu": "pytorch-cpu",
             "cuda": "pytorch-cu132",
-            "rocm": "pytorch-rocm",
+            **{group: "pytorch-rocm" for group in rocm_devices},
         }, package
-    for package in (
-        "rocm",
-        "rocm-sdk-core",
-        "rocm-sdk-libraries",
-        "rocm-sdk-device-gfx1030",
-        "triton-rocm",
-    ):
+    for package in ("rocm", "rocm-sdk-core", "rocm-sdk-libraries", "triton-rocm"):
         assert sources[package][0]["index"] == "pytorch-rocm", package
+    for devices in rocm_devices.values():
+        for device in devices:
+            package = f"rocm-sdk-device-{device}"
+            assert sources[package][0]["index"] == "pytorch-rocm", package
 
     assert data["tool"]["uv"]["default-groups"] == ["dev", "cpu"]
     assert data["tool"]["uv"]["conflicts"] == [
-        [{"group": "cpu"}, {"group": "cuda"}, {"group": "rocm"}]
+        [
+            {"group": "cpu"},
+            {"group": "cuda"},
+            {"group": "rocm-gfx10"},
+            {"group": "rocm-gfx11"},
+            {"group": "rocm-gfx12"},
+            {"group": "rocm-gfx9"},
+        ]
     ]
     assert "index-strategy" not in data["tool"]["uv"]
-    assert any(
-        "device-gfx1030" in dep for dep in data["tool"]["uv"]["override-dependencies"]
-    )
+    assert data["tool"]["uv"]["override-dependencies"] == [
+        "rocm[libraries] ; sys_platform == 'linux'"
+    ]
 
 
 def test_model_cache_lives_in_the_harness(monkeypatch):
