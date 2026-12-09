@@ -32,7 +32,7 @@ rai is a local research harness for long-form non-fiction. It:
                                 │ stdio MCP + instructions (.rai/brief.md)
 ┌───────────────────────────────▼──────────────────────────────────────┐
 │ 3. OpenCode 2 Runtime                                                │
-│    Primary agents: peer ([models].research) | critic ([models].sparring)│
+│    Primary agents: peer ([agents].peer) | critic ([agents].critic)   │
 │    Subagents: disabled globally                                      │
 │    MCP servers: rai (with internal deep_read on reading), zotero, papers│
 └──────────────────────────────────────────────────────────────────────┘
@@ -52,9 +52,10 @@ The harness checkout and writer projects are independent: rai can be installed a
 | **Hybrid retrieval** | `search_passages` & `search_history` | SQLite FTS5 + sqlite-vec/NumPy fused with Reciprocal Rank Fusion (`1 / (60 + rank + 1)` for 1-based ranks) |
 | **`verify_quote`** | Exact, elided, & RapidFuzz quote check | Normalizes NFKC/hyphens/dashes; returns `exact | near | elsewhere | not_found` |
 | **Typed `Provenance`** | `provenance.py` (`Origin`, `EpistemicStatus`, `VoiceOwner`) | Separates writer prose and records, project specs, primary excerpts, pipeline orientation, agent synthesis, external candidates and harness text |
-| **Hardened `llm.py`** | Structured JSON extraction/synthesis | Defensive JSON cleanup + invalid-JSON retry; transient transport errors and HTTP 408/409/425/429/500/502/503/504 retried with backoff and a 10 s connect timeout; one `_post` waits up to 600 s for a reply, stops scheduling retries after its 900 s deadline, and reports a read timeout rather than retrying it; a model that rejects response_format is remembered and later calls ask for JSON in the prompt; Pydantic validation, where present, is done by the caller |
+| **Provider layer (`providers.py`)** | Transport for rai's own model calls | `opencode-go`, `opencode` (Console) and `ollama` behind one `Provider` interface: endpoint, credentials, headers, model list and embeddings. OpenAI chat payloads and retries stay in `llm.py`; batching and normalisation stay in `embed.py` |
+| **Hardened `llm.py`** | Structured JSON extraction/synthesis | Provider-resolved OpenAI-compatible chat; defensive JSON cleanup + invalid-JSON retry; transient transport errors and HTTP 408/409/425/429/500/502/503/504 retried with backoff and a 10 s connect timeout; one `_post` waits up to 600 s for a reply, stops scheduling retries after its 900 s deadline, and reports a read timeout rather than retrying it; a model that rejects response_format is remembered and later calls ask for JSON in the prompt; Pydantic validation, where present, is done by the caller |
 
-All chat stages (`reading`, `summarising`, `research`, `sparring`) run on OpenCode Go. Only `embedding` runs on Ollama. Docling's PyTorch backend is a local install choice: `uv` dependency groups install the default build (CPU on Linux/Windows, MPS on Apple Silicon), or the CUDA build explicitly. ROCm is split into `rocm-gfx10`, `rocm-gfx11`, `rocm-gfx12` and `rocm-gfx9` so an install carries only its GPU family's device code. At runtime `DOCLING_DEVICE` can force a device.
+Rai's chat stages (`reading`, `summarising`) name a provider in `[models]`: OpenCode Go, OpenCode Console or Ollama. `embedding` names one too, but is policy-restricted to Ollama for now. The default is Go for chat and Ollama for embeddings; the provider interface can carry other embedding adapters later. Docling's PyTorch backend is a local install choice: `uv` dependency groups install the default build (CPU on Linux/Windows, MPS on Apple Silicon), or the CUDA build explicitly. ROCm is split into `rocm-gfx10`, `rocm-gfx11`, `rocm-gfx12` and `rocm-gfx9` so an install carries only its GPU family's device code. At runtime `DOCLING_DEVICE` can force a device.
 
 ---
 
@@ -63,7 +64,7 @@ All chat stages (`reading`, `summarising`, `research`, `sparring`) run on OpenCo
 v2 eliminates Markdown-as-database round-tripping:
 
 - **Canonical truth** lives in `.rai/cards/<cite_key>.json`, `.rai/sources/<cite_key>.json`, `.rai/corpus/map.json`, `.rai/manuscript/<chapter>.json`, `.rai/manuscript/map.json`, the append-only ledgers and history under `.rai/ledger/` (which also hold the claims; `.rai/claims.md` is a rendered view), and SQLite `library.db` for derived indexes.
-- **`staleness`** compares source hashes, stage model identifiers, per-artefact prompt version (a hash of just the prompts that artefact is built from, `llm.ARTEFACT_PROMPTS`; the global `PROMPT_VERSION` is a manual "rebuild everything" epoch), and upstream JSON hashes directly.
+- **`staleness`** compares source hashes, stage model identifiers (`provider/model`, so moving a stage to another provider invalidates its artefacts), per-artefact prompt version (a hash of just the prompts that artefact is built from, `llm.ARTEFACT_PROMPTS`; the global `PROMPT_VERSION` is a manual "rebuild everything" epoch), and upstream JSON hashes directly. Chat agent models are not staleness inputs: they only affect generated OpenCode files.
 - **Markdown renders** (`.rai/cards/<cite_key>.md`, `.rai/sources/<cite_key>.md`, `.rai/corpus/map.md`, `reports/reading-list.md`, etc.) are strictly derived views for human reading or MCP string display—never parsed back into state.
 
 ---
@@ -179,11 +180,11 @@ Every pipeline and deep-reading prompt begins with three explicit structural sec
 
 Instead of juggling a separate OpenCode reader subagent, v2 runs only **two primary OpenCode agents** (`opencode.jsonc` denies `subagent: *`):
 
-- **`peer`** (`mode: primary`, `model: [models].research`, default):
+- **`peer`** (`mode: primary`, `model: [agents].peer`, default):
   - Read/write access to `reports/plans/**`, `reports/research/**`, and candidate additions the writer has answered about, but instructed to write reports and add candidates only when the writer explicitly asks, agrees or answers. Can search and read the conversation history (`list_sessions`, `search_history`, `read_history`); asks before editing `project.md`.
   - Denied `edit drafts/**` (last `edit` rule) and `rai_raise_objections`.
   - Instructed to remain in the library and the conversation history unless explicitly asked to search outside (`websearch`, `papers_search_papers`, `trace_citations`).
-- **`critic`** (`mode: primary`, `model: [models].sparring`):
+- **`critic`** (`mode: primary`, `model: [agents].critic`):
   - Full adversarial draft critique: raises objections (`rai_raise_objections`), logs writer resolutions, runs web/paper/candidate checks for counter-evidence, and writes feedback only in `reports/feedback/**` when the writer asks or agrees.
   - Reads the writer's records and the conversation history (`read_notes`, `list_sessions`, `search_history`, `read_history`), and records the writer's decisions, objection dispositions, reading status, candidate decisions and library-match judgements when they state them; denied `update_claim` and `edit drafts/**`.
 - **Internal `deep_read` (`src/rai/deep_read.py`, MCP `rai_deep_read`)**:
@@ -226,11 +227,12 @@ Sessions have no wrap or tidy-up ceremony. Rai keeps the whole conversation; a b
 
 | Module | Responsibility |
 | --- | --- |
-| `config.py` | Built-in defaults, one `rai.toml` loader, project/global env handling, `ModelRef` parsing, `PROMPT_VERSION = "5"` |
+| `config.py` | Built-in defaults, one `rai.toml` loader, project/global env handling, internal/agent `ModelRef` parsing, `PROMPT_VERSION = "5"` |
 | `refs.py` | Canonical DOI/OpenAlex/ISBN/URL reference keys shared by candidates and records; ISBN-10/13 validation and conversion |
 | `logs.py` | Rotating project log files and quiet HTTP client logging |
 | `provenance.py` | `Origin`, `EpistemicStatus`, `VoiceOwner`, `Provenance`, `ToolResult[T]`, XML helpers |
-| `llm.py` | OpenCode Go HTTP client, transient-failure retries with backoff, a 600 s read timeout and a 900 s per-call deadline, read timeouts reported rather than retried, per-model response_format memoization, defensive JSON extraction, invalid-JSON retry |
+| `providers.py` | Provider registry and transport adapters for rai's own model calls: OpenCode Go, OpenCode Console and Ollama; chat and embedding capabilities, credentials, model lists, shared OpenCode key |
+| `llm.py` | Provider-resolved OpenAI-compatible chat, transient-failure retries with backoff, a 600 s read timeout and a 900 s per-call deadline, read timeouts reported rather than retried, per-model response_format memoization, defensive JSON extraction, invalid-JSON retry |
 | `cli.py` | Typer CLI (`new`, `doctor`, `config`, `sync`, `ingest`, `cards`, `map`, `manuscript`, `brief`, `refresh`, `status`, `check`, `show`, `inspect`, `history`, `refs`, `audit`, `open`, `selftest`, `serve`) |
 | `server.py` | FastMCP stdio server exposing reading, search, history and candidate tools; structured results use `ToolResult` envelopes |
 | `deep_read.py` | Internal `[models].reading` synthesis engine for library sources and long external candidates |
@@ -241,7 +243,7 @@ Sessions have no wrap or tidy-up ceremony. Rai keeps the whole conversation; a b
 | `ingest.py` | Zotero and `sources-local/` ingestion, metadata-only records for Zotero items without attachments, source-role detection, Zotero annotation capture, re-embedding |
 | `extract.py` | Docling / PyMuPDF / ebooklib / trafilatura extractors |
 | `chunk.py` | Chunking for vector retrieval & larger units for reading pipelines |
-| `embed.py` | Ollama embedding client |
+| `embed.py` | Embedding facade: batching, timeouts, normalisation and dimension checks, delegated to the configured provider (Ollama today) |
 | `store.py` | SQLite schema and queries for sources, source identifiers, blocks, chunks, annotations, references and notes |
 | `search.py` | Hybrid RRF search, location parser (`p.`, `ch. para`, headings, `toc`), `read_location` |
 | `verify.py` | Verbatim, elided, & RapidFuzz quote verifier |
@@ -257,14 +259,39 @@ Sessions have no wrap or tidy-up ceremony. Rai keeps the whole conversation; a b
 | `pairings.py` | Deterministic co-citation graph across claims and reports |
 | `check.py` | CLI quote-verification auditor over reports and source cards |
 | `audit.py` | Provenance audit behind `rai audit`, with each record's turn link |
-| `render.py` | Project template renderer (`opencode.jsonc`, agent frontmatter, hook) and three-way `rai sync` |
+| `render.py` | Project template renderer (`opencode.jsonc`, agent frontmatter, hook) and three-way `rai sync`; writes the `[agents]` model refs |
 | `status.py` | Project health diagnostics (staleness, OCR flags, history state) |
 | `refresh_plan.py` | The rebuild-and-cost plan behind `rai refresh --dry-run` |
-| `opencode_sessions.py` | OpenCode's session list and export through its CLI (never its database) |
+| `opencode_sessions.py` | OpenCode's session list/export and model catalogue through its CLI (never its database) |
 | `usage.py` | The tool-usage log and its per-session summary for `rai status` |
 | `jsonc.py` | JSON-with-comments parser for `opencode.jsonc` |
 
 ---
+
+## Model providers and agent models
+
+Rai resolves `[models]` itself. A reference is `provider/model`, and a bare name means
+Ollama. `providers.py` is the only module that knows endpoints and credentials:
+
+- `opencode-go`: OpenCode Go, the subscription gateway.
+- `opencode`: OpenCode Console, the pay-as-you-go gateway.
+- `ollama`: the configured Ollama host.
+
+Both OpenCode adapters share `OPENCODE_API_KEY` (falling back to
+`OPENCODE_GO_API_KEY`); the provider name chooses which plan is billed. Ollama needs
+no key. `Provider.supports_chat` and `supports_embed` describe what rai's adapter can
+do: OpenCode is chat-only here, Ollama does both. `[models] embedding` is additionally
+policy-restricted to Ollama (`EMBEDDING_PROVIDERS`), even though the OpenCode APIs
+also expose embedding endpoints; adding that adapter is a later change.
+
+`[agents] peer` and `[agents] critic` are opaque OpenCode references: any
+`provider/model[#variant]` OpenCode can reach, including third-party providers and
+model IDs with extra slashes. Rai never calls these models itself. `render.py` writes
+the full reference into the agent frontmatter and Peer's base reference into the
+root `opencode.jsonc` model (OpenCode's root model does not retain a variant). Peer
+remains the starting agent. When run in a project with OpenCode 2 available,
+`rai doctor` validates both references against `opencode models`; otherwise it notes
+that the check was skipped. Agent models are not staleness inputs.
 
 ## Project state
 

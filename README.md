@@ -93,7 +93,7 @@ Inside OpenCode the agents can only do what rai allows. Both can search and read
 
 ## Setting up
 
-You do this once per machine. rai splits heavy work (computing search embeddings) from the rest. All chat stages run through OpenCode Go; the embeddings model runs on Ollama. The machine you write on needs OpenCode, Zotero, Pandoc and a few small tools; the embeddings model can run on the same machine or on a more powerful one you can reach over the network.
+You do this once per machine. rai splits heavy work (computing search embeddings) from the rest. Its reading and summarising calls default to OpenCode Go; you can choose OpenCode Go, OpenCode Console or Ollama for them in `rai.toml`. Search embeddings use Ollama. The Peer and Critic chat agents use whatever model OpenCode has access to. The machine you write on needs OpenCode, Zotero, Pandoc and a few small tools; the embedding model can run on the same machine or on a more powerful one you can reach over the network.
 
 ### 1. System tools
 
@@ -104,13 +104,13 @@ curl -LsSf https://astral.sh/uv/install.sh | sh
 
 ### 2. Ollama (for search embeddings)
 
-Ollama is a program that runs AI models on a computer you control. rai uses it only for search embeddings: it turns passages into the numeric "meaning fingerprints" that make search-by-meaning work. Install it on this machine or on a more powerful one, then:
+Ollama is a program that runs AI models on a computer you control. rai uses it by default for search embeddings: it turns passages into the numeric "meaning fingerprints" that make search-by-meaning work. Install it on this machine or on a more powerful one, then:
 
 ```bash
 ollama pull qwen3-embedding:8b-q4_K_M
 ```
 
-If Ollama runs on another machine, point rai at it with `[ollama] host` (for example through an SSH port forward: `ssh -N -L 11435:127.0.0.1:11434 you@ollama-server`). Ollama is not used for chat; the chat models run through OpenCode Go.
+If Ollama runs on another machine, point rai at it with `[ollama] host` (for example through an SSH port forward: `ssh -N -L 11435:127.0.0.1:11434 you@ollama-server`). You can also use an Ollama chat model for rai's own reading and summarising stages by naming it in `rai.toml`; the Peer and Critic agents use whatever model OpenCode has.
 
 ### 3. rai itself
 
@@ -170,7 +170,7 @@ chmod 600 "$config_home/rai/env"
 
 | Variable | What it is for |
 | --- | --- |
-| `OPENCODE_API_KEY` (or `OPENCODE_GO_API_KEY`) | The OpenCode Go models rai and the agents use |
+| `OPENCODE_API_KEY` (or `OPENCODE_GO_API_KEY`) | rai's OpenCode Go and OpenCode Console calls. OpenCode authenticates the chat agents itself; for `opencode` or `opencode-go` agents it can also use this key from the environment, while third-party agent providers need their own OpenCode connection |
 | `TINYFISH_API_KEY` | Web search, when you ask an agent to look outside the library |
 | `OPENALEX_API_KEY` | Looking up works and following citations in the OpenAlex scholarly database |
 | `UNPAYWALL_EMAIL` | Finding legal open-access full texts of candidate works |
@@ -188,7 +188,7 @@ Install OpenCode **version 2** (`npm install -g @opencode/cli`, or the installer
 ## Checking your setup
 
 ```bash
-rai doctor                         # checks OpenCode Go models and key, Ollama embeddings, Pandoc, OpenCode and, in a project, Zotero and project-file drift
+rai doctor                         # checks configured model providers and keys, Ollama, Pandoc, OpenCode and, in a project, Zotero, agent models and project-file drift
 rai config                         # shows every setting in force and whether rai.toml overrides it
 rai selftest                       # tries your real services end to end
 rai --project /path/to/my-essay selftest --slow --agents    # also runs a real pipeline and real agent sessions
@@ -202,22 +202,37 @@ rai --project /path/to/my-essay selftest --slow --agents    # also runs a real p
 
 rai has built-in defaults. Each project has one `rai.toml`; a setting left out of it uses the built-in default, so you only write what differs. Run `rai config` to see every setting in force, including the built-in defaults and the values `rai.toml` overrides.
 
-Secrets never go in `rai.toml`. They live in two files: a project's `.env` and the user-level `env` file. They are found with this priority: your shell's environment, then the project's `.env`, then `${XDG_CONFIG_HOME:-$HOME/.config}/rai/env`. rai does not read `.env` files from a project's parent folder or from the rai installation. Two non-secret environment overrides exist: `RAI_OLLAMA_HOST` changes the Ollama embedding host, and `RAI_LOG_NAME` changes the log file name (the post-commit hook uses it for `hook.log`).
+Secrets never go in `rai.toml`. They live in two files: a project's `.env` and the user-level `env` file. They are found with this priority: your shell's environment, then the project's `.env`, then `${XDG_CONFIG_HOME:-$HOME/.config}/rai/env`. rai does not read `.env` files from a project's parent folder or from the rai installation. Two non-secret environment overrides exist: `RAI_OLLAMA_HOST` changes the Ollama host, and `RAI_LOG_NAME` changes the log file name (the post-commit hook uses it for `hook.log`).
 
 ### The models
 
-rai uses a separate model for each job, so you can spend where it matters. All chat stages use OpenCode Go, written `opencode-go/model`. The embedding model runs on Ollama, written `ollama/model`.
+rai asks two different sets of models for help, configured separately.
+
+**Models rai calls itself** live in `[models]`. A value is `provider/model`, or a bare Ollama model name:
+
+- `opencode-go/...` — your OpenCode Go subscription.
+- `opencode/...` — OpenCode Console, the pay-as-you-go gateway.
+- `ollama/...` — a model on your Ollama server. A bare name such as `qwen3.6:27b` is shorthand for `ollama/qwen3.6:27b`.
+
+Both OpenCode providers use the same `OPENCODE_API_KEY`; the provider name decides which plan is billed. Ollama needs no key. OpenCode Console's free-tier models work only inside OpenCode, so use a paid Console model, Go, or Ollama for rai's own calls.
 
 | Setting | Default | What it does |
 | --- | --- | --- |
 | `[models] reading` | `opencode-go/deepseek-v4.1-flash` | Reads your sources when building source cards, and does the bounded "deep reads" Peer or Critic asks for |
 | `[models] summarising` | `opencode-go/deepseek-v4.1-flash` | Writes the combined card, relevance notes, the corpus and manuscript maps, and the session digests |
-| `[models] research` | `opencode-go/deepseek-v4.1-flash` | The model behind **Peer** |
-| `[models] sparring` | `opencode-go/gemini-4-argon` | The model behind **Critic** |
 | `[models] embedding` | `ollama/qwen3-embedding:8b-q4_K_M` | Turns passages into searchable meaning fingerprints (`embedding_dims = 4096`) |
-| `[ollama] host` | `http://127.0.0.1:11434` | Where rai finds Ollama for embeddings |
+| `[ollama] host` | `http://127.0.0.1:11434` | Where rai reaches Ollama |
 
-If you change `research`, `sparring`, the `[opencode]` or `[scout]` sections, run `rai sync` so the project's OpenCode files follow (see [below](#what-rai-sync-does)). If you change the embedding model or `embedding_dims`, run `rai reembed`: it recomputes every vector (the library, its cards and the conversation history) from text rai already holds, without re-reading any source.
+Embeddings currently use Ollama only. If you change the embedding model or `embedding_dims`, run `rai reembed`: it recomputes every vector (the library, its cards and the conversation history) from text rai already holds, without re-reading any source.
+
+**Models for the chat agents** live in `[agents]`. Write any model OpenCode can reach: `opencode-go/...`, `opencode/...`, `ollama/...`, or a third-party provider such as `anthropic/...`. Add `#variant` if the model publishes one. The provider must be connected in OpenCode first. For an agent, `ollama/...` means OpenCode's own Ollama provider, not rai's `[ollama] host`; configure that provider in OpenCode.
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| `[agents] peer` | `opencode-go/deepseek-v4.1-flash` | The model behind **Peer** |
+| `[agents] critic` | `opencode-go/gemini-4-argon` | The model behind **Critic** |
+
+If you change `[agents]`, the `[opencode]` or `[scout]` sections, run `rai sync` so the project's OpenCode files follow (see [below](#what-rai-sync-does)). `rai doctor` checks both agent models against `opencode models`. If you change `[models] reading` or `summarising`, rai notices the new model and rebuilds the affected cards, maps and digests on the next `rai refresh`.
 
 Other settings you may meet: `[scout] paper_sources` (which scholarly databases the paper search may use; the default leaves out science and computing sources that crowd out social science and humanities results), and `[limits]` (for example `deep_read_max_units`, how many chapters of a book one deep read may open, default 3; and `unit_read_workers`, how many unit reads may run at once in card builds and deep reads, default 4).
 
@@ -232,7 +247,7 @@ Every project has one `rai.toml`, written by `rai new`. It contains the project'
   - `data_dir` and `api`: where Zotero keeps its files (default `~/Zotero`) and its local address. You rarely change these.
   - `annotations`: whether rai also reads your highlights and notes from Zotero (default `true`).
 - `[drafts]`: `dir`, where your drafts are (default `drafts`). Leave it as it is unless you also change the agents' permissions.
-- Optional overrides, commented out in the file: `[models]`, `[ollama]`, `[opencode]`, `[scout]` and `[limits]`. Uncomment only what this project needs; anything left commented follows rai's built-in default. Settings are per project: another project needs its own copy of an override.
+- Optional overrides, commented out in the file: `[models]`, `[agents]`, `[ollama]`, `[opencode]`, `[scout]` and `[limits]`. Uncomment only what this project needs; anything left commented follows rai's built-in default. Settings are per project: another project needs its own copy of an override.
 
 ### What `rai sync` does
 
@@ -539,7 +554,9 @@ You will use a handful of these constantly and the rest rarely. Commands that ru
 
 ## Troubleshooting
 
-- **Run `rai doctor` first.** It checks the OpenCode Go key and models, Ollama embeddings, Pandoc, OpenCode and, when run in a project, Zotero and whether the project files are up to date, and says what to fix.
+- **Run `rai doctor` first.** It checks the configured model providers and keys, Ollama, Pandoc, OpenCode and, when run in a project, Zotero, the Peer and Critic models and whether the project files are up to date, and says what to fix.
+- **An agent model is rejected or an agent stops answering.** The provider behind `[agents] peer` or `critic` is not connected in OpenCode, or the model ID is wrong. Run `opencode models` to see what OpenCode can reach, fix `rai.toml`, then run `rai sync`.
+- **An OpenCode Console free model fails in `rai refresh` or another command that uses the reading or summarising model.** Free-tier Console models only work inside OpenCode. Use a paid Console model, OpenCode Go, or Ollama for rai's own stages.
 - **A source is flagged "needs OCR" / "low text".** The PDF has no readable text. Run `ocrmypdf in.pdf out.pdf`, re-attach the result in Zotero, and run `rai ingest`.
 - **`rai status` says something is out of date.** Run `rai refresh`. Use `rai refresh --dry-run` first if you want to see the cost.
 - **A commit's background refresh seems not to have run.** Check `.rai/logs/hook.log` for Python logs and `.rai/logs/hook.out` for command output; run `rai sync` if the hook is out of date.
