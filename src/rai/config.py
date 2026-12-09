@@ -50,6 +50,14 @@ def global_env_file() -> Path:
     return config_home / "rai" / "env"
 
 
+def env_hint(project: Project | None = None) -> str:
+    """Where a missing secret can be set, for error messages."""
+    paths = [str(global_env_file())]
+    if project is not None:
+        paths.insert(0, str(project.root / ".env"))
+    return " or ".join(paths) + ", or your shell environment"
+
+
 def _parse_env_file(path: Path) -> Iterator[tuple[str, str]]:
     if not path.is_file():
         return

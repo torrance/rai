@@ -508,6 +508,25 @@ def test_doctor_lists_what_the_server_has_when_a_name_is_missing(
     assert "rai ignores it" in out
 
 
+def test_doctor_reports_a_missing_opencode_key_once(project, fake_http):
+    out = cli(project, "doctor").output
+    assert out.count("OpenCode Go key set") == 1
+    assert "OpenCode Go model list" not in out
+
+
+def test_doctor_accepts_an_ollama_model_named_without_its_latest_tag(
+    project, fake_http
+):
+    add_to_rai_toml(project, '[models]\nreading = "ollama/llama3"\n')
+    fake_http["/api/tags"] = {
+        "models": [
+            {"name": "llama3:latest"},
+            {"name": "qwen3-embedding:0.6b"},
+        ]
+    }
+    assert "ok   reading model ollama/llama3" in cli(project, "doctor").output
+
+
 def test_doctor_flags_project_files_that_lag_the_settings(
     project, monkeypatch, fake_http
 ):
@@ -657,6 +676,7 @@ def test_doctor_outside_a_project_uses_the_builtin_defaults(
     monkeypatch.chdir(tmp_path)
     out = runner.invoke(app, ["doctor"]).output
     assert "Using rai's built-in defaults" in out
+    assert "project's .env" not in out
 
 
 def test_serve_reports_a_bad_setting_plainly_instead_of_crashing(project):

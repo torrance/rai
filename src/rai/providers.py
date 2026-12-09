@@ -12,6 +12,7 @@ OpenCode and may name any provider OpenCode can reach.
 
 from __future__ import annotations
 
+import difflib
 import hashlib
 import os
 from collections.abc import Sequence
@@ -22,7 +23,7 @@ import httpx
 from .config import (
     ModelRef,
     Project,
-    global_env_file,
+    env_hint,
     ollama_host,
 )
 
@@ -59,7 +60,7 @@ class Provider:
     supports_embed: bool = False
     key_envs: tuple[str, ...] = ()
 
-    def api_key(self) -> str:
+    def api_key(self, project: Project | None = None) -> str:
         return ""
 
     def endpoint_id(self, project: Project) -> str:
@@ -77,22 +78,30 @@ class Provider:
 
     def list_models(self, project: Project) -> set[str]:
         url = self.models_url(project)
+        # The stage string only seeds the OpenCode session header; "models" is
+        # not a real stage.
+        headers = self.headers(project, "models")
         try:
-            response = httpx.get(
-                url,
-                headers=self.headers(project, "models"),
-                timeout=MODEL_LIST_TIMEOUT,
-            )
+            response = httpx.get(url, headers=headers, timeout=MODEL_LIST_TIMEOUT)
             response.raise_for_status()
             data = response.json()
-        except ProviderError:
-            raise
         except (httpx.HTTPError, ValueError) as exc:
             raise ProviderError(f"could not read {url}: {exc}") from exc
         return self._parse_models(data, url)
 
     def _parse_models(self, data: Any, url: str) -> set[str]:
         raise ProviderError(f"{self.label} returned an unexpected model list.")
+
+    def unreachable_hint(self, exc: ProviderError) -> str:
+        """What `rai doctor` says when the model list cannot be read."""
+        return str(exc)
+
+    def missing_model_hint(self, stage: str, ref: ModelRef, available: set[str]) -> str:
+        """What `rai doctor` says when a configured model is not in the list."""
+        return (
+            "check the model ID; the provider's /v1/models list shows what this "
+            "key can call (`opencode models` shows what OpenCode can reach)"
+        )
 
     def embed(
         self,
@@ -112,14 +121,14 @@ class _OpenCodeProvider(Provider):
     supports_chat = True
     key_envs = OPENCODE_API_KEY_ENVS
 
-    def api_key(self) -> str:
+    def api_key(self, project: Project | None = None) -> str:
         key = opencode_key()
         if key:
             return key
         names = " or ".join(self.key_envs)
         raise ProviderError(
-            f"{names} is not set, but {self.label} is configured. Add it to "
-            f"the project's .env, {global_env_file()}, or your shell environment."
+            f"{names} is not set, but {self.label} is configured. "
+            f"Add it to {env_hint(project)}."
         )
 
     def chat_url(self, project: Project) -> str:
@@ -131,7 +140,7 @@ class _OpenCodeProvider(Provider):
     def headers(self, project: Project, stage: str) -> dict[str, str]:
         digest = hashlib.sha1(f"{project.root}:{stage}".encode()).hexdigest()[:16]
         return {
-            "Authorization": f"Bearer {self.api_key()}",
+            "Authorization": f"Bearer {self.api_key(project)}",
             "User-Agent": "rai/0.1",
             "x-opencode-session": f"ses_rai_{digest}",
         }
@@ -183,11 +192,30 @@ class OllamaProvider(Provider):
         rows = data.get("models")
         if not isinstance(rows, list):
             raise ProviderError("Ollama returned no model list.")
-        return {
+        names = {
             str(row["name"])
             for row in rows
             if isinstance(row, dict) and row.get("name")
         }
+        # `ollama list` shows `llama3:latest`; `llama3` means the same model.
+        return names | {
+            name.removesuffix(":latest") for name in names if name.endswith(":latest")
+        }
+
+    def unreachable_hint(self, exc: ProviderError) -> str:
+        return (
+            "Start it, or check your port forward and [ollama] host in rai.toml"
+            f"\n     {exc}"
+        )
+
+    def missing_model_hint(self, stage: str, ref: ModelRef, available: set[str]) -> str:
+        fix = f"ollama pull {ref.model}"
+        if available:
+            fix += "\n     the server has: " + ", ".join(sorted(available))
+            close = difflib.get_close_matches(ref.model, sorted(available), n=1)
+            if close:
+                fix += f"\n     closest: {close[0]}"
+        return fix + f"\n     or fix [models] {stage} in rai.toml"
 
     def embed(
         self,

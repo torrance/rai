@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import difflib
 import logging
 import os
 import re
@@ -22,7 +21,7 @@ from .config import (
     ModelRef,
     Project,
     describe,
-    global_env_file,
+    env_hint,
     load_defaults,
     load_project,
     ollama_host,
@@ -175,13 +174,6 @@ def _ok(label: str, good: bool, fix: str = "") -> bool:
     return good
 
 
-def _env_hint(project: Project | None) -> str:
-    paths = [str(global_env_file())]
-    if project is not None:
-        paths.insert(0, str(project.root / ".env"))
-    return " or ".join(paths) + ", or your shell environment"
-
-
 @app.command()
 def doctor() -> None:
     """Check every dependency and say what to fix."""
@@ -230,41 +222,29 @@ def doctor() -> None:
         provider, stages = by_provider[name]
         if provider.key_envs:
             try:
-                key = provider.api_key()
+                key = provider.api_key(project)
             except ProviderError:
                 key = ""
             all_ok &= _ok(
                 f"{provider.label} key set",
                 bool(key),
-                f"Add {' or '.join(provider.key_envs)} to {_env_hint(project)}",
+                f"Add {' or '.join(provider.key_envs)} to {env_hint(project)}",
             )
+            if not key:
+                continue  # the model list cannot be read; the line above says why
         try:
             available = provider.list_models(settings)
         except ProviderError as exc:
-            fix = str(exc)
-            if provider.name == "ollama":
-                fix = (
-                    "Start it, or check your port forward and [ollama] host in "
-                    f"rai.toml\n     {exc}"
-                )
-            all_ok &= _ok(f"{provider.label} model list", False, fix)
+            all_ok &= _ok(
+                f"{provider.label} model list", False, provider.unreachable_hint(exc)
+            )
             continue
         for stage, ref in stages:
-            if provider.name == "ollama":
-                fix = f"ollama pull {ref.model}"
-                if available:
-                    fix += "\n     the server has: " + ", ".join(sorted(available))
-                    close = difflib.get_close_matches(ref.model, sorted(available), n=1)
-                    if close:
-                        fix += f"\n     closest: {close[0]}"
-                fix += f"\n     or fix [models] {stage} in rai.toml"
-            else:
-                fix = (
-                    "check the model ID; the provider's /v1/models list shows what "
-                    "this key can call (`opencode models` shows what OpenCode can "
-                    "reach)"
-                )
-            all_ok &= _ok(f"{stage} model {ref}", ref.model in available, fix)
+            all_ok &= _ok(
+                f"{stage} model {ref}",
+                ref.model in available,
+                provider.missing_model_hint(stage, ref, available),
+            )
     from .zotero import Zotero
 
     if project:
@@ -384,12 +364,12 @@ def doctor() -> None:
         ("git", "sudo apt install git"),
     ):
         all_ok &= _ok(tool, bool(shutil.which(tool)), fix)
-    env_hint = _env_hint(project)
+    hint = env_hint(project)
     for key in ("TINYFISH_API_KEY", "OPENALEX_API_KEY", "UNPAYWALL_EMAIL"):
         all_ok &= _ok(
             f"{key} set",
             bool(os.environ.get(key)),
-            f"Add {key} to {env_hint}",
+            f"Add {key} to {hint}",
         )
     if not project:
         say("(Run inside a project, or pass --project, to check Zotero too.)")
