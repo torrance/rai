@@ -30,13 +30,6 @@ def _fill(template: str, **values: str) -> str:
     return template
 
 
-# Bulk work (ingest, re-embedding) is slow and the writer is waiting at a terminal, so
-# it is allowed to be. Interactive calls (a search, a note index) sit inside an
-# agent's tool call, so they are not: a stalled connection, for example an SSH
-# tunnel whose far end has gone quiet, must fail in a minute or two rather than hold
-# the call until OpenCode's execution limit. 90 s of read allows for Ollama loading a
-# cold model.
-#
 # When each embedding endpoint last failed (monotonic seconds). A dead service is
 # waited on once, not once per call: for RETRY_SECONDS after a failure, interactive
 # calls (a search, a note index sync inside an agent's tool call) fail at once instead

@@ -32,6 +32,13 @@ OPENCODE_BASE_URL = "https://opencode.ai/inference"
 OPENCODE_GO_BASE_URL = f"{OPENCODE_BASE_URL}/go"
 
 MODEL_LIST_TIMEOUT = httpx.Timeout(connect=10, read=15, write=10, pool=10)
+
+# Bulk work (ingest, re-embedding) is slow and the writer is waiting at a terminal, so
+# it is allowed to be. Interactive calls (a search, a note index) sit inside an
+# agent's tool call, so they are not: a stalled connection, for example an SSH
+# tunnel whose far end has gone quiet, must fail in a minute or two rather than hold
+# the call until OpenCode's execution limit. 90 s of read allows for Ollama loading a
+# cold model.
 EMBED_BULK_TIMEOUT = httpx.Timeout(connect=10, read=600, write=60, pool=10)
 EMBED_INTERACTIVE_TIMEOUT = httpx.Timeout(connect=5, read=90, write=30, pool=5)
 
@@ -50,7 +57,14 @@ def opencode_key() -> str:
 
 
 class Provider:
-    """One way of reaching a model provider."""
+    """One way of reaching a model provider.
+
+    A chat provider sets ``name``, ``label``, ``supports_chat``, ``chat_url``,
+    ``models_url`` and ``headers`` (plus ``key_envs`` when it needs a key), and
+    implements ``_parse_models``. An embedding provider also sets
+    ``supports_embed`` and implements ``embed``. The base implementations of
+    unused operations raise ``ProviderError``.
+    """
 
     name: str = ""
     label: str = ""
