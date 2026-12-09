@@ -1,4 +1,4 @@
-"""Embeddings through Ollama.
+"""Embeddings through the configured provider.
 
 Ollama adds no prompt template to embedding requests, and many embedding models
 expect one (Qwen's want an instruction before queries, never before documents).
@@ -10,10 +10,14 @@ from __future__ import annotations
 import time
 from collections.abc import Sequence
 
-import httpx
 import numpy as np
 
-from .config import Project, ollama_host, parse_ref
+from .config import Project, parse_ref
+from .providers import (
+    EMBEDDING_PROVIDERS,
+    ProviderError,
+    provider_for,
+)
 
 BATCH = 32
 
@@ -36,10 +40,7 @@ def _fill(template: str, **values: str) -> str:
 # tunnel whose far end has gone quiet, must fail in a minute or two rather than hold
 # the call until OpenCode's execution limit. 90 s of read allows for Ollama loading a
 # cold model.
-BULK_TIMEOUT = httpx.Timeout(connect=10, read=600, write=60, pool=10)
-INTERACTIVE_TIMEOUT = httpx.Timeout(connect=5, read=90, write=30, pool=5)
-
-
+#
 # When each embedding endpoint last failed (monotonic seconds). A dead service is
 # waited on once, not once per call: for RETRY_SECONDS after a failure, interactive
 # calls (a search, a note index sync inside an agent's tool call) fail at once instead
@@ -48,39 +49,22 @@ RETRY_SECONDS = 60
 _FAILED_AT: dict[str, float] = {}
 
 
-def _endpoint(project: Project) -> str:
-    return f"ollama:{ollama_host(project)}"
-
-
 def _why(exc: Exception) -> str:
     return str(exc) or type(exc).__name__
 
 
-def _ollama_request(
-    project: Project, batch: list[str], interactive: bool = False
-) -> list[list[float]]:
-    timeout = INTERACTIVE_TIMEOUT if interactive else BULK_TIMEOUT
+def _embedding_provider(project: Project):
     try:
-        with httpx.Client(timeout=timeout) as client:
-            resp = client.post(
-                f"{ollama_host(project)}/api/embed",
-                json={
-                    "model": parse_ref(project.models.embedding).model,
-                    "input": batch,
-                },
-            )
-        resp.raise_for_status()
-        data = resp.json()
-    except httpx.HTTPError as exc:
-        raise RuntimeError(f"Ollama embeddings failed: {_why(exc)}") from exc
-    except ValueError as exc:
-        raise RuntimeError("Ollama embeddings returned invalid JSON.") from exc
-    if not isinstance(data, dict):
-        raise RuntimeError("Ollama embeddings returned an unexpected response shape.")
-    rows = data.get("embeddings")
-    if not isinstance(rows, list):
-        raise RuntimeError("Ollama embeddings returned no vector list.")
-    return rows
+        ref = parse_ref(project.models.embedding, field="[models] embedding")
+        provider = provider_for(ref, field="[models] embedding")
+    except ProviderError as exc:
+        raise RuntimeError(f"[models] embedding: {exc}") from exc
+    if ref.provider not in EMBEDDING_PROVIDERS or not provider.supports_embed:
+        raise RuntimeError(
+            f"[models] embedding must use {' or '.join(EMBEDDING_PROVIDERS)}; "
+            f"{provider.label} is not an embedding provider in rai."
+        )
+    return ref, provider
 
 
 def _embed(
@@ -89,7 +73,8 @@ def _embed(
     dims = project.models.embedding_dims
     if not texts:
         return np.zeros((0, dims), dtype=np.float32)
-    endpoint = _endpoint(project)
+    ref, provider = _embedding_provider(project)
+    endpoint = provider.endpoint_id(project)
     if interactive and endpoint in _FAILED_AT:
         ago = time.monotonic() - _FAILED_AT[endpoint]
         if ago < RETRY_SECONDS:
@@ -100,13 +85,16 @@ def _embed(
     try:
         for start in range(0, len(texts), BATCH):
             out.extend(
-                _ollama_request(
-                    project, list(texts[start : start + BATCH]), interactive
+                provider.embed(
+                    project,
+                    ref,
+                    list(texts[start : start + BATCH]),
+                    interactive=interactive,
                 )
             )
-    except RuntimeError:
+    except ProviderError as exc:
         _FAILED_AT[endpoint] = time.monotonic()
-        raise
+        raise RuntimeError(f"{provider.label} embeddings failed: {_why(exc)}") from exc
     _FAILED_AT.pop(endpoint, None)
     vectors = np.asarray(out, dtype=np.float32)
     if vectors.ndim != 2 or vectors.shape[1] != dims:

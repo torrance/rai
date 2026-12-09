@@ -1,7 +1,7 @@
 ---
 description: "Your research partner: analyses what you hold, reads long texts via deep_read, plans, looks up earlier conversations, and searches outside when asked"
 mode: primary
-model: "{{OC_MODEL_RESEARCH}}"
+model: "{{OC_MODEL_PEER}}"
 permissions:
   - { action: rai_search_passages, resource: "*", effect: allow }
   - { action: rai_read_location, resource: "*", effect: allow }

@@ -1,7 +1,8 @@
-"""Chat calls to the OpenCode Go stage models, with JSON-schema structured output.
+"""Chat calls to rai's configured stage models, with structured JSON output.
 
-Callers name the stage, never a model directly. Embeddings are handled
-separately by ``embed.py`` and run on Ollama.
+Callers name the stage, never a model directly. Providers supply the endpoint
+and credentials; this module keeps the OpenAI-compatible chat payload, retries,
+deadlines and JSON handling. Embeddings are handled separately by ``embed.py``.
 """
 
 from __future__ import annotations
@@ -21,16 +22,13 @@ import httpx
 
 from .config import (
     CHAT_STAGES,
-    OPENCODE_CHAT_URLS,
-    OPENCODE_GO_API_KEY_ENVS,
     PROMPT_DIR,
     PROMPT_VERSION,
     ModelRef,
     Project,
-    global_env_file,
-    opencode_go_key,
     parse_ref,
 )
+from .providers import ProviderError, provider_for
 
 log = logging.getLogger("rai.llm")
 
@@ -106,26 +104,6 @@ def stage_ref(project: Project, stage: str) -> ModelRef:
     return parse_ref(getattr(project.models, stage), field=f"[models] {stage}")
 
 
-def _session_id(project: Project, stage: str) -> str:
-    digest = hashlib.sha1(f"{project.root}:{stage}".encode()).hexdigest()[:16]
-    return f"ses_rai_{digest}"
-
-
-def _headers(project: Project, stage: str) -> dict[str, str]:
-    key = opencode_go_key()
-    if not key:
-        raise LLMError(
-            f"{' or '.join(OPENCODE_GO_API_KEY_ENVS)} is not set, but the {stage} "
-            f"stage uses OpenCode Go. Add it to {project.root / '.env'}, "
-            f"{global_env_file()}, or your shell environment."
-        )
-    return {
-        "Authorization": f"Bearer {key}",
-        "User-Agent": "rai/0.1",
-        "x-opencode-session": _session_id(project, stage),
-    }
-
-
 def _usage(data: dict[str, Any]) -> dict[str, Any]:
     """Token counts a backend reports, if it reports any."""
     usage = data.get("usage")
@@ -142,8 +120,12 @@ def _retry_delay(response: httpx.Response | None, attempt: int) -> float:
 
 def _post(project: Project, payload: dict[str, Any], stage: str) -> httpx.Response:
     ref = stage_ref(project, stage)
-    url = OPENCODE_CHAT_URLS[ref.provider]
-    headers = _headers(project, stage)
+    try:
+        provider = provider_for(ref, field=f"[models] {stage}")
+        url = provider.chat_url(project)
+        headers = provider.headers(project, stage)
+    except ProviderError as exc:
+        raise LLMError(str(exc)) from exc
     deadline = time.monotonic() + CHAT_DEADLINE
     for attempt in range(MAX_ATTEMPTS):
         started = time.monotonic()
@@ -335,8 +317,9 @@ def chat(
     if schema is not None and not use_schema:
         payload = _without_schema(payload)
     response = _post(project, payload, stage)
-    # OpenCode Go's models don't all accept response_format. If one rejects it,
-    # ask for JSON in the prompt instead; chat_json still validates the reply.
+    # Some models, including ones behind the OpenCode providers, reject
+    # response_format. If one does, ask for JSON in the prompt instead;
+    # chat_json still validates the reply.
     if use_schema and response.status_code in {400, 404, 422}:
         with _NO_SCHEMA_LOCK:
             _NO_SCHEMA.add(key)

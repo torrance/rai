@@ -44,20 +44,27 @@ dir = "drafts"
 # something here.
 # ---------------------------------------------------------------------------
 
-# Chat stages use OpenCode Go; embeddings use Ollama. A "#variant" applies only
-# to the research and sparring stages (OpenCode agent turns).
+# Models rai itself calls. Each is provider/model. Providers: opencode-go,
+# opencode (OpenCode Console, pay-as-you-go) and ollama. A bare name means an
+# Ollama model. Embeddings currently use Ollama only; changing the embedding
+# model or dimensions needs `rai reembed`.
 # [models]
 # reading = "opencode-go/deepseek-v4.1-flash"
 # summarising = "opencode-go/deepseek-v4.1-flash"
-# research = "opencode-go/deepseek-v4.1-flash"
-# sparring = "opencode-go/gemini-4-argon"
 # embedding = "ollama/qwen3-embedding:8b-q4_K_M"
 # embedding_dims = 4096
 # query_instruction = "Given a question about a body of texts, retrieve passages that answer it"
 # query_template = "Instruct: {instruction}\nQuery: {query}"
 # document_template = "{text}"
 
-# Where rai reaches Ollama for embeddings. RAI_OLLAMA_HOST overrides this.
+# The OpenCode models behind the chat agents. Any model OpenCode can reach is
+# allowed, with an optional #variant; the provider must be connected in
+# OpenCode. Run `rai sync` after changing one.
+# [agents]
+# peer = "opencode-go/deepseek-v4.1-flash"
+# critic = "opencode-go/gemini-4-argon"
+
+# Where rai reaches Ollama. RAI_OLLAMA_HOST overrides this.
 # [ollama]
 # host = "http://127.0.0.1:11434"
 

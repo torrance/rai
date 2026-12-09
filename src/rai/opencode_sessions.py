@@ -1,4 +1,4 @@
-"""A small wrapper around OpenCode's session commands.
+"""A small wrapper around OpenCode's session and catalogue commands.
 
 rai learns about OpenCode's sessions only through `opencode session list` and
 `opencode session export`, never by reading OpenCode's own database, whose schema
@@ -6,12 +6,16 @@ is internal and versioned. Everything here is defensive about the parts of the
 output that are not pinned down (see DESIGN.md): times may be epoch seconds,
 epoch milliseconds or ISO strings; text and tool items are told apart by their
 keys, not their `type`.
+
+`opencode models` is the authoritative list of models OpenCode can reach, including
+providers connected outside rai.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 from dataclasses import dataclass
@@ -20,6 +24,8 @@ from pathlib import Path
 from typing import Any
 
 from .config import Project
+
+_ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
 
 
 class OpenCodeUnavailable(RuntimeError):
@@ -152,3 +158,17 @@ def project_sessions(project: Project) -> list[SessionInfo]:
             continue
     floor = datetime.min.replace(tzinfo=UTC)
     return sorted(mine, key=lambda s: s.updated or floor, reverse=True)
+
+
+def available_models(project: Project, *, timeout: float = 30) -> set[str]:
+    """Every ``provider/model`` OpenCode lists for this project."""
+    out = _run(project, "models", timeout=timeout)
+    models: set[str] = set()
+    for raw in out.splitlines():
+        line = _ANSI_RE.sub("", raw).strip()
+        if not line or any(char.isspace() for char in line):
+            continue
+        provider, sep, model = line.partition("/")
+        if sep and provider and model and "#" not in line:
+            models.add(line)
+    return models

@@ -1,0 +1,244 @@
+"""Providers for the models rai calls itself.
+
+Rai's pipeline stages name a ``provider/model`` reference. A provider adapter
+owns only the transport: where the endpoint is, which credentials and headers
+it needs, how to list its models, and how to embed text. OpenAI-compatible chat
+payloads, retries and JSON handling stay in ``llm.py``; batching and normalising
+embeddings stay in ``embed.py``.
+
+OpenCode's chat agents are not resolved here. Their model references belong to
+OpenCode and may name any provider OpenCode can reach.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import os
+from collections.abc import Sequence
+from typing import Any
+
+import httpx
+
+from .config import (
+    ModelRef,
+    Project,
+    global_env_file,
+    ollama_host,
+)
+
+OPENCODE_API_KEY_ENVS = ("OPENCODE_API_KEY", "OPENCODE_GO_API_KEY")
+OPENCODE_BASE_URL = "https://opencode.ai/inference"
+OPENCODE_GO_BASE_URL = f"{OPENCODE_BASE_URL}/go"
+
+# Which providers [models] embedding may use. This is a rai policy, not a
+# statement about a provider's API: OpenCode Go and Console expose embedding
+# endpoints too, but rai does not implement that adapter yet.
+EMBEDDING_PROVIDERS = ("ollama",)
+
+MODEL_LIST_TIMEOUT = httpx.Timeout(connect=10, read=15, write=10, pool=10)
+EMBED_BULK_TIMEOUT = httpx.Timeout(connect=10, read=600, write=60, pool=10)
+EMBED_INTERACTIVE_TIMEOUT = httpx.Timeout(connect=5, read=90, write=30, pool=5)
+
+
+class ProviderError(RuntimeError):
+    """A provider is unknown, unconfigured, unreachable or unusable."""
+
+
+def opencode_key() -> str:
+    """The shared OpenCode Go/Console API key, from either documented name."""
+    for name in OPENCODE_API_KEY_ENVS:
+        value = os.environ.get(name, "").strip()
+        if value:
+            return value
+    return ""
+
+
+class Provider:
+    """One way of reaching a model provider."""
+
+    name: str = ""
+    label: str = ""
+    supports_chat: bool = False
+    # Whether rai's adapter implements embeddings. OpenCode's HTTP API exposes
+    # embeddings, but that adapter is deliberately not implemented yet.
+    supports_embed: bool = False
+    key_envs: tuple[str, ...] = ()
+
+    def api_key(self) -> str:
+        return ""
+
+    def endpoint_id(self, project: Project) -> str:
+        """A stable name for outage tracking; equal hosts are one endpoint."""
+        return self.name
+
+    def chat_url(self, project: Project) -> str:
+        raise ProviderError(f"{self.label} cannot be used for chat.")
+
+    def models_url(self, project: Project) -> str:
+        raise ProviderError(f"{self.label} cannot list models.")
+
+    def headers(self, project: Project, stage: str) -> dict[str, str]:
+        return {"User-Agent": "rai/0.1"}
+
+    def list_models(self, project: Project) -> set[str]:
+        url = self.models_url(project)
+        try:
+            response = httpx.get(
+                url,
+                headers=self.headers(project, "models"),
+                timeout=MODEL_LIST_TIMEOUT,
+            )
+            response.raise_for_status()
+            data = response.json()
+        except ProviderError:
+            raise
+        except (httpx.HTTPError, ValueError) as exc:
+            raise ProviderError(f"could not read {url}: {exc}") from exc
+        return self._parse_models(data, url)
+
+    def _parse_models(self, data: Any, url: str) -> set[str]:
+        raise ProviderError(f"{self.label} returned an unexpected model list.")
+
+    def embed(
+        self,
+        project: Project,
+        ref: ModelRef,
+        texts: Sequence[str],
+        *,
+        interactive: bool = False,
+    ) -> list[list[float]]:
+        raise ProviderError(f"{self.label} cannot be used for embeddings.")
+
+
+class _OpenCodeProvider(Provider):
+    """Shared behaviour of OpenCode Go and OpenCode Console."""
+
+    base_url: str = ""
+    supports_chat = True
+    key_envs = OPENCODE_API_KEY_ENVS
+
+    def api_key(self) -> str:
+        key = opencode_key()
+        if key:
+            return key
+        names = " or ".join(self.key_envs)
+        raise ProviderError(
+            f"{names} is not set, but {self.label} is configured. Add it to "
+            f"the project's .env, {global_env_file()}, or your shell environment."
+        )
+
+    def chat_url(self, project: Project) -> str:
+        return f"{self.base_url}/openai/v1/chat/completions"
+
+    def models_url(self, project: Project) -> str:
+        return f"{self.base_url}/v1/models"
+
+    def headers(self, project: Project, stage: str) -> dict[str, str]:
+        digest = hashlib.sha1(f"{project.root}:{stage}".encode()).hexdigest()[:16]
+        return {
+            "Authorization": f"Bearer {self.api_key()}",
+            "User-Agent": "rai/0.1",
+            "x-opencode-session": f"ses_rai_{digest}",
+        }
+
+    def _parse_models(self, data: Any, url: str) -> set[str]:
+        if isinstance(data, list):
+            items = data
+        elif isinstance(data, dict):
+            items = data.get("data") or data.get("models") or []
+        else:
+            raise ProviderError(f"{self.label} returned an unexpected model list.")
+        return {
+            str(item["id"])
+            for item in items
+            if isinstance(item, dict) and item.get("id")
+        }
+
+
+class OpenCodeGoProvider(_OpenCodeProvider):
+    name = "opencode-go"
+    label = "OpenCode Go"
+    base_url = OPENCODE_GO_BASE_URL
+
+
+class OpenCodeConsoleProvider(_OpenCodeProvider):
+    name = "opencode"
+    label = "OpenCode Console"
+    base_url = OPENCODE_BASE_URL
+
+
+class OllamaProvider(Provider):
+    name = "ollama"
+    label = "Ollama"
+    supports_chat = True
+    supports_embed = True
+
+    def endpoint_id(self, project: Project) -> str:
+        return f"ollama:{ollama_host(project)}"
+
+    def chat_url(self, project: Project) -> str:
+        return f"{ollama_host(project)}/v1/chat/completions"
+
+    def models_url(self, project: Project) -> str:
+        return f"{ollama_host(project)}/api/tags"
+
+    def _parse_models(self, data: Any, url: str) -> set[str]:
+        if not isinstance(data, dict):
+            raise ProviderError("Ollama returned an unexpected model list.")
+        rows = data.get("models")
+        if not isinstance(rows, list):
+            raise ProviderError("Ollama returned no model list.")
+        return {
+            str(row["name"])
+            for row in rows
+            if isinstance(row, dict) and row.get("name")
+        }
+
+    def embed(
+        self,
+        project: Project,
+        ref: ModelRef,
+        texts: Sequence[str],
+        *,
+        interactive: bool = False,
+    ) -> list[list[float]]:
+        timeout = EMBED_INTERACTIVE_TIMEOUT if interactive else EMBED_BULK_TIMEOUT
+        host = ollama_host(project)
+        try:
+            with httpx.Client(timeout=timeout) as client:
+                response = client.post(
+                    f"{host}/api/embed",
+                    json={"model": ref.model, "input": list(texts)},
+                )
+            response.raise_for_status()
+            data = response.json()
+        except httpx.HTTPError as exc:
+            raise ProviderError(str(exc) or type(exc).__name__) from exc
+        except ValueError as exc:
+            raise ProviderError("Ollama embeddings returned invalid JSON.") from exc
+        if not isinstance(data, dict):
+            raise ProviderError(
+                "Ollama embeddings returned an unexpected response shape."
+            )
+        rows = data.get("embeddings")
+        if not isinstance(rows, list):
+            raise ProviderError("Ollama embeddings returned no vector list.")
+        return rows
+
+
+PROVIDERS: dict[str, Provider] = {
+    provider.name: provider
+    for provider in (OpenCodeGoProvider(), OpenCodeConsoleProvider(), OllamaProvider())
+}
+
+
+def provider_for(ref: ModelRef, *, field: str = "model") -> Provider:
+    """The adapter for ``ref.provider``, or a clear configuration error."""
+    provider = PROVIDERS.get(ref.provider)
+    if provider is None:
+        known = ", ".join(sorted(PROVIDERS))
+        raise ProviderError(
+            f"{field}: unknown provider {ref.provider!r} in {ref}; "
+            f"known providers: {known}"
+        )
+    return provider

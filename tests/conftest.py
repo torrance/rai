@@ -70,8 +70,8 @@ def _hermetic_config(request, monkeypatch, tmp_path):
                 project = Project(root=root)
                 project.models.reading = TEST_CHAT_MODEL
                 project.models.summarising = TEST_CHAT_MODEL
-                project.models.research = TEST_CHAT_MODEL
-                project.models.sparring = TEST_CHAT_MODEL
+                project.agents.peer = TEST_CHAT_MODEL
+                project.agents.critic = TEST_CHAT_MODEL
                 project.models.embedding = TEST_EMBED_MODEL
                 project.models.embedding_dims = DIMS
                 return project
@@ -126,8 +126,8 @@ class _HTTPResponse:
 def fake_http(monkeypatch):
     """A URL-aware stand-in for httpx.get, used by doctor tests.
 
-    Tests fill ``fake_http["/api/tags"]`` or ``fake_http["/v1/models"]`` with
-    the payload they need; unset routes return empty lists.
+    Tests fill a full URL (when Go and Console must answer differently) or a
+    suffix such as ``"/api/tags"`` / ``"/v1/models"``; unset routes raise.
     """
     routes: dict[str, dict] = {
         "/api/tags": {"models": []},
@@ -135,7 +135,11 @@ def fake_http(monkeypatch):
     }
 
     def get(url, *args, **kwargs):
+        if url in routes:
+            return _HTTPResponse(routes[url])
         for suffix, payload in routes.items():
+            if suffix.startswith("http"):
+                continue
             if url.endswith(suffix):
                 return _HTTPResponse(payload)
         raise AssertionError(f"unexpected HTTP request in a test: {url}")

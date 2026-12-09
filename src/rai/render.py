@@ -19,7 +19,7 @@ from .config import (
     HARNESS_ROOT,
     TEMPLATE_DIR,
     Project,
-    parse_ref,
+    parse_agent_ref,
 )
 
 PAPER_SEARCH_PIN = "paper-search-mcp==0.1.4"
@@ -62,18 +62,17 @@ def template_values(
     tags: list[str] | None = None,
 ) -> dict[str, str]:
     command = rai_command(settings)
-    m = settings.models
-    research = parse_ref(m.research, field="[models] research")
-    sparring = parse_ref(m.sparring, field="[models] sparring")
+    peer = parse_agent_ref(settings.agents.peer, field="[agents] peer")
+    critic = parse_agent_ref(settings.agents.critic, field="[agents] critic")
     return {
         "{{HARNESS_ROOT}}": str(HARNESS_ROOT),
         "{{PROJECT_NAME}}": name,
         "{{PROJECT_TITLE}}": title,
         "{{COLLECTION}}": collection,
         "{{TAGS}}": "[" + ", ".join(f'"{t}"' for t in (tags or [])) + "]",
-        "{{OC_MODEL_RESEARCH}}": _json_inner(str(research)),
-        "{{OC_MODEL_RESEARCH_BASE}}": _json_inner(research.base),
-        "{{OC_MODEL_SPARRING}}": _json_inner(str(sparring)),
+        "{{OC_MODEL_PEER}}": _json_inner(str(peer)),
+        "{{OC_MODEL_PEER_BASE}}": _json_inner(peer.base),
+        "{{OC_MODEL_CRITIC}}": _json_inner(str(critic)),
         "{{PAPERS_COMMAND_JSON}}": json.dumps(papers_command(settings)),
         "{{RAI_COMMAND_JSON}}": json.dumps([*command, "--project", ".", "serve"]),
         "{{RAI_COMMAND_SH}}": shlex.join(command).replace("'", "'\\''"),

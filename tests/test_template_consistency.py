@@ -11,6 +11,7 @@ import yaml
 from rai import jsonc
 from rai.config import (
     TEMPLATE_DIR,
+    AgentSettings,
     Limits,
     ModelSettings,
     OllamaSettings,
@@ -46,8 +47,11 @@ def test_project_template_shows_commented_stage_model_defaults():
     assert "[models] chat" not in text
     assert "Scout" not in text
     assert "# [models]" in text
-    for stage in ("reading", "summarising", "research", "sparring", "embedding"):
+    for stage in ("reading", "summarising", "embedding"):
         assert f"# {stage} =" in text
+    assert "# [agents]" in text
+    for agent in ("peer", "critic"):
+        assert f"# {agent} =" in text
 
 
 def test_project_template_lists_every_optional_setting():
@@ -55,6 +59,7 @@ def test_project_template_lists_every_optional_setting():
     for settings in (
         ZoteroSettings,
         ModelSettings,
+        AgentSettings,
         OllamaSettings,
         OpenCodeSettings,
         ScoutSettings,
@@ -75,7 +80,15 @@ def test_project_template_commented_defaults_match_the_code():
     text = re.sub(r"^# (\[[^\]]+\]|[a-z_]+ = .*)$", r"\1", text, flags=re.MULTILINE)
     data = tomllib.loads(text)
     defaults = Project(root=Path("."))
-    for section in ("zotero", "models", "ollama", "opencode", "scout", "limits"):
+    for section in (
+        "zotero",
+        "models",
+        "agents",
+        "ollama",
+        "opencode",
+        "scout",
+        "limits",
+    ):
         assert data[section] == asdict(getattr(defaults, section)), section
     assert data["drafts"] == {"dir": defaults.drafts_dir_name}
     assert data["project"] == {"name": "p", "title": ""}

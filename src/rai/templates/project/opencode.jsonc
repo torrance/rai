@@ -3,7 +3,7 @@
 // (rai writes opencode.jsonc.rai-new beside the file instead of overwriting).
 {
   "$schema": "https://opencode.ai/config.json",
-  "model": "{{OC_MODEL_RESEARCH_BASE}}",
+  "model": "{{OC_MODEL_PEER_BASE}}",
   "default_agent": "peer",
   "instructions": [".rai/brief.md"],
   "websearch": { "provider": "tinyfish" },

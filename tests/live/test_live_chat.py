@@ -1,4 +1,4 @@
-"""The configured OpenCode Go chat model answers structured requests."""
+"""The configured chat model answers structured requests."""
 
 from __future__ import annotations
 

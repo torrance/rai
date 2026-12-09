@@ -13,6 +13,7 @@ import rai.opencode_sessions as oc
 from rai.cli import app
 from rai.opencode_sessions import (
     OpenCodeUnavailable,
+    available_models,
     export_session,
     list_sessions,
     project_sessions,
@@ -102,11 +103,25 @@ def export_fixture(project):
 class FakeOpenCode:
     """Stands in for the binary: answers `session list` and `session export <id>`."""
 
-    def __init__(self, monkeypatch, project, *, listing=None, exports=None, fail=None):
+    def __init__(
+        self,
+        monkeypatch,
+        project,
+        *,
+        listing=None,
+        exports=None,
+        models=None,
+        fail=None,
+    ):
         self.calls: list[list[str]] = []
         self.listing = listing if listing is not None else list_fixture(project)
         self.exports = (
             exports if exports is not None else {"ses_b": export_fixture(project)}
+        )
+        self.models = (
+            models
+            if models is not None
+            else "opencode-go/test-chat\nollama/qwen3.6:27b\n"
         )
         self.fail = fail
         monkeypatch.setattr(oc, "_find_binary", lambda: "/usr/bin/opencode")
@@ -125,6 +140,8 @@ class FakeOpenCode:
             if data is None:
                 return subprocess.CompletedProcess(argv, 1, "", "no such session")
             return subprocess.CompletedProcess(argv, 0, json.dumps(data), "")
+        if argv[1:2] == ["models"]:
+            return subprocess.CompletedProcess(argv, 0, self.models, "")
         raise AssertionError(argv)
 
 
@@ -174,6 +191,25 @@ def test_a_listing_may_be_wrapped_and_may_follow_a_notice(project, monkeypatch):
 
     Wrapped(monkeypatch, project)
     assert [s.id for s in list_sessions(project)] == ["ses_b", "ses_x"]
+
+
+def test_available_models_reads_the_plain_model_list(project, monkeypatch):
+    FakeOpenCode(
+        monkeypatch,
+        project,
+        models=(
+            "Loading models...\n"
+            "\x1b[32mopencode-go/test-chat\x1b[0m\n"
+            "ollama/qwen3.6:27b\n"
+            "\n"
+            "not a model\n"
+            "opencode-go/variant#high\n"
+        ),
+    )
+    assert available_models(project) == {
+        "opencode-go/test-chat",
+        "ollama/qwen3.6:27b",
+    }
 
 
 def test_export_session_reads_the_object(project, monkeypatch):

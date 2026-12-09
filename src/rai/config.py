@@ -22,28 +22,14 @@ PROMPT_DIR = PACKAGE_DIR / "prompts"
 # only the artefacts built from it stale (see llm.ARTEFACT_PROMPTS).
 PROMPT_VERSION = "5"
 
-# The five model slots. Each is a single model reference; there is no fallback.
-CHAT_STAGES = ("reading", "summarising", "research", "sparring")
+# Rai's own model slots. Each is a single model reference; there is no fallback.
+CHAT_STAGES = ("reading", "summarising")
 EMBED_STAGE = "embedding"
-
-# Chat models run through OpenCode Go; embeddings run on Ollama. Keeping the
-# provider groups explicit means another OpenCode gateway is a small change,
-# not a new backend.
-CHAT_PROVIDERS = ("opencode-go",)
-EMBED_PROVIDERS = ("ollama",)
-MODEL_PROVIDERS = (*EMBED_PROVIDERS, *CHAT_PROVIDERS)
-OPENCODE_GO_BASE_URL = "https://opencode.ai/inference/go"
-OPENCODE_GO_CHAT_URL = f"{OPENCODE_GO_BASE_URL}/openai/v1/chat/completions"
-OPENCODE_GO_MODELS_URL = f"{OPENCODE_GO_BASE_URL}/v1/models"
-OPENCODE_CHAT_URLS = {"opencode-go": OPENCODE_GO_CHAT_URL}
-OPENCODE_MODELS_URLS = {"opencode-go": OPENCODE_GO_MODELS_URL}
-OPENCODE_GO_API_KEY_ENV = "OPENCODE_API_KEY"
-OPENCODE_GO_API_KEY_ENVS = (OPENCODE_GO_API_KEY_ENV, "OPENCODE_GO_API_KEY")
 
 DEFAULT_READING_MODEL = "opencode-go/deepseek-v4.1-flash"
 DEFAULT_SUMMARISING_MODEL = "opencode-go/deepseek-v4.1-flash"
-DEFAULT_RESEARCH_MODEL = "opencode-go/deepseek-v4.1-flash"
-DEFAULT_SPARRING_MODEL = "opencode-go/gemini-4-argon"
+DEFAULT_PEER_MODEL = "opencode-go/deepseek-v4.1-flash"
+DEFAULT_CRITIC_MODEL = "opencode-go/gemini-4-argon"
 DEFAULT_EMBED_MODEL = "ollama/qwen3-embedding:8b-q4_K_M"
 DEFAULT_EMBED_DIMS = 4096
 
@@ -53,15 +39,6 @@ class ConfigError(ValueError):
 
 
 MODEL_CACHE = HARNESS_ROOT / ".cache" / "huggingface"
-
-
-def opencode_go_key() -> str:
-    """The OpenCode Go key, from either documented environment name."""
-    for name in OPENCODE_GO_API_KEY_ENVS:
-        value = os.environ.get(name, "").strip()
-        if value:
-            return value
-    return ""
 
 
 def global_env_file() -> Path:
@@ -134,7 +111,7 @@ class OllamaSettings:
 
 @dataclass(frozen=True)
 class ModelRef:
-    """``provider/model[#variant]``; a bare name is an Ollama embedding model."""
+    """``provider/model[#variant]``; a bare name means Ollama."""
 
     provider: str
     model: str
@@ -148,8 +125,15 @@ class ModelRef:
         return self.base + (f"#{self.variant}" if self.variant else "")
 
 
-def parse_ref(value: str, *, field: str = "model") -> ModelRef:
-    """Parse a model reference, rejecting providers rai can't talk to."""
+def parse_ref(
+    value: str, *, field: str = "model", require_provider: bool = False
+) -> ModelRef:
+    """Parse ``provider/model[#variant]``.
+
+    A bare name means Ollama for rai's own model slots. OpenCode agent
+    references must name their provider explicitly, but may use any provider
+    OpenCode knows.
+    """
     value = (value or "").strip()
     if not value:
         raise ConfigError(f"{field} can't be empty")
@@ -157,19 +141,28 @@ def parse_ref(value: str, *, field: str = "model") -> ModelRef:
     variant = variant.strip()
     if hash_sep and not variant:
         raise ConfigError(f"{field} has an empty #variant: {value!r}")
+    if "#" in variant:
+        raise ConfigError(f"{field} has more than one #variant: {value!r}")
     provider, sep, model = base.partition("/")
     provider = provider.strip()
     if not sep:
+        if require_provider:
+            raise ConfigError(
+                f"{field} must be provider/model, for example "
+                f"opencode-go/deepseek-v4.1-flash: {value!r}"
+            )
         provider, model = "ollama", base.strip()
     model = model.strip()
+    if not provider:
+        raise ConfigError(f"{field} needs a provider before the slash: {value!r}")
     if not model:
         raise ConfigError(f"{field} needs a model after the provider: {value!r}")
-    if provider not in MODEL_PROVIDERS:
-        raise ConfigError(
-            f"{field}: unknown provider {provider!r} in {value!r}; "
-            f"known providers: {', '.join(MODEL_PROVIDERS)}"
-        )
     return ModelRef(provider=provider, model=model, variant=variant)
+
+
+def parse_agent_ref(value: str, *, field: str = "agent model") -> ModelRef:
+    """Parse an OpenCode agent model; any provider OpenCode knows is allowed."""
+    return parse_ref(value, field=field, require_provider=True)
 
 
 def model_identity(value: str) -> str:
@@ -194,8 +187,6 @@ class ModelSettings:
     # one stage to another.
     reading: str = DEFAULT_READING_MODEL
     summarising: str = DEFAULT_SUMMARISING_MODEL
-    research: str = DEFAULT_RESEARCH_MODEL
-    sparring: str = DEFAULT_SPARRING_MODEL
     embedding: str = DEFAULT_EMBED_MODEL
     embedding_dims: int = DEFAULT_EMBED_DIMS
     query_instruction: str = (
@@ -203,6 +194,14 @@ class ModelSettings:
     )
     query_template: str = "Instruct: {instruction}\nQuery: {query}"
     document_template: str = "{text}"
+
+
+@dataclass
+class AgentSettings:
+    # The OpenCode models behind the two chat agents. Any provider/model that
+    # OpenCode can reach is allowed, with an optional #variant.
+    peer: str = DEFAULT_PEER_MODEL
+    critic: str = DEFAULT_CRITIC_MODEL
 
 
 @dataclass
@@ -257,6 +256,7 @@ class Project:
     drafts_dir_name: str = "drafts"
     zotero: ZoteroSettings = field(default_factory=ZoteroSettings)
     models: ModelSettings = field(default_factory=ModelSettings)
+    agents: AgentSettings = field(default_factory=AgentSettings)
     limits: Limits = field(default_factory=Limits)
     ollama: OllamaSettings = field(default_factory=OllamaSettings)
     opencode: OpenCodeSettings = field(default_factory=OpenCodeSettings)
@@ -381,6 +381,7 @@ def _sections(project: Project) -> dict[str, object]:
     return {
         "zotero": project.zotero,
         "models": project.models,
+        "agents": project.agents,
         "limits": project.limits,
         "ollama": project.ollama,
         "opencode": project.opencode,
@@ -454,6 +455,10 @@ def _build(root: Path, data: dict | None = None) -> Project:
 
 
 def _validate(project: Project) -> None:
+    # Imported here because providers imports this module for Project, ModelRef
+    # and the environment helpers.
+    from . import providers
+
     m = project.models
     problems = []
     if "{query}" not in m.query_template:
@@ -472,28 +477,49 @@ def _validate(project: Project) -> None:
         except ConfigError as exc:
             problems.append(str(exc))
             continue
-        if ref.provider not in CHAT_PROVIDERS:
+        try:
+            provider = providers.provider_for(ref, field=f"[models] {stage}")
+        except providers.ProviderError as exc:
+            problems.append(str(exc))
+            continue
+        if not provider.supports_chat:
             problems.append(
-                f"[models] {stage} must use {' or '.join(CHAT_PROVIDERS)}; "
-                "Ollama is used only for embeddings."
+                f"[models] {stage} must use a chat provider; "
+                f"{provider.label} is not one."
             )
-        if ref.variant and stage not in {"research", "sparring"}:
+        if ref.variant:
             problems.append(
                 f"[models] {stage} can't have a #variant; variants apply only to "
-                "OpenCode agent turns (research and sparring)."
+                "[agents] models."
             )
     try:
         embed_ref = parse_ref(m.embedding, field="[models] embedding")
     except ConfigError as exc:
         problems.append(str(exc))
     else:
-        if embed_ref.provider not in EMBED_PROVIDERS:
+        if embed_ref.provider not in providers.EMBEDDING_PROVIDERS:
             problems.append(
-                f"[models] embedding must use {' or '.join(EMBED_PROVIDERS)}; "
-                "OpenCode-hosted embeddings are not supported."
+                "[models] embedding must use ollama; rai does not yet use the "
+                "other providers for embeddings."
             )
+        else:
+            try:
+                provider = providers.provider_for(embed_ref, field="[models] embedding")
+            except providers.ProviderError as exc:
+                problems.append(str(exc))
+            else:
+                if not provider.supports_embed:
+                    problems.append(
+                        f"[models] embedding: {provider.label} cannot produce "
+                        "embeddings in rai."
+                    )
         if embed_ref.variant:
             problems.append("[models] embedding can't have a #variant.")
+    for agent in ("peer", "critic"):
+        try:
+            parse_agent_ref(getattr(project.agents, agent), field=f"[agents] {agent}")
+        except ConfigError as exc:
+            problems.append(str(exc))
     if not project.ollama.host.strip():
         problems.append("[ollama] host can't be empty")
     sources = project.scout.paper_sources
@@ -557,7 +583,7 @@ def normalise_host(value: str) -> str:
 
 
 def ollama_host(project: Project) -> str:
-    """Where rai reaches Ollama for embeddings.
+    """Where rai reaches Ollama.
 
     RAI_OLLAMA_HOST overrides the configured host.
     """

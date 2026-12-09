@@ -1,7 +1,7 @@
 ---
 description: "Sceptical interlocutor: interrogates a draft with sharp objections, checks counter-evidence, never writes or edits prose"
 mode: primary
-model: "{{OC_MODEL_SPARRING}}"
+model: "{{OC_MODEL_CRITIC}}"
 permissions:
   - { action: rai_search_passages, resource: "*", effect: allow }
   - { action: rai_read_location, resource: "*", effect: allow }

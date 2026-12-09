@@ -18,8 +18,10 @@ from rai.config import (
     load_env,
     load_project,
     ollama_host,
-    opencode_go_key,
+    parse_agent_ref,
+    parse_ref,
 )
+from rai.providers import ProviderError, provider_for
 from rai.render import sync_project
 
 
@@ -81,18 +83,47 @@ def need_env(name: str) -> str:
 
 
 def need_model_key(project: Project, *stages: str) -> None:
-    """Skip if chat stages need an OpenCode Go credential that isn't set.
-
-    Embeddings run on Ollama and need no key; passing ``embedding`` is a test bug.
-    """
+    """Skip if a chat stage's provider needs a credential that isn't set."""
     non_chat = [stage for stage in stages if stage not in CHAT_STAGES]
     if non_chat:
         raise ValueError(f"need_model_key applies only to chat stages; got {non_chat}")
-    if stages and not opencode_go_key():
+    labels = set()
+    for stage in stages:
+        ref = parse_ref(getattr(project.models, stage), field=f"[models] {stage}")
+        provider = provider_for(ref, field=f"[models] {stage}")
+        try:
+            provider.api_key()
+        except ProviderError:
+            labels.add(provider.label)
+    if labels:
         pytest.skip(
-            f"OpenCode Go is needed for {', '.join(stages)}; set "
+            f"{', '.join(sorted(labels))} is needed for {', '.join(stages)}; set "
             "OPENCODE_API_KEY or OPENCODE_GO_API_KEY, or run "
             "`rai --project <dir> selftest` so its .env is loaded"
+        )
+
+
+def need_agent_models(project: Project) -> None:
+    """Skip if Peer or Critic names a model OpenCode cannot currently reach."""
+    from rai.opencode_sessions import OpenCodeUnavailable, available_models
+
+    try:
+        available = available_models(project)
+    except OpenCodeUnavailable as exc:
+        pytest.skip(f"OpenCode's model list is unavailable: {exc}")
+    missing = [
+        ref
+        for ref in (
+            parse_agent_ref(project.agents.peer, field="[agents] peer"),
+            parse_agent_ref(project.agents.critic, field="[agents] critic"),
+        )
+        if ref.base not in available
+    ]
+    if missing:
+        pytest.skip(
+            "OpenCode cannot reach "
+            + ", ".join(str(ref) for ref in missing)
+            + "; connect the provider in OpenCode or run `rai sync`"
         )
 
 

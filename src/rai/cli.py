@@ -11,29 +11,28 @@ import subprocess
 from pathlib import Path
 from typing import Annotated
 
-import httpx
 import typer
 
 from .config import (
     CHAT_STAGES,
     EMBED_STAGE,
     HARNESS_ROOT,
-    OPENCODE_GO_API_KEY_ENVS,
-    OPENCODE_MODELS_URLS,
     TEMPLATE_DIR,
     ConfigError,
+    ModelRef,
     Project,
     describe,
     global_env_file,
     load_defaults,
     load_project,
     ollama_host,
-    opencode_go_key,
+    parse_agent_ref,
     parse_ref,
 )
 from .history import IngestReport
 from .logs import setup_logging
 from .notes import read_notes
+from .providers import Provider, ProviderError, provider_for
 from .render import render, sync_project, template_values
 
 app = typer.Typer(
@@ -200,83 +199,72 @@ def doctor() -> None:
         typer.secho(f"Settings problem: {exc}", fg="red")
         raise typer.Exit(1) from exc
     host = ollama_host(settings)
-    chat_refs = [
-        (stage, parse_ref(getattr(settings.models, stage), field=f"[models] {stage}"))
-        for stage in CHAT_STAGES
+    stage_refs = [
+        (
+            stage,
+            parse_ref(getattr(settings.models, stage), field=f"[models] {stage}"),
+        )
+        for stage in (*CHAT_STAGES, EMBED_STAGE)
     ]
-    embedding_ref = parse_ref(
-        settings.models.embedding, field=f"[models] {EMBED_STAGE}"
-    )
     source = "this project's rai.toml" if project else "rai's built-in defaults"
     typer.echo(f"Using {source}.")
-    typer.echo(f"Ollama at {host} (embeddings)")
+    if any(ref.provider == "ollama" for _, ref in stage_refs):
+        typer.echo(f"Ollama at {host}")
     if os.environ.get("OLLAMA_HOST"):
         typer.secho(
             "Note: OLLAMA_HOST is set in your shell. rai ignores it (it is for the "
             "`ollama` command); use [ollama] host in rai.toml or RAI_OLLAMA_HOST "
-            "for embeddings.",
+            "for Ollama.",
             fg="yellow",
         )
     all_ok = True
-    try:
-        tags = httpx.get(f"{host}/api/tags", timeout=5).json()
-        names = {m["name"] for m in tags.get("models", [])}
-        all_ok &= _ok(f"Ollama at {host} (embeddings)", True)
-        fix = f"ollama pull {embedding_ref.model}"
-        if names and embedding_ref.model not in names:
-            fix += "\n     the server has: " + ", ".join(sorted(names))
-            close = difflib.get_close_matches(embedding_ref.model, sorted(names), n=1)
-            if close:
-                fix += f"\n     closest: {close[0]}"
-            fix += "\n     or fix [models] embedding in rai.toml"
-        all_ok &= _ok(
-            f"embedding model {embedding_ref}", embedding_ref.model in names, fix
-        )
-    except (httpx.HTTPError, ValueError):
-        all_ok &= _ok(
-            f"Ollama at {host} (embeddings)",
-            False,
-            "Start it, or check your port forward and [ollama] host in rai.toml",
-        )
-    key = opencode_go_key()
-    all_ok &= _ok(
-        "OpenCode Go key set",
-        bool(key),
-        f"Add {' or '.join(OPENCODE_GO_API_KEY_ENVS)} to {_env_hint(project)}",
-    )
-    if key:
-        for provider in sorted({ref.provider for _, ref in chat_refs}):
-            url = OPENCODE_MODELS_URLS[provider]
+    by_provider: dict[str, tuple[Provider, list[tuple[str, ModelRef]]]] = {}
+    for stage, ref in stage_refs:
+        try:
+            provider = provider_for(ref, field=f"[models] {stage}")
+        except ProviderError as exc:
+            all_ok &= _ok(f"[models] {stage}", False, str(exc))
+            continue
+        by_provider.setdefault(provider.name, (provider, []))[1].append((stage, ref))
+    for name in sorted(by_provider):
+        provider, stages = by_provider[name]
+        if provider.key_envs:
             try:
-                resp = httpx.get(
-                    url,
-                    headers={"Authorization": f"Bearer {key}", "User-Agent": "rai/0.1"},
-                    timeout=15,
+                key = provider.api_key()
+            except ProviderError:
+                key = ""
+            all_ok &= _ok(
+                f"{provider.label} key set",
+                bool(key),
+                f"Add {' or '.join(provider.key_envs)} to {_env_hint(project)}",
+            )
+        try:
+            available = provider.list_models(settings)
+        except ProviderError as exc:
+            fix = str(exc)
+            if provider.name == "ollama":
+                fix = (
+                    "Start it, or check your port forward and [ollama] host in "
+                    f"rai.toml\n     {exc}"
                 )
-                resp.raise_for_status()
-                data = resp.json()
-                items = (
-                    data
-                    if isinstance(data, list)
-                    else (data.get("data") or data.get("models") or [])
+            all_ok &= _ok(f"{provider.label} model list", False, fix)
+            continue
+        for stage, ref in stages:
+            if provider.name == "ollama":
+                fix = f"ollama pull {ref.model}"
+                if available:
+                    fix += "\n     the server has: " + ", ".join(sorted(available))
+                    close = difflib.get_close_matches(ref.model, sorted(available), n=1)
+                    if close:
+                        fix += f"\n     closest: {close[0]}"
+                fix += f"\n     or fix [models] {stage} in rai.toml"
+            else:
+                fix = (
+                    "check the model ID; the provider's /v1/models list shows what "
+                    "this key can call (`opencode models` shows what OpenCode can "
+                    "reach)"
                 )
-                available = {m.get("id") for m in items if isinstance(m, dict)}
-                for stage, ref in chat_refs:
-                    if ref.provider != provider:
-                        continue
-                    all_ok &= _ok(
-                        f"{stage} model {ref}",
-                        ref.model in available,
-                        "check the model ID; `opencode models` lists the "
-                        "account's models",
-                    )
-            except (httpx.HTTPError, ValueError) as exc:
-                label = (
-                    "OpenCode Go model list"
-                    if provider == "opencode-go"
-                    else f"{provider} model list"
-                )
-                all_ok &= _ok(label, False, f"couldn't read {url}: {exc}")
+            all_ok &= _ok(f"{stage} model {ref}", ref.model in available, fix)
     from .zotero import Zotero
 
     if project:
@@ -367,6 +355,30 @@ def doctor() -> None:
         all_ok &= _ok(
             f"opencode {version or '?'} is not OpenCode 2", False, OPENCODE_INSTALL
         )
+    if found and major == 2:
+        if project:
+            from .opencode_sessions import OpenCodeUnavailable, available_models
+
+            try:
+                available = available_models(project)
+            except OpenCodeUnavailable as exc:
+                typer.secho(
+                    f"Note: could not check the Peer and Critic models: {exc}",
+                    fg="yellow",
+                )
+            else:
+                for agent in ("peer", "critic"):
+                    ref = parse_agent_ref(
+                        getattr(project.agents, agent), field=f"[agents] {agent}"
+                    )
+                    all_ok &= _ok(
+                        f"{agent} model {ref}",
+                        ref.base in available,
+                        "connect that provider in OpenCode, or fix "
+                        f"[agents] {agent} in rai.toml (`opencode models` lists them)",
+                    )
+        else:
+            say("(Run inside a project to check the Peer and Critic models.)")
     for tool, fix in (
         ("uvx", "uvx ships with uv"),
         ("git", "sudo apt install git"),
@@ -445,7 +457,9 @@ def show_config() -> None:
     say(f"Settings for {scope}\n")
     for section, key, value, source in describe(project):
         say(f"[{section}] {key} = {value!r}   <- {source}")
-    say(f"\nEmbeddings use Ollama at {ollama_host(project)}")
+    embed_ref = parse_ref(project.models.embedding, field="[models] embedding")
+    embed_provider = provider_for(embed_ref, field="[models] embedding")
+    say(f"\nEmbeddings use {embed_provider.label} ({project.models.embedding})")
 
 
 # ingest ----------------------------------------------------------------------
@@ -1254,7 +1268,7 @@ def selftest(
         ),
     ] = None,
 ) -> None:
-    """Test your real setup: OpenCode Go models, Ollama embeddings, Zotero,
+    """Test your real setup: configured models and embeddings, Zotero,
     Docling, APIs, MCP servers and OpenCode.
 
     Pass --project (before the command) to also check that project's Zotero

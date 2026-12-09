@@ -11,7 +11,8 @@ import httpx
 import pytest
 
 from rai import embed, llm
-from rai.config import OPENCODE_GO_CHAT_URL, opencode_go_key, parse_ref
+from rai.config import parse_ref
+from rai.providers import OPENCODE_BASE_URL, OPENCODE_GO_BASE_URL, opencode_key
 
 
 class Response:
@@ -402,9 +403,9 @@ def test_map_model_calls_can_cancel_pending_on_error(project, monkeypatch):
 def test_opencode_key_accepts_either_environment_name(monkeypatch):
     monkeypatch.delenv("OPENCODE_API_KEY", raising=False)
     monkeypatch.setenv("OPENCODE_GO_API_KEY", "fallback-key")
-    assert opencode_go_key() == "fallback-key"
+    assert opencode_key() == "fallback-key"
     monkeypatch.setenv("OPENCODE_API_KEY", "primary-key")
-    assert opencode_go_key() == "primary-key"
+    assert opencode_key() == "primary-key"
 
 
 def test_stage_without_a_key_fails_clearly(project, monkeypatch):
@@ -416,7 +417,7 @@ def test_stage_without_a_key_fails_clearly(project, monkeypatch):
 
 
 def test_chat_posts_to_the_opencode_endpoint_with_its_headers(project, monkeypatch):
-    project.models.research = "opencode-go/model"
+    project.models.reading = "opencode-go/model"
     monkeypatch.setenv("OPENCODE_API_KEY", "test-key")
     captured: dict = {}
 
@@ -435,11 +436,69 @@ def test_chat_posts_to_the_opencode_endpoint_with_its_headers(project, monkeypat
             return opencode_reply("ok")
 
     monkeypatch.setattr("rai.llm.httpx.Client", Client)
-    assert llm.chat(project, "s", "u", stage="research") == "ok"
-    assert captured["url"] == OPENCODE_GO_CHAT_URL
+    assert llm.chat(project, "s", "u", stage="reading") == "ok"
+    assert captured["url"] == f"{OPENCODE_GO_BASE_URL}/openai/v1/chat/completions"
     assert captured["headers"]["Authorization"] == "Bearer test-key"
     assert captured["headers"]["User-Agent"] == "rai/0.1"
     assert captured["headers"]["x-opencode-session"].startswith("ses_rai_")
+
+
+def test_chat_posts_to_the_console_endpoint_with_the_same_key(project, monkeypatch):
+    project.models.reading = "opencode/console-model"
+    monkeypatch.setenv("OPENCODE_API_KEY", "test-key")
+    captured: dict = {}
+
+    class Client:
+        def __init__(self, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def post(self, url, json, headers):
+            captured.update(url=url, json=json, headers=headers)
+            return opencode_reply("ok")
+
+    monkeypatch.setattr("rai.llm.httpx.Client", Client)
+    assert llm.chat(project, "s", "u", stage="reading") == "ok"
+    assert captured["url"] == f"{OPENCODE_BASE_URL}/openai/v1/chat/completions"
+    assert captured["headers"]["Authorization"] == "Bearer test-key"
+    assert captured["headers"]["x-opencode-session"].startswith("ses_rai_")
+
+
+def test_chat_posts_to_ollama_without_authorization(project, monkeypatch):
+    project.models.reading = "ollama/local"
+    monkeypatch.delenv("OPENCODE_API_KEY", raising=False)
+    monkeypatch.delenv("OPENCODE_GO_API_KEY", raising=False)
+    captured: dict = {}
+
+    class Client:
+        def __init__(self, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def post(self, url, json, headers):
+            captured.update(url=url, json=json, headers=headers)
+            return opencode_reply("ok")
+
+    monkeypatch.setattr("rai.llm.httpx.Client", Client)
+    assert llm.chat(project, "s", "u", stage="reading") == "ok"
+    assert captured["url"] == "http://127.0.0.1:11434/v1/chat/completions"
+    assert "Authorization" not in captured["headers"]
+
+
+def test_an_unknown_internal_provider_is_a_clear_llm_error(project):
+    project.models.reading = "made-up/model"
+    with pytest.raises(llm.LLMError, match="unknown provider 'made-up'"):
+        llm.chat(project, "s", "u", stage="reading")
 
 
 def test_schema_rejection_falls_back_to_prompted_json(project, monkeypatch):
@@ -616,7 +675,7 @@ def _recording_client(monkeypatch, vectors):
             }
             return httpx.Response(200, json=body, request=request)
 
-    monkeypatch.setattr("rai.embed.httpx.Client", Client)
+    monkeypatch.setattr("rai.providers.httpx.Client", Client)
     return timeouts
 
 
@@ -658,6 +717,6 @@ def test_a_stalled_embedding_service_fails_with_a_reason_not_silence(
         def post(self, *args, **kwargs):
             raise httpx.ReadTimeout("")
 
-    monkeypatch.setattr("rai.embed.httpx.Client", Stalled)
+    monkeypatch.setattr("rai.providers.httpx.Client", Stalled)
     with pytest.raises(RuntimeError, match="ReadTimeout"):
         embed.embed_query(project, "a question")

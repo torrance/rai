@@ -18,7 +18,7 @@ import pytest
 
 from rai.brief import build_brief
 
-from .conftest import need_model_key
+from .conftest import need_agent_models
 
 pytestmark = pytest.mark.live
 
@@ -131,15 +131,15 @@ def test_agents_load_and_the_drafts_guard_holds_in_opencodes_own_rules(
         assert name in agents, f"{name} didn't load: {sorted(agents)}"
     assert "build" not in agents and "plan" not in agents, "built-in agents are on"
 
-    from rai.config import parse_ref
+    from rai.config import parse_agent_ref
 
     expected_models = {
-        "peer": project.models.research,
-        "critic": project.models.sparring,
+        "peer": project.agents.peer,
+        "critic": project.agents.critic,
     }
     for name in ours:
         model = agents[name].get("model") or {}
-        expected = parse_ref(expected_models[name])
+        expected = parse_agent_ref(expected_models[name])
         assert (model.get("providerID"), model.get("id")) == (
             expected.provider,
             expected.model,
@@ -213,7 +213,7 @@ def test_agents_load_and_the_drafts_guard_holds_in_opencodes_own_rules(
 
 @pytest.fixture(scope="module")
 def agent_run(session_project):
-    need_model_key(session_project, "research", "sparring")
+    need_agent_models(session_project)
     help_text = _run(session_project, "run", "--help", timeout=60)
     if (
         help_text.returncode != 0
