@@ -93,7 +93,7 @@ Inside OpenCode the agents can only do what rai allows. Both can search and read
 
 ## Setting up
 
-You do this once per machine. rai splits heavy work (computing search embeddings) from the rest. Its reading and summarising calls default to OpenCode Go; you can choose OpenCode Go, OpenCode Console or Ollama for them in `rai.toml`. Search embeddings use Ollama. The Peer and Critic chat agents use whatever model OpenCode has access to. The machine you write on needs OpenCode, Zotero, Pandoc and a few small tools; the embedding model can run on the same machine or on a more powerful one you can reach over the network.
+You do this once per machine. rai splits heavy work (computing search embeddings) from the rest. Its reading and summarising calls can use OpenCode Go (the default), OpenCode Console or Ollama; set them in `rai.toml`. Search embeddings use Ollama. The Peer and Critic chat agents use whatever model OpenCode has access to. The machine you write on needs OpenCode, Zotero, Pandoc and a few small tools; the embedding model can run on the same machine or on a more powerful one you can reach over the network.
 
 ### 1. System tools
 
@@ -111,6 +111,8 @@ ollama pull qwen3-embedding:8b-q4_K_M
 ```
 
 If Ollama runs on another machine, point rai at it with `[ollama] host` (for example through an SSH port forward: `ssh -N -L 11435:127.0.0.1:11434 you@ollama-server`). You can also use an Ollama chat model for rai's own reading and summarising stages by naming it in `rai.toml`; the Peer and Critic agents use whatever model OpenCode has.
+
+If you use an Ollama model for reading or summarising, give it a large context window. rai sends a short source as one whole unit (up to about 60,000 tokens by default; longer sources are split into units of up to 40,000), and Ollama's default context is 4,096, so long reads would be silently cut short. Set the context as high as the model allows — at least 65,536 — either server-wide with `OLLAMA_CONTEXT_LENGTH=65536` when starting `ollama serve`, or in a model's Modelfile (`PARAMETER num_ctx 65536`, then `ollama create` and use that model's name in `rai.toml`). If your model's maximum is smaller, lower `single_unit_tokens` and `unit_max_tokens` in `[limits]` to fit.
 
 ### 3. rai itself
 
@@ -232,7 +234,7 @@ Embeddings currently use Ollama only. If you change the embedding model or `embe
 | `[agents] peer` | `opencode-go/deepseek-v4.1-flash` | The model behind **Peer** |
 | `[agents] critic` | `opencode-go/gemini-4-argon` | The model behind **Critic** |
 
-If you change `[agents]`, the `[opencode]` or `[scout]` sections, run `rai sync` so the project's OpenCode files follow (see [below](#what-rai-sync-does)). `rai doctor` checks both agent models against `opencode models`. If you change `[models] reading` or `summarising`, rai notices the new model and rebuilds the affected cards, maps and digests on the next `rai refresh`.
+If you change `[agents]`, the `[opencode]` or `[scout]` sections, run `rai sync` so the project's OpenCode files follow (see [below](#what-rai-sync-does)). `rai doctor` checks both agent models against `opencode models`. If you change `[models] reading` or `summarising`, rai notices the new model and rebuilds the affected cards, maps and digests on the next `rai refresh`. Moving the same model to a different provider (for example `opencode-go/x` to `opencode/x`) counts as a change. Use `rai refresh --dry-run` first to see the cost.
 
 Other settings you may meet: `[scout] paper_sources` (which scholarly databases the paper search may use; the default leaves out science and computing sources that crowd out social science and humanities results), and `[limits]` (for example `deep_read_max_units`, how many chapters of a book one deep read may open, default 3; and `unit_read_workers`, how many unit reads may run at once in card builds and deep reads, default 4).
 
