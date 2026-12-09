@@ -1390,6 +1390,19 @@ def test_only_quiet_sessions_need_a_digest(project, monkeypatch):
     history_digest.digest_session(project, "S1")
     assert history_digest.digest_candidates(project) == []
 
+    from rai.config import model_identity
+
+    digest_file = project.state_dir / "history_digests" / "S1.json"
+    stored = json.loads(digest_file.read_text(encoding="utf-8"))
+    assert stored["model"] == model_identity(project.models.summarising)
+
+    # A bare Ollama name and the provider-qualified spelling are one model.
+    project.models.summarising = "ollama/qwen3:8b"
+    stored = json.loads(digest_file.read_text(encoding="utf-8"))
+    stored["model"] = "qwen3:8b"
+    digest_file.write_text(json.dumps(stored), encoding="utf-8")
+    assert history_digest.digest_candidates(project) == []
+
     _append_jsonl(
         turn_path(project, "S1"),
         [

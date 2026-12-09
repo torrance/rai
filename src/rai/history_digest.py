@@ -17,7 +17,7 @@ from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from .config import Project
+from .config import Project, model_identity, same_model
 from .history import (
     HistoryTurn,
     _lock,
@@ -377,7 +377,7 @@ def digest_session(project: Project, handle: str) -> dict[str, Any]:
             "opencode_id": str(record.get("opencode_id") or ""),
             "covers_through_turn": turns[-1].turn,
             "prompt_version": artefact_prompt_version("history_digest"),
-            "model": project.models.summarising,
+            "model": model_identity(project.models.summarising),
             "generated_at": utc_now(),
             "digest": digest,
         }
@@ -422,7 +422,7 @@ def digest_candidates(
             if (
                 digest_covers(current, turns[-1].turn)
                 and current.get("prompt_version") == version
-                and current.get("model") == project.models.summarising
+                and same_model(current.get("model"), project.models.summarising)
                 and str(body.get("title") or "").strip()
                 and str(body.get("summary") or "").strip()
             ):
