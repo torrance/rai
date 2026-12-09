@@ -501,6 +501,28 @@ def test_an_unknown_internal_provider_is_a_clear_llm_error(project):
         llm.chat(project, "s", "u", stage="reading")
 
 
+def test_a_403_from_the_console_explains_free_tier_models(project, monkeypatch):
+    project.models.reading = "opencode/some-free-model"
+    monkeypatch.setenv("OPENCODE_API_KEY", "test-key")
+
+    class Client:
+        def __init__(self, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def post(self, url, json, headers):
+            return httpx.Response(403, text="forbidden")
+
+    monkeypatch.setattr("rai.llm.httpx.Client", Client)
+    with pytest.raises(llm.LLMError, match="free-tier models only work inside"):
+        llm.chat(project, "s", "u", stage="reading")
+
+
 def test_schema_rejection_falls_back_to_prompted_json(project, monkeypatch):
     project.models.reading = "opencode-go/model"
     calls: list[dict] = []

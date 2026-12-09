@@ -255,9 +255,15 @@ def _without_schema(payload: dict[str, Any]) -> dict[str, Any]:
 
 def _content(response: httpx.Response, ref: ModelRef, stage: str) -> str:
     if response.status_code != 200:
+        hint = ""
+        if response.status_code == 403 and ref.provider == "opencode":
+            hint = (
+                " OpenCode's free-tier models only work inside OpenCode; "
+                "use a paid model, OpenCode Go or Ollama for rai's own stages."
+            )
         raise LLMError(
             f"The {stage} model {ref} ({ref.provider}) returned "
-            f"{response.status_code}: {response.text[:500]}"
+            f"{response.status_code}: {response.text[:500]}{hint}"
         )
     try:
         data = response.json()
