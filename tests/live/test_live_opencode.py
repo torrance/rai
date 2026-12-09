@@ -69,6 +69,16 @@ def test_opencode_is_version_2(session_project):
     print("OpenCode", match.group(0))
 
 
+def test_opencode_lists_the_configured_agent_models(session_project):
+    from rai.config import parse_agent_ref
+    from rai.opencode_sessions import available_models
+
+    available = available_models(session_project)
+    assert available, "`opencode models` printed nothing rai could read"
+    for agent in (session_project.agents.peer, session_project.agents.critic):
+        assert parse_agent_ref(agent).base in available
+
+
 def wait_for_servers(project, seconds=180):
     """OpenCode 2 starts a background service on first use, so the servers take a
     moment to connect (and before then `mcp list` may report none at all)."""
