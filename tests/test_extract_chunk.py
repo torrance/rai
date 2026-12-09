@@ -1,4 +1,7 @@
+import posixpath
+import zipfile
 from pathlib import Path
+from xml.sax.saxutils import escape
 
 import pymupdf
 import pytest
@@ -8,6 +11,82 @@ from rai.chunk import make_chunks, make_units, marked_text
 from rai.extract import _plain, extract
 
 from .conftest import SAMPLE
+
+
+def _make_epub(
+    path: Path,
+    chapters: list[tuple[str, str, str]],
+    *,
+    toc: list[str] | None = None,
+    nav_map: str | None = None,
+    ncx_path: str = "toc.ncx",
+    title: str = "Test Book",
+    creator: str | None = "A. Writer",
+    date: str | None = "2024",
+) -> Path:
+    """A minimal EPUB 2 with one XHTML file per chapter."""
+    manifest = "\n".join(
+        f'<item id="{cid}" href="{name}" media-type="application/xhtml+xml"/>'
+        for cid, name, _ in chapters
+    )
+    spine = "\n".join(f'<itemref idref="{cid}"/>' for cid, _, _ in chapters)
+    ncx_dir = posixpath.dirname(ncx_path)
+    nav_points = nav_map or ""
+    if nav_map is None and toc:
+        nav_points = "\n".join(
+            f'<navPoint id="n{i}" playOrder="{i}"><navLabel><text>{escape(label)}'
+            "</text></navLabel>"
+            f'<content src="{posixpath.relpath(name, ncx_dir or ".")}"/>'
+            "</navPoint>"
+            for i, (label, (_, name, _)) in enumerate(
+                zip(toc, chapters, strict=False), 1
+            )
+        )
+    creator_xml = (
+        f"<dc:creator>{escape(creator)}</dc:creator>" if creator is not None else ""
+    )
+    date_xml = f"<dc:date>{escape(date)}</dc:date>" if date is not None else ""
+    opf = f"""<?xml version="1.0" encoding="utf-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" unique-identifier="id" version="2.0">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:title>{escape(title)}</dc:title>
+    {creator_xml}
+    {date_xml}
+    <dc:identifier id="id">test-book</dc:identifier>
+    <dc:language>en</dc:language>
+  </metadata>
+  <manifest>
+    <item id="ncx" href="{ncx_path}" media-type="application/x-dtbncx+xml"/>
+    {manifest}
+  </manifest>
+  <spine toc="ncx">{spine}</spine>
+</package>"""
+    ncx = f"""<?xml version="1.0" encoding="utf-8"?>
+<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1">
+  <head><meta name="dtb:uid" content="test-book"/></head>
+  <docTitle><text>{escape(title)}</text></docTitle>
+  <navMap>{nav_points}</navMap>
+</ncx>"""
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("mimetype", "application/epub+zip", zipfile.ZIP_STORED)
+        z.writestr(
+            "META-INF/container.xml",
+            '<?xml version="1.0"?>'
+            '<container version="1.0" '
+            'xmlns="urn:oasis:names:tc:opendocument:xmlns:container">'
+            '<rootfiles><rootfile full-path="OEBPS/content.opf" '
+            'media-type="application/oebps-package+xml"/></rootfiles></container>',
+        )
+        z.writestr("OEBPS/content.opf", opf)
+        z.writestr(f"OEBPS/{ncx_path}", ncx)
+        for cid, name, body in chapters:
+            z.writestr(
+                f"OEBPS/{name}",
+                '<?xml version="1.0" encoding="utf-8"?>'
+                '<html xmlns="http://www.w3.org/1999/xhtml">'
+                f"<head><title>{escape(cid)}</title></head><body>{body}</body></html>",
+            )
+    return path
 
 
 def test_plain_text_blocks_have_headings_and_paras():
@@ -22,6 +101,143 @@ def test_plain_text_blocks_have_headings_and_paras():
 def test_hyphenation_is_rejoined():
     result = _plain("A long word: algo-\nrithmic management.")
     assert "algorithmic" in result.blocks[0]["text"]
+
+
+def test_epub_div_paragraphs_use_toc_heading(tmp_path: Path):
+    path = _make_epub(
+        tmp_path / "div.epub",
+        [
+            (
+                "c1",
+                "ch1.xhtml",
+                '<div class="heading">Chapter One</div>'
+                '<div class="body">First paragraph.</div>'
+                '<div class="body">Second <span>paragraph</span> continues.</div>',
+            )
+        ],
+        toc=["Chapter One"],
+    )
+    result = extract(path)
+    assert result.status == "ok"
+    assert [b["text"] for b in result.blocks] == [
+        "Chapter One",
+        "First paragraph.",
+        "Second paragraph continues.",
+    ]
+    assert [b["kind"] for b in result.blocks] == ["paragraph"] * 3
+    assert [b["para"] for b in result.blocks] == [1, 2, 3]
+    assert all(b["chapter"] == 1 for b in result.blocks)
+    assert all(b["heading_path"] == "Chapter One" for b in result.blocks)
+
+
+def test_epub_semantic_markup_is_walked_once(tmp_path: Path):
+    path = _make_epub(
+        tmp_path / "semantic.epub",
+        [
+            (
+                "c1",
+                "ch1.xhtml",
+                "<h1>Chapter One</h1>"
+                "<p>Opening paragraph.</p>"
+                "<!-- editorial note, not text -->"
+                "<blockquote><p>Quoted text.</p></blockquote>"
+                "<ul><li>List item.</li></ul>"
+                "<section><hgroup><h2>Subsection</h2></hgroup>"
+                "<p>Nested paragraph.</p></section>",
+            )
+        ],
+        toc=["Chapter One"],
+    )
+    result = extract(path)
+    assert [b["text"] for b in result.blocks] == [
+        "Chapter One",
+        "Opening paragraph.",
+        "Quoted text.",
+        "List item.",
+        "Subsection",
+        "Nested paragraph.",
+    ]
+    assert [b["kind"] for b in result.blocks] == [
+        "heading",
+        "paragraph",
+        "quote",
+        "paragraph",
+        "heading",
+        "paragraph",
+    ]
+    assert result.blocks[2]["heading_path"] == "Chapter One"
+    assert result.blocks[5]["heading_path"] == "Chapter One > Subsection"
+
+
+def test_epub_nested_selected_tags_are_not_duplicated(tmp_path: Path):
+    path = _make_epub(
+        tmp_path / "nested.epub",
+        [
+            (
+                "c1",
+                "ch1.xhtml",
+                "<blockquote><p>Quoted text.</p></blockquote>"
+                "<ol><li><p>Nested item.</p></li></ol>",
+            )
+        ],
+        toc=["Chapter One"],
+    )
+    result = extract(path)
+    assert [b["text"] for b in result.blocks] == ["Quoted text.", "Nested item."]
+    assert [b["kind"] for b in result.blocks] == ["quote", "paragraph"]
+    assert sum(len(b["text"].split()) for b in result.blocks) == 4
+
+
+def test_epub_missing_metadata_does_not_crash(tmp_path: Path):
+    path = _make_epub(
+        tmp_path / "metadata.epub",
+        [("c1", "ch1.xhtml", "<p>Text.</p>")],
+        creator="",
+        date="",
+    )
+    result = extract(path)
+    assert result.metadata == {"title": "Test Book", "authors": [], "year": ""}
+    assert result.blocks[0]["text"] == "Text."
+
+
+def test_epub_without_toc_still_extracts(tmp_path: Path):
+    path = _make_epub(
+        tmp_path / "no-toc.epub",
+        [("c1", "ch1.xhtml", '<div class="body">Text.</div>')],
+    )
+    result = extract(path)
+    assert result.blocks[0]["text"] == "Text."
+    assert result.blocks[0]["heading_path"] == ""
+
+
+def test_epub_nested_toc_section_title_wins(tmp_path: Path):
+    nav_map = (
+        '<navPoint id="n1" playOrder="1">'
+        "<navLabel><text>Part One</text></navLabel>"
+        '<content src="ch1.xhtml"/>'
+        '<navPoint id="n1a" playOrder="2">'
+        "<navLabel><text>First</text></navLabel>"
+        '<content src="ch1.xhtml#first"/>'
+        "</navPoint></navPoint>"
+    )
+    path = _make_epub(
+        tmp_path / "nested-toc.epub",
+        [("c1", "ch1.xhtml", '<div class="body">Text.</div>')],
+        nav_map=nav_map,
+    )
+    result = extract(path)
+    assert result.blocks[0]["heading_path"] == "Part One"
+
+
+def test_epub_ncx_in_subdirectory_resolves_its_links(tmp_path: Path):
+    path = _make_epub(
+        tmp_path / "subdir-ncx.epub",
+        [("c1", "ch1.xhtml", "<p>Text.</p>")],
+        toc=["Chapter One"],
+        ncx_path="nav/toc.ncx",
+    )
+    result = extract(path)
+    assert result.blocks[0]["heading_path"] == "Chapter One"
 
 
 def test_pdf_page_labels(tmp_path: Path):

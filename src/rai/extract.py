@@ -8,10 +8,12 @@ Every extractor returns the same shape: a list of dicts with ``seq``, ``kind``,
 
 from __future__ import annotations
 
+import posixpath
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote, urlsplit
 
 PDF_SUFFIXES = {".pdf"}
 EPUB_SUFFIXES = {".epub"}
@@ -192,52 +194,194 @@ def _quality_gate(result: Extracted) -> None:
 
 
 # EPUB ------------------------------------------------------------------------
-def _epub(path: Path) -> Extracted:
-    from bs4 import BeautifulSoup
-    from ebooklib import ITEM_DOCUMENT, epub
+_EPUB_HEADING_TAGS = {f"h{level}" for level in range(1, 7)}
+_EPUB_BLOCK_TAGS = {
+    "address",
+    "article",
+    "aside",
+    "blockquote",
+    "body",
+    "caption",
+    "colgroup",
+    "dd",
+    "details",
+    "div",
+    "dl",
+    "dt",
+    "fieldset",
+    "figcaption",
+    "figure",
+    "footer",
+    "form",
+    "header",
+    "hgroup",
+    "hr",
+    "li",
+    "main",
+    "nav",
+    "ol",
+    "p",
+    "pre",
+    "section",
+    "summary",
+    "table",
+    "tbody",
+    "td",
+    "tfoot",
+    "th",
+    "thead",
+    "tr",
+    "ul",
+}
+_EPUB_SKIP_TAGS = {
+    "head",
+    "image",
+    "img",
+    "link",
+    "meta",
+    "script",
+    "style",
+    "svg",
+    "title",
+}
+_EPUB_BLOCK_NAMES = tuple(_EPUB_BLOCK_TAGS | _EPUB_HEADING_TAGS)
+_EPUB_SKIP_NAMES = tuple(_EPUB_SKIP_TAGS)
 
-    book = epub.read_epub(str(path), options={"ignore_ncx": True})
-    result = Extracted()
+
+@dataclass
+class _EpubChapter:
+    """Collect the blocks of one spine document and number its paragraphs."""
+
+    blocks: list[dict[str, Any]]
+    number: int
+    headings: _Headings = field(default_factory=_Headings)
+    para: int = 0
+
+    def add(self, text: str, kind: str, quote: bool = False) -> None:
+        if kind != "heading":
+            self.para += 1
+        self.blocks.append(
+            {
+                "seq": len(self.blocks),
+                "kind": "quote" if quote and kind != "heading" else kind,
+                "heading_path": self.headings.path,
+                "text": text,
+                "chapter": self.number,
+                "para": self.para if kind != "heading" else None,
+            }
+        )
+
+
+def _epub_name(href: str) -> str:
+    """The manifest path in a TOC href, without its fragment or escapes."""
+    return posixpath.normpath(unquote(urlsplit(href).path))
+
+
+def _epub_toc_titles(book: Any) -> dict[str, str]:
+    """Map each spine document to the title its TOC entry gives it."""
+    from ebooklib import epub
+
+    # EbookLib resolves EPUB 3 nav links against the nav document, but leaves
+    # NCX content src values as written, i.e. relative to the NCX file.
+    items = list(book.get_items())
+    base = ""
+    if not any(isinstance(item, epub.EpubNav) for item in items):
+        ncx = next((item for item in items if isinstance(item, epub.EpubNcx)), None)
+        if ncx is not None:
+            base = posixpath.dirname(ncx.get_name())
+
+    def path_of(href: str) -> str:
+        path = unquote(urlsplit(href).path)
+        if base:
+            path = posixpath.join(base, path)
+        return posixpath.normpath(path)
+
+    titles: dict[str, str] = {}
+
+    def visit(entries: Any) -> None:
+        for item in entries:
+            if isinstance(item, tuple):
+                visit([item[0]])  # the section's own href/title comes first
+                visit(item[1])
+            elif isinstance(item, (epub.Link, epub.Section)) and item.href:
+                title = clean_text(item.title or "")
+                if title:
+                    titles.setdefault(path_of(item.href), title)
+
+    visit(book.toc)
+    return titles
+
+
+def _epub_metadata(book: Any) -> dict[str, Any]:
     titles = book.get_metadata("DC", "title")
     creators = book.get_metadata("DC", "creator")
     dates = book.get_metadata("DC", "date")
-    result.metadata = {
-        "title": titles[0][0] if titles else "",
-        "authors": [c[0] for c in creators],
-        "year": (dates[0][0][:4] if dates else ""),
+    return {
+        "title": str(titles[0][0]) if titles and titles[0][0] else "",
+        "authors": [str(c[0]) for c in creators if c and c[0]],
+        "year": str(dates[0][0])[:4] if dates and dates[0][0] else "",
     }
+
+
+def _epub(path: Path) -> Extracted:
+    from bs4 import BeautifulSoup, Comment, NavigableString, Tag
+    from ebooklib import ITEM_DOCUMENT, epub
+
+    def has_block(el: Any) -> bool:
+        return el.find(_EPUB_BLOCK_NAMES) is not None
+
+    def walk(el: Any, chapter: _EpubChapter, quote: bool = False) -> None:
+        for child in el.children:
+            if isinstance(child, Comment):
+                continue
+            if isinstance(child, NavigableString):
+                text = clean_text(str(child))
+                if text:
+                    chapter.add(text, "paragraph", quote)
+                continue
+            if not isinstance(child, Tag) or child.name in _EPUB_SKIP_TAGS:
+                continue
+            if child.name in _EPUB_HEADING_TAGS:
+                text = clean_text(child.get_text(" "))
+                if text:
+                    chapter.headings.push(int(child.name[1]), text[:120])
+                    chapter.add(text, "heading")
+                continue
+            # A leaf block is the paragraph unit. Calibre/Kobo EPUBs often use
+            # <div> where a normal EPUB uses <p>; both become one block here.
+            # Containers are walked so their text is emitted exactly once.
+            if has_block(child):
+                walk(child, chapter, quote or child.name == "blockquote")
+            else:
+                text = clean_text(child.get_text(" "))
+                if text:
+                    chapter.add(text, "paragraph", quote or child.name == "blockquote")
+
+    book = epub.read_epub(str(path), options={"ignore_ncx": True})
+    result = Extracted(metadata=_epub_metadata(book))
+    titles = _epub_toc_titles(book)
     chapter = 0
     for idref, _linear in book.spine:
         item = book.get_item_with_id(idref)
         if item is None or item.get_type() != ITEM_DOCUMENT:
             continue
         soup = BeautifulSoup(item.get_content(), "html.parser")
-        elements = soup.find_all(["h1", "h2", "h3", "h4", "p", "blockquote", "li"])
-        if not any(clean_text(e.get_text(" ")) for e in elements):
+        body = soup.body
+        if body is None:
             continue
-        chapter += 1
-        headings = _Headings()
-        para = 0
-        for el in elements:
-            text = clean_text(el.get_text(" "))
-            if not text:
-                continue
-            if el.name in {"h1", "h2", "h3", "h4"}:
-                headings.push(int(el.name[1]), text[:120])
-                kind = "heading"
-            else:
-                para += 1
-                kind = "quote" if el.name == "blockquote" else "paragraph"
-            result.blocks.append(
-                {
-                    "seq": len(result.blocks),
-                    "kind": kind,
-                    "heading_path": headings.path,
-                    "text": text,
-                    "chapter": chapter,
-                    "para": para if kind != "heading" else None,
-                }
-            )
+        for tag in body.find_all(_EPUB_SKIP_NAMES):
+            tag.decompose()
+        chapter_no = chapter + 1
+        section = _EpubChapter(result.blocks, chapter_no)
+        title = titles.get(_epub_name(item.get_name()))
+        if title:
+            # The TOC is the EPUB-native chapter structure. A real <h1> in the
+            # document replaces this seed because push(1, ...) pops it.
+            section.headings.push(1, clean_text(title)[:120])
+        start = len(result.blocks)
+        walk(body, section)
+        if len(result.blocks) > start:
+            chapter = chapter_no
     return result
 
 

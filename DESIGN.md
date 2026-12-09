@@ -46,7 +46,7 @@ The harness checkout and writer projects are independent: rai can be installed a
 
 | Layer / Component | Responsibility | Guarantee |
 | --- | --- | --- |
-| **PyMuPDF & Docling** | PDF/EPUB/HTML block extraction | Printed page labels preserved; Docling runs on the installed PyTorch backend (CPU by default on Linux/Windows, MPS on Apple Silicon; CUDA or a ROCm family group optional); `needs_ocr` / `low_text` quality gates (no silent OCR guessing) |
+| **PyMuPDF, Docling & EbookLib** | PDF/EPUB/HTML block extraction | Printed page labels preserved for PDFs; EPUBs walk the body as leaf block elements, so `<p>` and calibre/Kobo `<div>` paragraphs extract identically, with the TOC seeding chapter paths; Docling runs on the installed PyTorch backend (CPU by default on Linux/Windows, MPS on Apple Silicon; CUDA or a ROCm family group optional); `needs_ocr` / `low_text` quality gates (no silent OCR guessing) |
 | **Metadata-only sources** | Zotero items with no file attachment | `status=metadata_only`: bibliographic record, reading status and the writer's Zotero notes only; no blocks, chunks or card. A file attachment that is missing on disk remains a skip, so text is never silently discarded. |
 | **Pandoc-based Markdown/Typst parser** | Draft AST & claim extraction | Exact paragraph indexing + cited key tracking into the claims ledger & `.rai/citations.json`; regex fallback when Pandoc is unavailable |
 | **Hybrid retrieval** | `search_passages` & `search_history` | SQLite FTS5 + sqlite-vec/NumPy fused with Reciprocal Rank Fusion (`1 / (60 + rank + 1)` for 1-based ranks) |
@@ -241,7 +241,7 @@ Sessions have no wrap or tidy-up ceremony. Rai keeps the whole conversation; a b
 | `zotero.py` | Read-only Zotero local desktop API & Better BibTeX key resolution |
 | `reembed.py` | Recompute every stored vector from its text after an embedding-model change |
 | `ingest.py` | Zotero and `sources-local/` ingestion, metadata-only records for Zotero items without attachments, source-role detection, Zotero annotation capture, re-embedding |
-| `extract.py` | Docling / PyMuPDF / ebooklib / trafilatura extractors |
+| `extract.py` | Docling / PyMuPDF / EbookLib / BeautifulSoup / trafilatura extractors; the EPUB walker uses leaf block elements and TOC chapter titles |
 | `chunk.py` | Chunking for vector retrieval & larger units for reading pipelines |
 | `embed.py` | Embedding facade: batching, timeouts, normalisation and dimension checks, delegated to the configured provider (Ollama today) |
 | `store.py` | SQLite schema and queries for sources, source identifiers, blocks, chunks, annotations, references and notes |
