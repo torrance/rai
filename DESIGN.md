@@ -280,9 +280,10 @@ Ollama. `providers.py` is the only module that knows endpoints and credentials:
 Both OpenCode adapters share `OPENCODE_API_KEY` (falling back to
 `OPENCODE_GO_API_KEY`); the provider name chooses which plan is billed. Ollama needs
 no key. `Provider.supports_chat` and `supports_embed` describe what rai's adapter can
-do: OpenCode is chat-only here, Ollama does both. `[models] embedding` is additionally
-policy-restricted to Ollama (`EMBEDDING_PROVIDERS`), even though the OpenCode APIs
-also expose embedding endpoints; adding that adapter is a later change.
+do: OpenCode is chat-only here, Ollama does both. `[models] embedding` can only use a
+provider whose adapter implements `embed` (`supports_embed`); today that is Ollama.
+OpenCode's APIs also expose embedding endpoints; adding that adapter is a later
+change.
 
 `[agents] peer` and `[agents] critic` are opaque OpenCode references: any
 `provider/model[#variant]` OpenCode can reach, including third-party providers and

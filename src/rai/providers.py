@@ -30,11 +30,6 @@ OPENCODE_API_KEY_ENVS = ("OPENCODE_API_KEY", "OPENCODE_GO_API_KEY")
 OPENCODE_BASE_URL = "https://opencode.ai/inference"
 OPENCODE_GO_BASE_URL = f"{OPENCODE_BASE_URL}/go"
 
-# Which providers [models] embedding may use. This is a rai policy, not a
-# statement about a provider's API: OpenCode Go and Console expose embedding
-# endpoints too, but rai does not implement that adapter yet.
-EMBEDDING_PROVIDERS = ("ollama",)
-
 MODEL_LIST_TIMEOUT = httpx.Timeout(connect=10, read=15, write=10, pool=10)
 EMBED_BULK_TIMEOUT = httpx.Timeout(connect=10, read=600, write=60, pool=10)
 EMBED_INTERACTIVE_TIMEOUT = httpx.Timeout(connect=5, read=90, write=30, pool=5)
@@ -240,5 +235,25 @@ def provider_for(ref: ModelRef, *, field: str = "model") -> Provider:
         raise ProviderError(
             f"{field}: unknown provider {ref.provider!r} in {ref}; "
             f"known providers: {known}"
+        )
+    return provider
+
+
+def embedding_provider(ref: ModelRef, *, field: str = "[models] embedding") -> Provider:
+    """The provider for ``ref``, which must be able to embed in rai.
+
+    This is the one place that decides which providers may serve embeddings.
+    OpenCode's inference API has an embeddings endpoint too, but rai has no
+    adapter for it yet; adding one means setting ``supports_embed`` and
+    implementing ``embed`` on that provider.
+    """
+    provider = provider_for(ref, field=field)
+    if not provider.supports_embed:
+        capable = ", ".join(
+            sorted(p.name for p in PROVIDERS.values() if p.supports_embed)
+        )
+        raise ProviderError(
+            f"{field} must use {capable}; rai cannot get embeddings from "
+            f"{provider.label} yet."
         )
     return provider

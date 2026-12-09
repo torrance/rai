@@ -497,22 +497,10 @@ def _validate(project: Project) -> None:
     except ConfigError as exc:
         problems.append(str(exc))
     else:
-        if embed_ref.provider not in providers.EMBEDDING_PROVIDERS:
-            problems.append(
-                "[models] embedding must use ollama; rai does not yet use the "
-                "other providers for embeddings."
-            )
-        else:
-            try:
-                provider = providers.provider_for(embed_ref, field="[models] embedding")
-            except providers.ProviderError as exc:
-                problems.append(str(exc))
-            else:
-                if not provider.supports_embed:
-                    problems.append(
-                        f"[models] embedding: {provider.label} cannot produce "
-                        "embeddings in rai."
-                    )
+        try:
+            providers.embedding_provider(embed_ref)
+        except providers.ProviderError as exc:
+            problems.append(str(exc))
         if embed_ref.variant:
             problems.append("[models] embedding can't have a #variant.")
     for agent in ("peer", "critic"):

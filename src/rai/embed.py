@@ -12,12 +12,8 @@ from collections.abc import Sequence
 
 import numpy as np
 
-from .config import Project, parse_ref
-from .providers import (
-    EMBEDDING_PROVIDERS,
-    ProviderError,
-    provider_for,
-)
+from .config import ModelRef, Project, parse_ref
+from .providers import Provider, ProviderError, embedding_provider
 
 BATCH = 32
 
@@ -53,18 +49,9 @@ def _why(exc: Exception) -> str:
     return str(exc) or type(exc).__name__
 
 
-def _embedding_provider(project: Project):
-    try:
-        ref = parse_ref(project.models.embedding, field="[models] embedding")
-        provider = provider_for(ref, field="[models] embedding")
-    except ProviderError as exc:
-        raise RuntimeError(f"[models] embedding: {exc}") from exc
-    if ref.provider not in EMBEDDING_PROVIDERS or not provider.supports_embed:
-        raise RuntimeError(
-            f"[models] embedding must use {' or '.join(EMBEDDING_PROVIDERS)}; "
-            f"{provider.label} is not an embedding provider in rai."
-        )
-    return ref, provider
+def _embedding_provider(project: Project) -> tuple[ModelRef, Provider]:
+    ref = parse_ref(project.models.embedding, field="[models] embedding")
+    return ref, embedding_provider(ref)
 
 
 def _embed(
