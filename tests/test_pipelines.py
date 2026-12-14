@@ -1690,6 +1690,12 @@ def test_a_card_built_before_a_source_became_the_writers_own_notes_is_removed(
 
     # The file does not change: only what it is to the project does.
     sidecar.write_text("cite_key: writer2024\nrole: writer_notes\n")
+    # Keep this test hermetic: refresh must not read the developer's real Zotero.
+    config_path = project.root / "rai.toml"
+    config_path.write_text(
+        re.sub(r"^tags = .*$", "tags = []", config_path.read_text(), flags=re.M),
+        encoding="utf-8",
+    )
     out = CliRunner().invoke(app, ["--project", str(project.root), "refresh"])
     assert out.exit_code == 0, out.output
     assert "writer2024: removed the card" in out.output
