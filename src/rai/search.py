@@ -2,14 +2,21 @@
 
 from __future__ import annotations
 
+import json
 import re
 import sqlite3
 from typing import Any
 
 import numpy as np
+from rapidfuzz import fuzz
 
 from .config import estimate_tokens
 from .embed import embed_query
+from .output import (
+    MAX_TOOL_OUTPUT_BYTES,
+    MAX_TOOL_OUTPUT_TOKENS,
+    clip_tool_text,
+)
 from .store import VEC_K_MAX, Store, authors_list, citation, loc_label
 
 RRF_K = 60
@@ -223,18 +230,64 @@ SECTION_RE = re.compile(
 )
 
 
+def _heading_aliases(name: str) -> list[str]:
+    """Ways a model may name a heading, most literal first."""
+    base = name.strip().strip("'\"\u2018\u2019\u201c\u201d").strip()
+    if not base:
+        return []
+    aliases = [base]
+    without_directive = re.sub(
+        r"^(?:chapter|ch\.?|part|section)\s+\d+[.:)]?\s+", "", base, flags=re.I
+    ).strip()
+    if without_directive and without_directive != base:
+        aliases.append(without_directive)
+    without_number = re.sub(r"^\d+[.:)]?\s+", "", base).strip()
+    if without_number and without_number != base:
+        aliases.append(without_number)
+    for value in list(aliases):
+        if ":" in value:
+            aliases.extend(part.strip() for part in value.split(":") if part.strip())
+    return list(dict.fromkeys(alias for alias in aliases if alias))
+
+
 def _heading_span(store: Store, source_id: int, name: str) -> tuple[int, int] | None:
-    name = name.strip().strip("'\"\u2018\u2019\u201c\u201d").strip()
-    if not name:
+    aliases = _heading_aliases(name)
+    if not aliases:
         return None
-    escaped = name.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-    row = store.conn.execute(
-        "SELECT seq FROM blocks WHERE source_id=? AND kind='heading' "
-        "AND text LIKE ? ESCAPE '\\' ORDER BY seq LIMIT 1",
-        (source_id, f"%{escaped}%"),
-    ).fetchone()
-    if row:
-        return row["seq"], row["seq"] + 20
+    rows = store.conn.execute(
+        "SELECT seq, text FROM blocks WHERE source_id=? AND kind='heading' "
+        "ORDER BY seq",
+        (source_id,),
+    ).fetchall()
+    if not rows:
+        return None
+    lowered = [(row["seq"], str(row["text"] or "").casefold()) for row in rows]
+    for alias in aliases:
+        wanted = alias.casefold()
+        for seq, text in lowered:
+            if wanted in text:
+                return seq, seq + 20
+    # Models often shorten or lightly reword a long heading. Accept a unique,
+    # high-confidence fuzzy match; exact/alias matches above always win. Skip
+    # one- and two-word headings and aliases: a short generic title such as
+    # "State" is contained in almost any long query and would match wrongly.
+    for alias in aliases:
+        words = re.findall(r"\w+", alias.casefold())
+        if len(words) < 3:
+            continue
+        wanted = " ".join(words)
+        scored = []
+        for seq, text in lowered:
+            heading_words = re.findall(r"\w+", text)
+            if len(heading_words) < 3:
+                continue
+            scored.append((fuzz.token_set_ratio(wanted, text), seq))
+        scored.sort(reverse=True)
+        if scored and scored[0][0] >= 92:
+            best_score = scored[0][0]
+            best = [seq for score, seq in scored if score == best_score]
+            if len(best) == 1:
+                return best[0], best[0] + 20
     return None
 
 
@@ -465,11 +518,13 @@ def widen(
 
 def format_blocks(
     blocks: list[sqlite3.Row], max_tokens: int
-) -> tuple[str, list[sqlite3.Row], bool]:
+) -> tuple[str, list[sqlite3.Row], bool, str]:
     out: list[str] = []
     shown: list[sqlite3.Row] = []
     used = 0
+    used_bytes = 0
     truncated = False
+    resume_at = ""
     last_marker = None
     for b in blocks:
         marker = loc_label([b])
@@ -477,17 +532,27 @@ def format_blocks(
         if marker and marker != last_marker:
             line = f"[{marker}] {line}"
             last_marker = marker
-        used += estimate_tokens(line)
-        if used > max_tokens:
+        line_bytes = len(line.encode("utf-8")) + (2 if out else 0)
+        if (
+            used + estimate_tokens(line) > max_tokens
+            or used_bytes + line_bytes > MAX_TOOL_OUTPUT_BYTES
+        ):
             truncated = True
+            resume_at = marker or f"seq:{b['seq']}"
             break
+        used += estimate_tokens(line)
+        used_bytes += line_bytes
         out.append(line)
         shown.append(b)
-    return "\n\n".join(out), shown, truncated
+    return "\n\n".join(out), shown, truncated, resume_at
 
 
-def outline(store: Store, source_ref: str | int) -> dict[str, Any]:
-    """Every extracted heading with a location the agent can read next."""
+def outline(
+    store: Store,
+    source_ref: str | int,
+    max_tokens: int = MAX_TOOL_OUTPUT_TOKENS,
+) -> dict[str, Any]:
+    """A bounded outline of the source's headings."""
     source = store.source(source_ref)
     if source is None:
         return {"error": f"No source matches {source_ref!r}."}
@@ -495,8 +560,7 @@ def outline(store: Store, source_ref: str | int) -> dict[str, Any]:
         "SELECT * FROM blocks WHERE source_id=? AND kind='heading' ORDER BY seq",
         (source["id"],),
     ).fetchall()
-    headings = []
-    lines = []
+    all_headings: list[dict[str, Any]] = []
     for row in rows:
         path = row["heading_path"] or ""
         title = row["text"] or ""
@@ -504,33 +568,103 @@ def outline(store: Store, source_ref: str | int) -> dict[str, Any]:
             level = path.count(" > ") + 1 - title.count(" > ")
         else:
             level = 1
-        level = max(1, level)
-        location = loc_label([row]) or f"seq:{row['seq']}"
-        headings.append(
+        all_headings.append(
             {
-                "level": level,
-                "title": row["text"],
-                "location": location,
+                "level": max(1, level),
+                "title": title,
+                "location": loc_label([row]) or f"seq:{row['seq']}",
                 "seq": row["seq"],
             }
         )
-        lines.append(f"{'  ' * (level - 1)}- {row['text']} ({location})")
-    text = (
-        "\n".join(lines)
-        if lines
-        else (
+
+    selected: list[dict[str, Any]] = []
+    lines: list[str] = []
+    used = 0
+    used_bytes = 0
+    for level in sorted({h["level"] for h in all_headings}):
+        for heading in (h for h in all_headings if h["level"] == level):
+            line = (
+                f"{'  ' * (heading['level'] - 1)}- "
+                f"{heading['title']} ({heading['location']})"
+            )
+            line_bytes = len(line.encode("utf-8")) + (1 if lines else 0)
+            if (
+                used + estimate_tokens(line) > max_tokens
+                or used_bytes + line_bytes > MAX_TOOL_OUTPUT_BYTES
+            ):
+                break
+            selected.append(heading)
+            lines.append(line)
+            used += estimate_tokens(line)
+            used_bytes += line_bytes
+        if len(selected) < len([h for h in all_headings if h["level"] <= level]):
+            break
+
+    selected.sort(key=lambda h: h["seq"])
+    headings = [
+        {key: heading[key] for key in ("level", "title", "location", "seq")}
+        for heading in selected
+    ]
+    if selected:
+        text = "\n".join(
+            f"{'  ' * (h['level'] - 1)}- {h['title']} ({h['location']})"
+            for h in selected
+        )
+    elif all_headings:
+        text = (
+            "The outline is too large to show. Ask for a specific chapter or "
+            "heading, or use read_location with a page/seq location."
+        )
+    else:
+        text = (
             "No headings were extracted for this source. Use page, paragraph or "
             "seq: locations instead."
         )
-    )
-    return {
+    truncated = len(selected) < len(all_headings)
+    result: dict[str, Any] = {
         "source_id": source["id"],
         "cite_key": source["cite_key"],
         "title": source["title"],
         "range": "toc",
         "headings": headings,
+        "total_headings": len(all_headings),
+        "truncated": truncated,
         "text": text,
     }
+
+    def add_resume() -> None:
+        selected_seqs = {h["seq"] for h in result["headings"]}
+        omitted = [h for h in all_headings if h["seq"] not in selected_seqs]
+        if omitted:
+            result["resume_at"] = omitted[0]["location"]
+
+    if truncated:
+        result["next"] = (
+            "The outline was shortened. Ask for a specific chapter or heading, "
+            "or use read_location with a page/seq location."
+        )
+        add_resume()
+    # The structured headings and the formatted text duplicate each other.
+    # Drop the text when the combined result would exceed the tool budget, and
+    # trim headings only as a last resort. Keep room for the ToolResult envelope.
+    data_budget = MAX_TOOL_OUTPUT_BYTES - 2_000
+    if len(json.dumps(result, ensure_ascii=False).encode("utf-8")) > data_budget:
+        result.pop("text", None)
+        while (
+            result["headings"]
+            and len(json.dumps(result, ensure_ascii=False).encode("utf-8"))
+            > data_budget
+        ):
+            result["headings"].pop()
+            result["truncated"] = True
+            result["next"] = (
+                "The outline was shortened. Ask for a specific chapter or heading, "
+                "or use read_location with a page/seq location."
+            )
+            add_resume()
+        result["truncated"] = True
+        add_resume()
+    return result
 
 
 def read_location(
@@ -544,10 +678,14 @@ def read_location(
     if source is None:
         return {"error": f"No source matches {source_ref!r}."}
     if (loc or "").strip().casefold() == "toc":
-        return outline(store, source_ref)
+        return outline(
+            store, source_ref, max_tokens=min(max_tokens, MAX_TOOL_OUTPUT_TOKENS)
+        )
     span = resolve_location(store, source["id"], loc)
     if span is None:
-        headings = outline(store, source_ref).get("headings", [])[:5]
+        headings = outline(store, source_ref, max_tokens=MAX_TOOL_OUTPUT_TOKENS).get(
+            "headings", []
+        )[:5]
         examples = ", ".join(f"{h['title']!r} ({h['location']})" for h in headings)
         hint = (
             f"Couldn't find location {loc!r} in {source['cite_key']}. "
@@ -559,8 +697,9 @@ def read_location(
         return {"error": hint}
     first, last = widen(store, source["id"], *span, radius=radius)
     blocks = store.blocks(source["id"], first, last)
-    text, shown, truncated = format_blocks(blocks, max_tokens)
-    return {
+    max_tokens = min(max_tokens, MAX_TOOL_OUTPUT_TOKENS)
+    text, shown, truncated, resume_at = format_blocks(blocks, max_tokens)
+    result: dict[str, Any] = {
         "citation": citation(source, loc_label(shown)),
         "source_id": source["id"],
         "title": source["title"],
@@ -568,3 +707,23 @@ def read_location(
         "truncated": truncated,
         "text": text,
     }
+    if truncated:
+        result["next"] = "Ask for a narrower page or paragraph range."
+        if resume_at:
+            result["resume_at"] = resume_at
+    # format_blocks bounds the text alone; the citation, title and resume fields
+    # add a little more. Clip only if the whole result crosses the budget.
+    size = len(json.dumps(result, ensure_ascii=False).encode("utf-8"))
+    if size > MAX_TOOL_OUTPUT_BYTES:
+        overflow = size - MAX_TOOL_OUTPUT_BYTES + 500
+        budget = max(512, len(result["text"].encode("utf-8")) - overflow)
+        result["text"], _omitted = clip_tool_text(
+            result["text"],
+            limit_bytes=budget,
+            hint="Ask for a narrower page or paragraph range.",
+        )
+        result["truncated"] = True
+        result["next"] = "Ask for a narrower page or paragraph range."
+        if resume_at:
+            result["resume_at"] = resume_at
+    return result

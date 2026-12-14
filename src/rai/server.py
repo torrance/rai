@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import functools
+import json
 import logging
+import re
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +23,7 @@ from .deep_read import deep_read as _deep_read
 from .logs import setup_logging
 from .manuscript import DRAFT_SUFFIXES, build_manuscript
 from .memory import CommitmentsStore, draft_rel, normalise_scope
+from .output import MAX_TOOL_OUTPUT_BYTES, tool_result_bytes
 from .provenance import (
     EpistemicStatus,
     Origin,
@@ -50,6 +53,8 @@ INSTRUCTIONS = """\
 rai gives you this project's library, the writer's records, and the full history of
 earlier conversations. Structured results carry provenance: origin, epistemic_status
 and voice.
+- OpenCode cuts tool results near 50k bytes. When a result says it was truncated,
+  ask for a narrower page, section, chapter or turn.
 - Maps point, sources prove. Cards, maps, digests and summaries are a model's
   reading or summary, not the writer's own map or knowledge. They are
   orientation only.
@@ -80,11 +85,80 @@ def _wrap_result(
     data: Any,
     warnings: list[str] | None = None,
 ) -> dict[str, Any]:
-    return ToolResult(
+    result = ToolResult(
         provenance=provenance,
         data=data,
         warnings=list(warnings or []),
-    ).model_dump(mode="json")
+    )
+    size = tool_result_bytes(result)
+    if size > MAX_TOOL_OUTPUT_BYTES:
+        message = (
+            f"The result was {size} bytes, above the "
+            f"{MAX_TOOL_OUTPUT_BYTES}-byte tool budget; ask for a narrower range."
+        )
+        log.warning("Tool result exceeded its budget: %s", message)
+        result = ToolResult(
+            provenance=provenance,
+            data=data,
+            warnings=[*(warnings or []), message],
+        )
+    return result.model_dump(mode="json")
+
+
+def _bounded_json_result(
+    result: dict[str, Any],
+    list_keys: tuple[str, ...],
+    hint: str,
+    *,
+    provenance: Provenance | None = None,
+) -> tuple[dict[str, Any], list[str]]:
+    """Trim JSON lists until the serialized result fits the tool budget."""
+
+    def size(value: dict[str, Any]) -> int:
+        if provenance is not None:
+            return tool_result_bytes(
+                ToolResult(provenance=provenance, data=value, warnings=[hint])
+            )
+        return len(json.dumps(value, ensure_ascii=False).encode("utf-8"))
+
+    # Leave room for the warnings that the wrapper adds after trimming.
+    budget = MAX_TOOL_OUTPUT_BYTES - 500
+    if size(result) <= budget:
+        return result, []
+    first_turn_number: int | None = None
+    if "turns" in list_keys:
+        turns = result.get("turns") or []
+        if turns:
+            match = re.search(r"\bT(\d+)\b", str(turns[0].get("ref") or ""))
+            if match:
+                first_turn_number = int(match.group(1))
+    for key in list_keys:
+        items = list(result.get(key) or [])
+        while items and size({**result, key: items}) > budget:
+            items.pop()
+        result[key] = items
+    result["truncated"] = True
+    result["next"] = hint
+    while size(result) > budget:
+        trimmed = False
+        for key in list_keys:
+            items = result.get(key) or []
+            if items:
+                items.pop()
+                result[key] = items
+                trimmed = True
+                break
+        if not trimmed:
+            break
+    if "turns" in list_keys:
+        turns = result.get("turns") or []
+        if turns:
+            match = re.search(r"\bT(\d+)\b", str(turns[-1].get("ref") or ""))
+            if match:
+                result["next_from_turn"] = int(match.group(1)) + 1
+        elif first_turn_number is not None:
+            result["next_from_turn"] = first_turn_number
+    return result, [f"Result truncated. {hint}"]
 
 
 def _source_role(src: Any) -> str:
@@ -362,22 +436,31 @@ def make_server(project: Project) -> FastMCP:
                     writer_record_provenance(), {"error": err}, warnings=[err]
                 )
             rows = notes_view.annotation_dicts(s, src["id"])
-            return _wrap_result(
-                Provenance(
-                    origin=Origin.WRITER_RECORD,
-                    epistemic_status=EpistemicStatus.AUTHORITATIVE,
-                    voice=VoiceOwner.WRITER,
-                    source_key=str(src["key"] or ""),
-                    warning=(
-                        "The writer's own reading trail. A highlight's text is the "
-                        "source's wording; comments and notes are the writer's words."
-                    ),
+            data = {
+                "cite_key": str(src["cite_key"]),
+                "total": len(rows),
+                "annotations": rows[: max(1, min(limit, 200))],
+            }
+            prov = Provenance(
+                origin=Origin.WRITER_RECORD,
+                epistemic_status=EpistemicStatus.AUTHORITATIVE,
+                voice=VoiceOwner.WRITER,
+                source_key=str(src["key"] or ""),
+                warning=(
+                    "The writer's own reading trail. A highlight's text is the "
+                    "source's wording; comments and notes are the writer's words."
                 ),
-                {
-                    "cite_key": str(src["cite_key"]),
-                    "total": len(rows),
-                    "annotations": rows[: max(1, min(limit, 200))],
-                },
+            )
+            data, bound_warnings = _bounded_json_result(
+                data,
+                ("annotations",),
+                "Ask for a smaller limit.",
+                provenance=prov,
+            )
+            return _wrap_result(
+                prov,
+                data,
+                warnings=bound_warnings or None,
             )
         finally:
             s.close()
@@ -488,8 +571,16 @@ def make_server(project: Project) -> FastMCP:
 
         result = history_list_sessions(project, since=since, until=until, limit=limit)
         warning = str(result.get("warning") or "")
+        result, warnings = _bounded_json_result(
+            result,
+            ("sessions",),
+            "Ask for a smaller limit or a narrower date range.",
+            provenance=digest_provenance(),
+        )
         return _wrap_result(
-            digest_provenance(), result, warnings=[warning] if warning else None
+            digest_provenance(),
+            result,
+            warnings=([warning] if warning else []) + warnings,
         )
 
     @mcp.tool()
@@ -551,8 +642,16 @@ def make_server(project: Project) -> FastMCP:
             session=session,
             limit=limit,
         )
+        result, bound_warnings = _bounded_json_result(
+            result,
+            ("hits", "sessions"),
+            "Ask for a smaller limit or a narrower query.",
+            provenance=history_provenance(),
+        )
         return _wrap_result(
-            history_provenance(), result, warnings=result.get("warnings") or None
+            history_provenance(),
+            result,
+            warnings=(result.get("warnings") or []) + bound_warnings or None,
         )
 
     @mcp.tool()
@@ -592,11 +691,21 @@ def make_server(project: Project) -> FastMCP:
             to_turn=to_turn,
             include_tool_output=include_tool_output,
         )
+        result["requested_from_turn"] = from_turn
+        result["requested_to_turn"] = to_turn
+        result, bound_warnings = _bounded_json_result(
+            result,
+            ("turns",),
+            "Ask for a narrower range with from_turn/to_turn.",
+            provenance=history_provenance(),
+        )
+        if result.get("truncated") and not result.get("next_from_turn"):
+            result["next_from_turn"] = max(1, from_turn or 1)
         warnings = [
             str(value)
             for value in (result.get("warning"), result.get("error"))
             if value
-        ]
+        ] + bound_warnings
         return _wrap_result(history_provenance(), result, warnings=warnings or None)
 
     @mcp.tool()

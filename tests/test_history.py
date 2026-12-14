@@ -31,6 +31,7 @@ from rai.history_index import (
     search_history,
 )
 from rai.opencode_sessions import SessionInfo
+from rai.output import MAX_TOOL_OUTPUT_BYTES
 
 
 def export(*messages, sid="ses_a"):
@@ -279,6 +280,25 @@ def test_tool_record_clips_at_the_limits(project, monkeypatch):
     assert record["error_clipped"] is True
     assert record["error_chars"] == 50
     assert record["error"].endswith("[clipped: 50 chars]")
+
+
+def test_tool_view_clips_a_large_payload_and_says_so():
+    view = history_index._tool_view(
+        {
+            "name": "read",
+            "called_by": "assistant",
+            "args": "a" * 20_000,
+            "result": "b" * 50_000,
+        },
+        full=True,
+        session="S1",
+        turn=2,
+    )
+    assert view["tool_output_truncated"] is True
+    limit = MAX_TOOL_OUTPUT_BYTES // 5
+    for key in ("args", "result"):
+        assert len(view[key].encode("utf-8")) <= limit
+        assert "truncated" in view[key]
 
 
 def test_read_history_exposes_tool_payload_only_when_requested(project, monkeypatch):

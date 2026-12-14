@@ -2,9 +2,12 @@ import json
 from pathlib import Path
 
 import anyio
+import pytest
 
 import rai.server as server_module
-from rai.server import INSTRUCTIONS, make_server
+from rai.output import MAX_TOOL_OUTPUT_BYTES, tool_result_bytes
+from rai.provenance import ToolResult, history_provenance
+from rai.server import INSTRUCTIONS, _bounded_json_result, make_server
 
 
 def test_server_exposes_the_tools(project):
@@ -38,6 +41,64 @@ def test_server_exposes_the_tools(project):
         "save_candidates",
         "trace_citations",
     }
+
+
+def test_wrap_result_warns_when_a_tool_misses_the_budget():
+    wrapped = server_module._wrap_result(history_provenance(), {"text": "x" * 50_000})
+    assert wrapped["warnings"]
+    assert "tool budget" in wrapped["warnings"][-1]
+
+
+def test_bounded_json_result_trims_turns_and_names_the_next_one():
+    provenance = history_provenance()
+    result = {
+        "turns": [{"ref": f"S1 T{turn}", "text": "x" * 2_000} for turn in range(1, 100)]
+    }
+    bounded, warnings = _bounded_json_result(
+        result,
+        ("turns",),
+        "Ask for a narrower range.",
+        provenance=provenance,
+    )
+    assert bounded["truncated"] is True
+    assert (
+        bounded["next_from_turn"] == int(bounded["turns"][-1]["ref"].split("T")[1]) + 1
+    )
+    wrapped = ToolResult(provenance=provenance, data=bounded, warnings=list(warnings))
+    assert tool_result_bytes(wrapped) <= MAX_TOOL_OUTPUT_BYTES
+    assert warnings and "narrower range" in warnings[0]
+
+
+@pytest.mark.parametrize("key", ["hits", "sessions", "annotations"])
+def test_bounded_json_result_measures_every_wrapped_list_view(key):
+    provenance = history_provenance()
+    result = {key: [{"text": "x" * 2_000} for _ in range(60)]}
+    bounded, warnings = _bounded_json_result(
+        result,
+        (key,),
+        "Ask for a smaller limit.",
+        provenance=provenance,
+    )
+    assert bounded["truncated"] is True
+    assert bounded[key] and len(bounded[key]) < 60
+    wrapped = ToolResult(provenance=provenance, data=bounded, warnings=list(warnings))
+    assert tool_result_bytes(wrapped) <= MAX_TOOL_OUTPUT_BYTES
+
+
+def test_bounded_json_result_keeps_one_oversized_turn_resumable():
+    provenance = history_provenance()
+    result = {"turns": [{"ref": "S1 T7", "text": "x" * 100_000}]}
+    bounded, warnings = _bounded_json_result(
+        result,
+        ("turns",),
+        "Ask for a narrower range.",
+        provenance=provenance,
+    )
+    assert bounded["truncated"] is True
+    assert bounded["turns"] == []
+    assert bounded["next_from_turn"] == 7
+    wrapped = ToolResult(provenance=provenance, data=bounded, warnings=list(warnings))
+    assert tool_result_bytes(wrapped) <= MAX_TOOL_OUTPUT_BYTES
 
 
 def test_server_text_says_maps_are_a_models_reading(project):

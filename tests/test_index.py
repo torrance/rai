@@ -6,7 +6,10 @@ import pytest
 from rai.ingest import ingest_local, reembed_library
 from rai.memory import CommitmentsStore
 from rai.notes import read_notes
+from rai.output import MAX_TOOL_OUTPUT_BYTES, tool_result_bytes
+from rai.provenance import ToolResult, primary_excerpt_provenance
 from rai.search import (
+    outline,
     read_location,
     resolve_location,
     resolve_location_parts,
@@ -488,6 +491,160 @@ def test_source_filter_uses_exact_vector_search(project, fake_ollama, monkeypatc
 def test_store_sets_a_busy_timeout(project):
     store = Store(project)
     assert store.conn.execute("PRAGMA busy_timeout").fetchone()[0] == 30000
+    store.close()
+
+
+def test_outline_is_bounded_and_reports_what_it_hid(project):
+    store = Store(project)
+    cur = store.conn.execute(
+        "INSERT INTO sources(key, title, cite_key) VALUES('local:longtoc', 'L', 'l')"
+    )
+    source_id = cur.lastrowid
+    store.conn.executemany(
+        "INSERT INTO blocks(source_id, seq, kind, text, anchor) VALUES(?,?,?,?,?)",
+        [
+            (
+                source_id,
+                seq,
+                "heading",
+                f"Chapter {seq}: A reasonably long heading title",
+                f"Chapter {seq}",
+            )
+            for seq in range(1000)
+        ],
+    )
+    store.conn.commit()
+    toc = outline(store, source_id)
+    assert toc["total_headings"] == 1000
+    assert toc["truncated"] is True
+    assert toc["headings"] and len(toc["headings"]) < 1000
+    assert "next" in toc
+    assert "resume_at" in toc
+    assert (
+        len(json.dumps(toc, ensure_ascii=False).encode("utf-8"))
+        <= MAX_TOOL_OUTPUT_BYTES
+    )
+    wrapped = ToolResult(
+        provenance=primary_excerpt_provenance(source_key="local:longtoc"),
+        data=toc,
+    )
+    assert tool_result_bytes(wrapped) <= MAX_TOOL_OUTPUT_BYTES
+    # The text would duplicate every heading; it is dropped when it would not fit.
+    if "text" in toc:
+        assert all(f"Chapter {h['seq']}" in toc["text"] for h in toc["headings"])
+    store.close()
+
+
+def test_read_location_toc_honours_its_budget(project):
+    store = Store(project)
+    cur = store.conn.execute(
+        "INSERT INTO sources(key, title, cite_key) VALUES('local:longtoc2', 'L', 'l')"
+    )
+    source_id = cur.lastrowid
+    store.conn.executemany(
+        "INSERT INTO blocks(source_id, seq, kind, text, anchor) VALUES(?,?,?,?,?)",
+        [
+            (source_id, seq, "heading", f"Chapter {seq}", f"Chapter {seq}")
+            for seq in range(40)
+        ],
+    )
+    store.conn.commit()
+    toc = read_location(store, source_id, "toc", max_tokens=2)
+    assert toc["truncated"] is True
+    assert len(toc["headings"]) < 40
+    assert toc["resume_at"]
+    assert (
+        len(json.dumps(toc, ensure_ascii=False).encode("utf-8"))
+        <= MAX_TOOL_OUTPUT_BYTES
+    )
+    wrapped = ToolResult(
+        provenance=primary_excerpt_provenance(source_key="local:longtoc2"),
+        data=toc,
+    )
+    assert tool_result_bytes(wrapped) <= MAX_TOOL_OUTPUT_BYTES
+    store.close()
+
+
+def test_read_location_handles_a_first_block_bigger_than_the_budget(project):
+    store = Store(project)
+    cur = store.conn.execute(
+        "INSERT INTO sources(key, title, cite_key) VALUES('local:huge', 'H', 'h')"
+    )
+    source_id = cur.lastrowid
+    store.conn.execute(
+        "INSERT INTO blocks(source_id, seq, kind, text, para) "
+        "VALUES(?, 0, 'paragraph', ?, 1)",
+        (source_id, "x" * 100_000),
+    )
+    store.conn.commit()
+    read = read_location(store, source_id, "seq:0", radius=0, max_tokens=1)
+    assert read["truncated"] is True
+    assert read["text"] == ""
+    assert read["range"] == ""
+    assert read["resume_at"] == "para 1"
+    store.close()
+
+
+def test_numbered_and_lightly_reworded_headings_resolve(project):
+    store = Store(project)
+    cur = store.conn.execute(
+        "INSERT INTO sources(key, title, cite_key) VALUES('local:headings', 'H', 'h')"
+    )
+    source_id = cur.lastrowid
+    store.conn.executemany(
+        "INSERT INTO blocks(source_id, seq, kind, text, anchor) VALUES(?,?,?,?,?)",
+        [
+            (source_id, 0, "heading", "Reproductive Labor", "Reproductive Labor"),
+            (source_id, 1, "paragraph", "Care work is work.", None),
+            (
+                source_id,
+                2,
+                "heading",
+                "Why the State Has No Origin",
+                "Why the State Has No Origin",
+            ),
+            (source_id, 3, "paragraph", "The state is not a thing.", None),
+        ],
+    )
+    store.conn.commit()
+    numbered = read_location(store, source_id, "10 Reproductive labor", radius=0)
+    assert "error" not in numbered
+    assert "Care work is work." in numbered["text"]
+    reworded = read_location(
+        store,
+        source_id,
+        "Why the State Has No Origin sovereignty bureaucracy",
+        radius=0,
+    )
+    assert "error" not in reworded
+    assert "The state is not a thing." in reworded["text"]
+    store.close()
+
+
+def test_short_or_ambiguous_headings_do_not_fuzzy_match(project):
+    store = Store(project)
+    cur = store.conn.execute(
+        "INSERT INTO sources(key, title, cite_key) VALUES('local:fuzzy', 'F', 'f')"
+    )
+    source_id = cur.lastrowid
+    store.conn.executemany(
+        "INSERT INTO blocks(source_id, seq, kind, text, anchor) VALUES(?,?,?,?,?)",
+        [
+            (source_id, 0, "heading", "State", "State"),
+            (source_id, 1, "paragraph", "A short generic section.", None),
+            (source_id, 2, "heading", "Why the State Has No Origin", "a"),
+            (source_id, 3, "paragraph", "First origin argument.", None),
+            (source_id, 4, "heading", "Why the State Has No Origin Story", "b"),
+            (source_id, 5, "paragraph", "Second origin argument.", None),
+        ],
+    )
+    store.conn.commit()
+    generic = read_location(
+        store, source_id, "the role of the state in late capitalism", radius=0
+    )
+    assert "error" in generic
+    ambiguous = read_location(store, source_id, "why state no origin", radius=0)
+    assert "error" in ambiguous
     store.close()
 
 

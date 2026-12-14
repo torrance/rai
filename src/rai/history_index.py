@@ -28,6 +28,7 @@ from .history import (
     turn_path,
 )
 from .opencode_sessions import _parse_time
+from .output import MAX_TOOL_OUTPUT_BYTES, clip_tool_text
 from .search import RRF_K, SEARCH_DEGRADED, fts_query
 from .store import VEC_K_MAX, Store
 
@@ -822,11 +823,20 @@ def _tool_view(
         if key in tool:
             view[key] = bool(tool[key])
     if full:
-        view["args"] = str(tool.get("args") or "")
-        view["result"] = str(tool.get("result") or "")
-        error = str(tool.get("error") or "")
-        if error:
-            view["error"] = error
+        clipped = False
+        for key in ("args", "result", "error"):
+            value = str(tool.get(key) or "")
+            if not value:
+                continue
+            value, omitted = clip_tool_text(
+                value,
+                limit_bytes=MAX_TOOL_OUTPUT_BYTES // 5,
+                hint="Tool output clipped; read one turn at a time.",
+            )
+            view[key] = value
+            clipped = clipped or bool(omitted)
+        if clipped:
+            view["tool_output_truncated"] = True
     else:
         view["read"] = _read_hint(session, turn, context=False)
     return view
