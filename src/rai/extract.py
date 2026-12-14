@@ -74,23 +74,38 @@ def extract(path: Path, pdf_engine: str = "docling") -> Extracted:
 
 
 # PDF -------------------------------------------------------------------------
+def _docling_options():
+    """The PDF pipeline options shared by extraction and its tests."""
+    from docling.datamodel.accelerator_options import AcceleratorOptions
+    from docling.datamodel.pipeline_options import (
+        HeadingHierarchyOptions,
+        PdfPipelineOptions,
+    )
+
+    options = PdfPipelineOptions(
+        # The PDF layout model flags section headers without a level. Enable
+        # Docling's hierarchy pass so bookmarks, numbering or typography turn
+        # those flat headings into a usable part/chapter/section tree.
+        heading_hierarchy_options=HeadingHierarchyOptions(enabled=True),
+    )
+    options.do_ocr = False  # scanned PDFs are flagged; OCR them with OCRmyPDF
+    # The installed PyTorch build chooses the available backend. Construct this
+    # here, after the project's .env is loaded, so DOCLING_DEVICE is honoured;
+    # `cpu` is useful while Ollama is using the GPU.
+    options.accelerator_options = AcceleratorOptions()
+    return options
+
+
 def _pdf_docling(path: Path) -> Extracted:
     import os
 
     from .config import MODEL_CACHE
 
     os.environ.setdefault("HF_HOME", str(MODEL_CACHE))  # before Docling imports
-    from docling.datamodel.accelerator_options import AcceleratorOptions
     from docling.datamodel.base_models import InputFormat
-    from docling.datamodel.pipeline_options import PdfPipelineOptions
     from docling.document_converter import DocumentConverter, PdfFormatOption
 
-    options = PdfPipelineOptions()
-    options.do_ocr = False  # scanned PDFs are flagged; OCR them with OCRmyPDF
-    # The installed PyTorch build chooses the available backend. Construct this
-    # here, after the project's .env is loaded, so DOCLING_DEVICE is honoured;
-    # `cpu` is useful while Ollama is using the GPU.
-    options.accelerator_options = AcceleratorOptions()
+    options = _docling_options()
     converter = DocumentConverter(
         format_options={InputFormat.PDF: PdfFormatOption(pipeline_options=options)}
     )

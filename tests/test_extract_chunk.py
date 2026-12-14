@@ -271,6 +271,15 @@ def test_docling_import_errors_are_not_silently_replaced(tmp_path: Path, monkeyp
         extract(path, pdf_engine="docling")
 
 
+def test_pdf_docling_enables_heading_hierarchy():
+    pytest.importorskip("docling", reason="run `uv sync` to install Docling")
+    options = extract_module._docling_options()
+    assert options.heading_hierarchy_options.enabled is True
+    assert options.heading_hierarchy_options.use_bookmarks is True
+    assert options.heading_hierarchy_options.use_numbering is True
+    assert options.heading_hierarchy_options.use_style is True
+
+
 def test_chunks_cover_every_block_and_respect_size():
     blocks = _plain(SAMPLE * 20).blocks
     chunks = make_chunks(blocks, min_tokens=30, max_tokens=120)
