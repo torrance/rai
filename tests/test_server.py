@@ -114,6 +114,35 @@ def test_read_notes_clips_a_huge_view(project, monkeypatch):
     assert "truncated" in text
 
 
+def test_read_candidate_section_no_match_fits_the_wrapped_budget(project, monkeypatch):
+    server = make_server(project)
+    headings = [f"{n}: " + "x" * 250 for n in range(300)]
+    data = server_module.cand._bound_candidate_result(
+        {
+            "error": "No section matching " + "z" * 1_000,
+            "headings": headings,
+            "headings_total": len(headings),
+        }
+    )
+    monkeypatch.setattr(
+        server_module.cand,
+        "read_candidate_section",
+        lambda *args, **kwargs: data,
+    )
+    result = payload(
+        call(
+            server,
+            "read_candidate_section",
+            candidate_id="cid",
+            heading="missing",
+        )
+    )
+    assert len(json.dumps(result, ensure_ascii=False).encode("utf-8")) <= (
+        MAX_TOOL_OUTPUT_BYTES
+    )
+    assert result["data"]["truncated"] is True
+
+
 def test_read_notes_signature_includes_candidate(project):
     server = make_server(project)
     tool = next(t for t in anyio.run(server.list_tools) if t.name == "read_notes")

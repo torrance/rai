@@ -936,7 +936,7 @@ def _candidate_access(
 
 def _bound_candidate_result(result: dict[str, Any]) -> dict[str, Any]:
     """Keep a candidate view inside the tool budget, trimming whole sections."""
-    budget = MAX_TOOL_OUTPUT_BYTES - 500
+    budget = MAX_TOOL_OUTPUT_BYTES - 2_000
 
     def size() -> int:
         return len(json.dumps(result, ensure_ascii=False).encode("utf-8"))
