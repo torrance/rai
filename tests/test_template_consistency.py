@@ -144,14 +144,38 @@ def test_commands_point_at_existing_agents():
 
 
 def test_provenance_and_reading_rules_are_in_the_templates():
-    agents = (TEMPLATE_DIR / "AGENTS.md").read_text()
+    agents = flat((TEMPLATE_DIR / "AGENTS.md").read_text())
     assert "Reading status belongs to the writer only" in agents
     assert "Provenance and epistemic boundaries" in agents
     assert "prior assessments" in agents
+    assert "Maps are a model's reading, never the writer's knowledge." in agents
+    assert "Say it like this when you speak to the writer about a map." in agents
+    assert "Every report you write starts with an author block" in agents
+    assert 'Follow the block with one line, "How this was made' in agents
+    assert "Maps point, sources prove, and a map is never the writer's own." in agents
     peer = flat((AGENTS / "peer.md").read_text())
     assert 'Follow "Provenance and epistemic boundaries"' in peer
+    assert "Maps (the corpus map, the manuscript map, chapter notes)" in peer
+    assert "Write the assessment fields" in peer
+    assert (
+        "Every report in `reports/research/` or `reports/plans/` starts "
+        "with the author block"
+    ) in peer
+    assert 'and a "How this was made" line' in peer
+    assert "Working map (Peer): the groups I propose" in peer
     critic = flat((AGENTS / "critic.md").read_text())
     assert 'Follow "Provenance and epistemic boundaries"' in critic
+    assert "a model's assessment of the library, not the writer's position" in critic
+    assert "Every feedback file starts with the author block" in critic
+    assert "Written by Critic (AI critic agent)" in critic
+    assert "Write the assessment fields" in critic
+
+
+def test_shipped_templates_have_no_project_specific_map_names():
+    for path in TEMPLATE_DIR.rglob("*.md"):
+        text = path.read_text()
+        for banned in ("Q7", "Ostrom", "16 families"):
+            assert banned not in text, (path.relative_to(TEMPLATE_DIR), banned)
 
 
 def test_no_subagent_is_enabled(project):
