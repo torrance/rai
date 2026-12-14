@@ -525,6 +525,143 @@ def test_deep_read_claims_say_whether_their_location_resolves(
     assert len(res.data.claims) == 4
 
 
+def test_deep_read_toc_keeps_parts_and_chapters_within_its_budget(project):
+    store = Store(project)
+    cur = store.conn.execute(
+        "INSERT INTO sources(key, title, cite_key) "
+        "VALUES('local:toc', 'Book', 'big2024')"
+    )
+    source_id = cur.lastrowid
+    rows = []
+    seq = 0
+    for part in range(5):
+        part_title = f"Part {part + 1}"
+        rows.append((source_id, seq, "heading", part_title, part_title, str(seq + 1)))
+        seq += 1
+        for chapter in range(20):
+            title = f"Chapter {part + 1}.{chapter + 1}"
+            path = f"{part_title} > {title}"
+            rows.append((source_id, seq, "heading", path, title, str(seq + 1)))
+            seq += 1
+    store.conn.executemany(
+        "INSERT INTO blocks(source_id, seq, kind, heading_path, text, page_label) "
+        "VALUES(?,?,?,?,?,?)",
+        rows,
+    )
+    store.conn.commit()
+
+    toc, total, truncated = dr._toc(store, "big2024")
+    assert total == 105
+    assert truncated is True
+    assert len(toc) <= dr.DEEP_READ_TOC_MAX_ENTRIES
+    assert len(json.dumps(toc, ensure_ascii=False).encode("utf-8")) <= (
+        dr.DEEP_READ_TOC_BUDGET_BYTES
+    )
+    titles = [entry["heading"] for entry in toc]
+    assert all(f"Part {n}" in titles for n in range(1, 6))
+    assert sum(title.startswith("Chapter ") for title in titles) < 100
+    # The kept entries remain in source order, not grouped by level.
+    assert titles.index("Part 1") < titles.index("Chapter 1.1")
+    assert titles.index("Chapter 1.1") < titles.index("Part 2")
+
+    payload = dr.DeepReadPayload(
+        target="big2024",
+        target_kind="library",
+        table_of_contents=toc,
+        table_of_contents_total=total,
+        table_of_contents_truncated=truncated,
+    )
+    warnings: list[str] = []
+    provenance = dr._library_provenance("big2024")
+    bounded = dr._bound_deep_read_payload(payload, warnings, provenance=provenance)
+    assert bounded.table_of_contents_truncated is True
+    assert bounded.next
+    assert any("table of contents" in warning.lower() for warning in warnings)
+    store.close()
+
+
+def test_deep_read_toc_byte_budget_can_bind_before_the_entry_limit(project):
+    store = Store(project)
+    cur = store.conn.execute(
+        "INSERT INTO sources(key, title, cite_key) VALUES('local:long', 'Long', 'l')"
+    )
+    source_id = cur.lastrowid
+    rows = [
+        (source_id, 0, "heading", "Part 1", "Part 1", "1"),
+        (source_id, 1, "heading", "Part 2", "Part 2", "2"),
+    ]
+    for n in range(20):
+        title = f"Chapter {n}: " + "x" * 300
+        rows.append(
+            (source_id, n + 2, "heading", f"Part 1 > {title}", title, str(n + 3))
+        )
+    store.conn.executemany(
+        "INSERT INTO blocks(source_id, seq, kind, heading_path, text, page_label) "
+        "VALUES(?,?,?,?,?,?)",
+        rows,
+    )
+    store.conn.commit()
+
+    toc, total, truncated = dr._toc(store, "l")
+    assert total == 22
+    assert truncated is True
+    assert 0 < len(toc) < 20
+    assert len(json.dumps(toc, ensure_ascii=False).encode("utf-8")) <= (
+        dr.DEEP_READ_TOC_BUDGET_BYTES
+    )
+    store.close()
+
+
+def test_deep_read_toc_keeps_a_small_outline_whole(project):
+    store = Store(project)
+    cur = store.conn.execute(
+        "INSERT INTO sources(key, title, cite_key) VALUES('local:small', 'Small', 's')"
+    )
+    source_id = cur.lastrowid
+    store.conn.executemany(
+        "INSERT INTO blocks(source_id, seq, kind, heading_path, text, page_label) "
+        "VALUES(?,?,?,?,?,?)",
+        [
+            (source_id, 0, "heading", "Part 1", "Part 1", "1"),
+            (source_id, 1, "heading", "Part 1 > Chapter 1", "Chapter 1", "2"),
+            (source_id, 2, "heading", "Part 1 > Chapter 1 > Section", "Section", "3"),
+        ],
+    )
+    store.conn.commit()
+
+    toc, total, truncated = dr._toc(store, "s")
+    assert total == 3
+    assert truncated is False
+    assert [entry["heading"] for entry in toc] == ["Part 1", "Chapter 1", "Section"]
+    store.close()
+
+
+def test_deep_read_toc_flat_fallback_takes_the_first_entries(project):
+    store = Store(project)
+    cur = store.conn.execute(
+        "INSERT INTO sources(key, title, cite_key) VALUES('local:flat', 'Flat', 'f')"
+    )
+    source_id = cur.lastrowid
+    store.conn.executemany(
+        "INSERT INTO blocks(source_id, seq, kind, heading_path, text, page_label) "
+        "VALUES(?,?,?,?,?,?)",
+        [
+            (source_id, n, "heading", f"Heading {n}", f"Heading {n}", str(n + 1))
+            for n in range(100)
+        ],
+    )
+    store.conn.commit()
+
+    toc, total, truncated = dr._toc(store, "f")
+    assert total == 100
+    assert truncated is True
+    assert len(toc) == dr.DEEP_READ_TOC_MAX_ENTRIES
+    assert [entry["heading"] for entry in toc] == [
+        f"Heading {n}" for n in range(dr.DEEP_READ_TOC_MAX_ENTRIES)
+    ]
+    store.close()
+
+
 def test_deep_read_payload_is_bounded_by_the_shared_output_budget():
     payload = dr.DeepReadPayload(
         target="book2024",

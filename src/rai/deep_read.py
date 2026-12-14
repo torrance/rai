@@ -19,7 +19,12 @@ from .chunk import make_units, marked_text
 from .config import Project, estimate_tokens
 from .llm import chat_json, load_prompt, map_model_calls
 from .memory import CommitmentsStore
-from .output import MAX_TOOL_OUTPUT_BYTES, clip_tool_text, tool_result_bytes
+from .output import (
+    MAX_TOOL_OUTPUT_BYTES,
+    MAX_TOOL_OUTPUT_TOKENS,
+    clip_tool_text,
+    tool_result_bytes,
+)
 from .provenance import (
     EpistemicStatus,
     Origin,
@@ -206,6 +211,10 @@ def _gather_library_context(
     )
 
 
+DEEP_READ_TOC_BUDGET_BYTES = 4_000
+DEEP_READ_TOC_MAX_ENTRIES = 60
+
+
 def _headings_to_toc(
     headings: list[dict[str, Any]],
 ) -> list[dict[str, str]]:
@@ -217,16 +226,52 @@ def _headings_to_toc(
 
 
 def _toc(store: Store, cite_key: str) -> tuple[list[dict[str, str]], int, bool]:
-    res = _read_location(store, cite_key, "toc", radius=0, max_tokens=4000)
+    res = _read_location(
+        store, cite_key, "toc", radius=0, max_tokens=MAX_TOOL_OUTPUT_TOKENS
+    )
     if "error" in res:
         return [], 0, False
-    headings = list(res.get("headings", []))
-    toc = _headings_to_toc(headings)
+    headings = [
+        h for h in res.get("headings", []) if isinstance(h, dict) and h.get("title")
+    ]
+    selected, truncated = _compact_toc_headings(headings)
+    toc = _headings_to_toc(selected)
     return (
         toc,
-        int(res.get("total_headings") or len(toc)),
-        bool(res.get("truncated")),
+        int(res.get("total_headings") or len(headings)),
+        truncated or bool(res.get("truncated")),
     )
+
+
+def _compact_toc_headings(
+    headings: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], bool]:
+    """Keep parts and chapters before subsections, within a small TOC budget.
+
+    The TOC is orientation, not evidence. Fill by level from shallow to deep,
+    preserving source order within each level. Stop at the first heading that
+    would exceed the byte or entry budget; the caller can ask for the full TOC
+    separately.
+    """
+
+    def toc_bytes(selected: list[dict[str, Any]]) -> int:
+        return len(
+            json.dumps(_headings_to_toc(selected), ensure_ascii=False).encode("utf-8")
+        )
+
+    selected: list[dict[str, Any]] = []
+    for level in sorted({int(h.get("level") or 1) for h in headings}):
+        for heading in (h for h in headings if int(h.get("level") or 1) == level):
+            candidate = [*selected, heading]
+            if (
+                len(candidate) > DEEP_READ_TOC_MAX_ENTRIES
+                or toc_bytes(candidate) > DEEP_READ_TOC_BUDGET_BYTES
+            ):
+                selected.sort(key=lambda h: h["seq"])
+                return selected, True
+            selected.append(heading)
+    selected.sort(key=lambda h: h["seq"])
+    return selected, False
 
 
 DEEP_READ_MAX_PASSAGES = 8
