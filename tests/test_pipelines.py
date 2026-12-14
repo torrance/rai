@@ -756,11 +756,10 @@ def test_brief_marks_provenance_and_writer_reading(project):
     CommitmentsStore(project).set_reading_status("x", "read")
     text = build_brief(project)
     assert "<how_to_read " in text
-    assert 'origin="pipeline_summary"' in text
-    assert 'epistemic_status="orientation_only"' in text
+    assert '<library_inventory origin="harness">' in text
+    assert 'epistemic_status="orientation_only"' not in text
     assert "<writer_reading_log " in text
     assert "Writer only: 1 of 1 read or studied" in text
-    assert "<library_inventory " in text
 
 
 def test_reading_list_explains_its_four_sections(project):

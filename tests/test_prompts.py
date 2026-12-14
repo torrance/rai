@@ -2,12 +2,22 @@
 
 from __future__ import annotations
 
+import json
+import re
 import shutil
 import xml.etree.ElementTree as ET
 
-from rai import llm
-from rai.brief import ContextCompiler, build_brief
-from rai.config import PROMPT_DIR, PROMPT_VERSION
+from rai import brief as brief_module
+from rai import cards, llm, manuscript
+from rai.brief import BUDGET_TOKENS, ContextCompiler, build_brief
+from rai.config import PROMPT_DIR, PROMPT_VERSION, estimate_tokens
+from rai.provenance import (
+    BRIEF_COVERAGE_PREFIX,
+    BRIEF_DRAFT_MAP_LEAD,
+    BRIEF_DRAFT_MAP_WARNING,
+    BRIEF_LIBRARY_WARNING,
+    BRIEF_THEMES_PREFIX,
+)
 
 EXPECTED_PROMPTS = {
     "card_unit",
@@ -77,12 +87,155 @@ def test_context_compiler_produces_well_formed_xml(project):
         "where_to_look",
     }.issubset(children)
     assert children["writer_thesis"].attrib["origin"] == "writer_prose"
-    assert children["draft_map"].attrib["origin"] == "pipeline_summary"
-    assert (
-        children["library_inventory"].attrib["epistemic_status"] == "orientation_only"
-    )
+    assert children["draft_map"].attrib["origin"] == "harness"
+    assert "warning" not in children["draft_map"].attrib
+    assert "voice" not in children["draft_map"].attrib
+    assert children["library_inventory"].attrib["origin"] == "harness"
+    assert "epistemic_status" not in children["library_inventory"].attrib
+    assert "voice" not in children["library_inventory"].attrib
     assert children["writer_reading_log"].attrib["voice"] == "writer"
     assert ContextCompiler(project).compile() == xml_text
+
+
+def _mapped_project(project) -> None:
+    project.project_md.write_text("# T\n\n## Thesis\nPlatforms are less flexible.\n")
+    project.corpus_dir.mkdir(parents=True, exist_ok=True)
+    project.drafts_dir.mkdir(parents=True, exist_ok=True)
+    (project.corpus_dir / "map.json").write_text(
+        json.dumps(
+            {
+                "inventory": "2 sources: 2 books.",
+                "n_cards": 2,
+                "overview": "The library is strong on one question.",
+                "themes": [{"name": "Theme A"}],
+                "debates": [],
+                "coverage": [],
+                "lineage": [],
+                "gaps": [],
+            }
+        )
+    )
+    draft = project.drafts_dir / "intro.md"
+    draft.write_text("# Intro\n\nA paragraph.\n")
+    cards.write_json(
+        manuscript.chapter_json_path(project, draft),
+        {
+            "file": project.rel(draft),
+            "file_hash": "x",
+            "words": 2,
+            "mapped": "2026-01-01",
+            "model": project.models.summarising,
+            "argument": [{"step": "It begins.", "paras": "1"}],
+            "claims": [],
+            "sources_cited": {},
+            "terms": [],
+            "threads": [],
+        },
+    )
+
+
+def test_brief_labels_model_prose_and_harness_separately(project):
+    _mapped_project(project)
+    text = build_brief(project)
+    root = ET.fromstring(text)
+    children = {child.tag: child for child in root}
+    draft = children["draft_map"]
+    library = children["library_inventory"]
+    assert draft.attrib["origin"] == "pipeline_summary"
+    assert draft.attrib["epistemic_status"] == "orientation_only"
+    assert draft.attrib["warning"] == BRIEF_DRAFT_MAP_WARNING
+    assert library.attrib["origin"] == "pipeline_summary"
+    assert library.attrib["epistemic_status"] == "orientation_only"
+    assert library.attrib["warning"] == BRIEF_LIBRARY_WARNING
+    inventory = next(child for child in library if child.tag == "inventory")
+    assert inventory.attrib["origin"] == "harness"
+    coverage = next(child for child in library if child.tag == "coverage_assessment")
+    themes = next(child for child in library if child.tag == "themes")
+    assert "origin" not in coverage.attrib and "warning" not in coverage.attrib
+    assert "origin" not in themes.attrib and "warning" not in themes.attrib
+    assert BRIEF_COVERAGE_PREFIX in (coverage.text or "")
+    assert BRIEF_THEMES_PREFIX in (themes.text or "")
+    assert BRIEF_DRAFT_MAP_LEAD in (draft.text or "")
+    assert text.count("warning=") == 2
+    assert "Lossy machine orientation summary" not in text
+
+
+def test_brief_labels_unmapped_drafts_as_harness(project):
+    project.drafts_dir.mkdir(parents=True, exist_ok=True)
+    project.drafts_dir.joinpath("intro.md").write_text("# Intro\n\nText.\n")
+    root = ET.fromstring(build_brief(project))
+    draft = next(child for child in root if child.tag == "draft_map")
+    assert draft.attrib["origin"] == "harness"
+    assert "warning" not in draft.attrib
+
+
+def test_a_mapped_draft_map_keeps_its_warning_when_shrunk(project, monkeypatch):
+    _mapped_project(project)
+    monkeypatch.setattr(brief_module, "BUDGET_TOKENS", 1)
+    root = ET.fromstring(build_brief(project))
+    draft = next(child for child in root if child.tag == "draft_map")
+    assert draft.attrib["warning"] == BRIEF_DRAFT_MAP_WARNING
+    assert "(more in the manuscript map)" in (draft.text or "")
+    assert not [child for child in draft if child.tag == "draft"]
+
+
+def test_brief_labels_an_inventory_only_map_as_harness(project):
+    project.corpus_dir.mkdir(parents=True, exist_ok=True)
+    (project.corpus_dir / "map.json").write_text(
+        json.dumps(
+            {
+                "inventory": "2 sources: 2 books.",
+                "n_cards": 2,
+                "overview": "",
+                "themes": [],
+                "debates": [],
+                "coverage": [],
+                "lineage": [],
+                "gaps": [],
+            }
+        )
+    )
+    root = ET.fromstring(build_brief(project))
+    library = next(child for child in root if child.tag == "library_inventory")
+    assert library.attrib["origin"] == "harness"
+    assert "warning" not in library.attrib
+    assert "epistemic_status" not in library.attrib
+    assert "voice" not in library.attrib
+    inventory = next(child for child in library if child.tag == "inventory")
+    assert "origin" not in inventory.attrib
+
+
+def test_brief_carries_today_and_stays_stable_within_a_day(project, monkeypatch):
+    monkeypatch.setattr(brief_module, "_today", lambda: "2026-01-02")
+    text = build_brief(project)
+    root = ET.fromstring(text)
+    assert root.attrib["today"] == "2026-01-02"
+    assert ContextCompiler(project).compile() == text
+
+
+def test_brief_budget_and_provenance_constants_stay_small(project):
+    _mapped_project(project)
+    text = build_brief(project)
+    assert estimate_tokens(text) <= BUDGET_TOKENS
+    constants = (
+        BRIEF_DRAFT_MAP_WARNING,
+        BRIEF_LIBRARY_WARNING,
+        BRIEF_COVERAGE_PREFIX,
+        BRIEF_THEMES_PREFIX,
+        BRIEF_DRAFT_MAP_LEAD,
+    )
+    # All brief additions measured ~159 tokens, against the 160-token allowance.
+    # The five constants alone sum to ~109; attribute names add the rest.
+    assert sum(estimate_tokens(value) for value in constants) <= 110
+
+
+def test_brief_provenance_constants_never_address_the_reader():
+    from rai import provenance
+
+    for name in dir(provenance):
+        if name.endswith(("_PROVENANCE", "_WARNING", "_PREFIX", "_LEAD")):
+            value = getattr(provenance, name)
+            assert not re.search(r"\byou(?:r|rs|rself)?\b", value, re.I), name
 
 
 def test_prompt_glossaries_only_name_things_the_stage_handles():

@@ -9,6 +9,7 @@ and agent words.
 from __future__ import annotations
 
 import re
+from datetime import datetime
 from html import escape
 from pathlib import Path
 from typing import Any
@@ -26,6 +27,11 @@ from .history_index import history_sessions, last_turns_hint, links_for
 from .manuscript import chapter_json_path, draft_files
 from .memory import CommitmentsStore
 from .provenance import (
+    BRIEF_COVERAGE_PREFIX,
+    BRIEF_DRAFT_MAP_LEAD,
+    BRIEF_DRAFT_MAP_WARNING,
+    BRIEF_LIBRARY_WARNING,
+    BRIEF_THEMES_PREFIX,
     Origin,
     agent_memory_provenance,
     digest_provenance,
@@ -42,6 +48,13 @@ BUDGET_TOKENS = 3000
 MIN_DRAFT_NAME = 3
 # The briefing lists at most this many decisions (fewer when it must shrink).
 MAX_DECISIONS = 25
+# The placeholder a chapter-note-less draft gets in <draft_map>.
+NOT_MAPPED = "(not mapped yet)"
+
+
+def _today() -> str:
+    """The local date, stable for a day (unlike UTC store.now())."""
+    return datetime.now().astimezone().date().isoformat()
 
 
 def _id_number(node_id: str) -> int:
@@ -147,9 +160,11 @@ class ContextCompiler:
             "- history_digest: a model's summary of a past session. Read the turns "
             "with\n"
             "  read_history before relying on it.\n"
-            "- pipeline_summary: a model's summary of sources or drafts. Check "
-            "sources with\n"
-            "  read_location.\n"
+            "- pipeline_summary: a model's summary or reading of sources, drafts "
+            "or the\n"
+            "  library, including the corpus map and draft map. It is never the "
+            "writer's\n"
+            "  own map, words or knowledge. Check sources with read_location.\n"
             "- agent_memory: an AI agent's words, such as objections. Leads, not "
             "evidence.\n"
             "Earlier conversations: list_sessions, search_history, read_history "
@@ -193,7 +208,7 @@ class ContextCompiler:
                 paras = arg[0].get("paras", "")
                 first = f"{step} (paras {paras})".strip()
             else:
-                first = "(not mapped yet)"
+                first = NOT_MAPPED
             lines.append(
                 render_xml_block(
                     "draft",
@@ -204,30 +219,51 @@ class ContextCompiler:
             )
         return lines
 
-    def _draft_map_block(self, lines: list[str], *, truncated: bool = False) -> str:
-        prov = pipeline_summary_provenance(stage="manuscript", warning=None)
+    def _draft_map_block(
+        self,
+        lines: list[str],
+        *,
+        truncated: bool = False,
+        mapped: bool = True,
+    ) -> str:
         if not lines:
             content = (
                 "(more in the manuscript map)" if truncated else "No draft files yet."
             )
         else:
-            body = list(lines)
+            body = [BRIEF_DRAFT_MAP_LEAD] if mapped else []
+            body.extend(lines)
             if truncated:
                 body.append("<!-- more in the manuscript map -->")
             content = "\n".join(body)
-        return render_xml_block("draft_map", content, provenance=prov)
+        if not mapped:
+            return render_xml_block("draft_map", content, origin=Origin.HARNESS.value)
+        return render_xml_block(
+            "draft_map",
+            content,
+            provenance=pipeline_summary_provenance(
+                stage="manuscript", warning=BRIEF_DRAFT_MAP_WARNING
+            ),
+        )
 
     def _library_block(self, status: Status, corpus_json: dict) -> str:
-        prov = pipeline_summary_provenance(stage="corpus_map", warning=None)
         themes = [
             t.get("name", "")
             for t in (corpus_json.get("themes") or [])
             if isinstance(t, dict) and t.get("name")
         ]
+        assessment = str(corpus_json.get("overview") or "").strip()
+        mapped = bool(assessment or themes)
         inventory = str(corpus_json.get("inventory") or "").strip() or (
             f"{status.sources} source{'s' if status.sources != 1 else ''} indexed."
         )
-        lines = [render_xml_block("inventory", _esc(inventory))]
+        lines = [
+            render_xml_block(
+                "inventory",
+                _esc(inventory),
+                origin=Origin.HARNESS.value if mapped else None,
+            )
+        ]
         if status.metadata_only:
             n = status.metadata_only
             lines.append(
@@ -241,12 +277,29 @@ class ContextCompiler:
                     origin=Origin.HARNESS.value,
                 )
             )
-        assessment = str(corpus_json.get("overview") or "").strip()
         if assessment:
-            lines.append(render_xml_block("coverage_assessment", _esc(assessment)))
+            lines.append(
+                render_xml_block(
+                    "coverage_assessment", _esc(BRIEF_COVERAGE_PREFIX + assessment)
+                )
+            )
         if themes:
-            lines.append(render_xml_block("themes", _esc("; ".join(themes))))
-        return render_xml_block("library_inventory", "\n".join(lines), provenance=prov)
+            lines.append(
+                render_xml_block(
+                    "themes", _esc(BRIEF_THEMES_PREFIX + "; ".join(themes))
+                )
+            )
+        if not mapped:
+            return render_xml_block(
+                "library_inventory", "\n".join(lines), origin=Origin.HARNESS.value
+            )
+        return render_xml_block(
+            "library_inventory",
+            "\n".join(lines),
+            provenance=pipeline_summary_provenance(
+                stage="corpus_map", warning=BRIEF_LIBRARY_WARNING
+            ),
+        )
 
     def _reading_log_block(self, status: Status) -> str:
         effective = effective_reading(self.project)
@@ -561,9 +614,9 @@ class ContextCompiler:
 
     def _where_to_look_block(self) -> str:
         lines = [
-            "- read_notes: corpus_map, manuscript_map, chapter_note (file=), "
-            "claims, objections, decisions, reading, sources, candidates, "
-            "annotations, pairings",
+            "- read_notes: corpus_map, manuscript_map, chapter_note (file=; all "
+            "three model-generated), claims, objections, decisions, reading, "
+            "sources, candidates, annotations, pairings",
             '- read_notes("pairings"): sources already cited together in '
             "claims or reports",
             "- read_card: a source's card (orientation_only); confirm text "
@@ -578,6 +631,7 @@ class ContextCompiler:
         corpus_json = read_json(self.project.corpus_dir / "map.json")
         status = compute(self.project)
         draft_lines = self._draft_lines()
+        draft_mapped = any(NOT_MAPPED not in line for line in draft_lines)
         decisions = self.commitments.list_decisions()
 
         sections: list[str] = [
@@ -587,7 +641,7 @@ class ContextCompiler:
         if (questions := self._open_questions_block()) is not None:
             sections.append(questions)
         draft_index = len(sections)
-        sections.append(self._draft_map_block(draft_lines))
+        sections.append(self._draft_map_block(draft_lines, mapped=draft_mapped))
         sections.append(self._library_block(status, corpus_json))
         sections.append(self._reading_log_block(status))
         sections.append(self._state_block(status))
@@ -609,6 +663,7 @@ class ContextCompiler:
             sections.append(possible)
 
         sections.append(self._where_to_look_block())
+        today = _today()
 
         def render() -> str:
             return (
@@ -617,6 +672,7 @@ class ContextCompiler:
                     "\n\n".join(sections),
                     project=self.project.name,
                     title=self.project.title or self.project.name,
+                    today=today,
                 )
                 + "\n"
             )
@@ -629,7 +685,9 @@ class ContextCompiler:
         text = render()
         while over() and draft_lines:
             draft_lines = draft_lines[:-1]
-            sections[draft_index] = self._draft_map_block(draft_lines, truncated=True)
+            sections[draft_index] = self._draft_map_block(
+                draft_lines, truncated=True, mapped=draft_mapped
+            )
             text = render()
 
         if decision_index is not None:
