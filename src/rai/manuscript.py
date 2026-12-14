@@ -30,6 +30,8 @@ from .config import Project, model_identity, same_model
 from .llm import artefact_prompt_version, chat_json, load_prompt
 from .memory import CommitmentsStore
 from .provenance import (
+    CHAPTER_NOTE_PROVENANCE,
+    MANUSCRIPT_MAP_PROVENANCE,
     EpistemicStatus,
     Origin,
     Provenance,
@@ -292,7 +294,7 @@ def render_chapter_note(record: dict[str, Any]) -> str:
     threads = "\n".join(f"- {t}" for t in record.get("threads", []))
     return "\n\n".join(
         [
-            f"# {record['file']}",
+            f"# {record['file']}\n\n{CHAPTER_NOTE_PROVENANCE}",
             "## Argument\n" + (argument or "(no argument steps found)"),
             "## Claims\n" + (claims or "- none"),
             "## Sources cited\n" + (sources or "- none"),
@@ -338,7 +340,7 @@ def map_chapter(
     todos = [n for n, p in numbered.items() if "TODO" in p["text"]]
     threads = [*result["threads"]]
     if todos:
-        threads.append(f"TODO markers you left: {len(todos)} (paras {todos})")
+        threads.append(f"TODO markers the writer left: {len(todos)} (paras {todos})")
 
     meta = {
         "file": project.rel(path),
@@ -499,6 +501,31 @@ def build_manuscript(
     return done
 
 
+def render_manuscript_map(result: dict[str, Any]) -> str:
+    files = "\n\n".join(f"### {f['file']}\n{f['summary']}" for f in result["files"])
+    glossary = "\n".join(
+        f"- **{g['term']}**: {g['meaning']} ({g['where']})" for g in result["glossary"]
+    )
+    promises = "\n".join(
+        f"- {p['promise']} ({p['where']}); kept: {p['kept']}"
+        for p in result["promises"]
+    )
+    overlaps = "\n".join(f"- {o}" for o in result["overlaps"])
+    return (
+        "\n\n".join(
+            [
+                f"# Manuscript map\n\n{MANUSCRIPT_MAP_PROVENANCE}",
+                "## Argument across the draft\n" + result["argument_line"],
+                "## Files\n" + files,
+                "## Glossary\n" + (glossary or "- none"),
+                "## Promises\n" + (promises or "- none"),
+                "## Overlaps\n" + (overlaps or "- none"),
+            ]
+        )
+        + "\n"
+    )
+
+
 def build_project_map(
     project: Project, store: Store, say: Callable[[str], None] = print
 ) -> Path | None:
@@ -541,26 +568,7 @@ def build_project_map(
         stage="summarising",
     )
     write_json(json_out, result)
-    files = "\n\n".join(f"### {f['file']}\n{f['summary']}" for f in result["files"])
-    glossary = "\n".join(
-        f"- **{g['term']}**: {g['meaning']} ({g['where']})" for g in result["glossary"]
-    )
-    promises = "\n".join(
-        f"- {p['promise']} ({p['where']}); kept: {p['kept']}"
-        for p in result["promises"]
-    )
-    overlaps = "\n".join(f"- {o}" for o in result["overlaps"])
-    body = "\n\n".join(
-        [
-            "# Manuscript map",
-            "## Argument across the draft\n" + result["argument_line"],
-            "## Files\n" + files,
-            "## Glossary\n" + (glossary or "- none"),
-            "## Promises\n" + (promises or "- none"),
-            "## Overlaps\n" + (overlaps or "- none"),
-        ]
-    )
-    md_out.write_text(body + "\n", encoding="utf-8")
+    md_out.write_text(render_manuscript_map(result), encoding="utf-8")
     input_hashes = {
         project.rel(n): json_hash(r) for n, r in zip(jnotes, records, strict=True)
     }

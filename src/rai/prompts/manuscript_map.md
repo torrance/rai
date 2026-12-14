@@ -25,7 +25,10 @@ rewrite the manuscript.
 Combine all supplied chapter notes into one JSON manuscript map:
 - `"files"`: one entry per file in order (`file`, 2-3 sentence `summary`).
 - `"argument_line"`: one paragraph tracing how the argument develops across files.
-- `"glossary"`: key terms defined by the writer (`term`, `meaning`, `where`).
+- `"glossary"`: key terms that the chapter notes report as introduced or used in
+  the draft (`term`, `meaning`, `where`). The chapter notes give only the term
+  and its paragraph. Write `meaning` as a short neutral paraphrase of how the
+  draft uses the term. Do not present it as the writer's own definition.
 - `"promises"`: commitments or forward-pointers made in a file (`promise`,
   `where`, and `"kept": "yes" | "no" | "unclear"`).
 - `"overlaps"`: sections where multiple draft files cover overlapping ground.
