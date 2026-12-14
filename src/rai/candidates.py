@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import re
 from dataclasses import dataclass
@@ -28,6 +29,11 @@ from .memory import (
     CommitmentsStore,
     normalise_bib,
 )
+from .output import (
+    MAX_TOOL_OUTPUT_BYTES,
+    MAX_TOOL_OUTPUT_TOKENS,
+    clip_tool_text,
+)
 from .provenance import ToolResult, candidate_provenance
 from .references import MATCH_SCORE, author_surnames, fold, title_score
 from .refs import (
@@ -42,6 +48,9 @@ from .store import Store, authors_list, is_metadata_only, now
 UA = "rai/0.1 (non-fiction research harness; mailto:{email})"
 OPENALEX_BASE = "https://api.openalex.org"
 POSSIBLE_SCORE = 85
+TRACE_ABSTRACT_CHARS = 600
+
+log = logging.getLogger("rai.candidates")
 
 
 def candidate_id(ref: str) -> str:
@@ -750,22 +759,42 @@ def _arxiv_pdf(ref: str) -> str | None:
     return f"https://arxiv.org/pdf/{m.group(1)}" if m else None
 
 
-def _fetch(client: httpx.Client, url: str, folder: Path) -> Path | None:
+def _fetch(
+    client: httpx.Client, url: str, folder: Path
+) -> tuple[Path | None, dict[str, Any]]:
+    attempt: dict[str, Any] = {
+        "url": url,
+        "status": "",
+        "http_status": 0,
+        "detail": "",
+    }
     try:
         resp = client.get(url)
-    except httpx.HTTPError:
-        return None
-    if resp.status_code != 200 or not resp.content:
-        return None
+    except httpx.HTTPError as exc:
+        attempt["status"] = "http_error"
+        attempt["detail"] = f"{type(exc).__name__}: {exc}"
+        return None, attempt
+    attempt["http_status"] = resp.status_code
+    if resp.status_code != 200:
+        attempt["status"] = "http_error"
+        attempt["detail"] = f"HTTP {resp.status_code}"
+        return None, attempt
+    if not resp.content:
+        attempt["status"] = "empty_text"
+        attempt["detail"] = "empty response body"
+        return None, attempt
     ctype = resp.headers.get("content-type", "")
     if "pdf" in ctype or resp.content[:5] == b"%PDF-":
         path = folder / "source.pdf"
     elif "html" in ctype or "text" in ctype:
         path = folder / "source.html"
     else:
-        return None
+        attempt["status"] = "empty_text"
+        attempt["detail"] = f"unsupported content type: {ctype or 'unknown'}"
+        return None, attempt
     path.write_bytes(resp.content)
-    return path
+    attempt["status"] = "fetched"
+    return path, attempt
 
 
 def _assign_pdf_headings(path: Path, blocks: list[dict]) -> None:
@@ -796,20 +825,40 @@ def _sections(blocks: list[dict]) -> list[dict]:
     return sections
 
 
-def _text(blocks: list[dict], max_tokens: int | None = None) -> str:
-    out, used = [], 0
+def _text(
+    blocks: list[dict],
+    max_tokens: int | None = None,
+    *,
+    max_bytes: int = MAX_TOOL_OUTPUT_BYTES - 4_000,
+) -> tuple[str, bool]:
+    out, used, used_bytes = [], 0, 0
     last_page = None
+    truncated = False
     for b in blocks:
         line = b["text"]
         if b.get("page_label") and b["page_label"] != last_page:
             line = f"[p. {b['page_label']}] {line}"
             last_page = b["page_label"]
+        line_bytes = len(line.encode("utf-8")) + (2 if out else 0)
         used += estimate_tokens(line)
-        if max_tokens and used > max_tokens:
-            out.append("[... truncated]")
+        if (max_tokens and used > max_tokens) or used_bytes + line_bytes > max_bytes:
+            truncated = True
+            if not out:
+                budget = max_bytes
+                if max_tokens:
+                    budget = min(budget, max(512, max_tokens * 4))
+                clipped, _omitted = clip_tool_text(
+                    line,
+                    limit_bytes=budget,
+                    hint="Ask for a smaller section or a narrower heading.",
+                )
+                out.append(clipped)
+            else:
+                out.append("[... truncated]")
             break
+        used_bytes += line_bytes
         out.append(line)
-    return "\n\n".join(out)
+    return "\n\n".join(out), truncated
 
 
 DECISION_PHRASES = {
@@ -839,10 +888,117 @@ def _previous_decision(
     return previous_decision(found) if found is not None else None
 
 
+MAX_PROFILE_SECTIONS = 200
+ABSTRACT_PREVIEW_CHARS = 1_500
+
+
+def _capped_metadata(metadata: dict[str, Any]) -> tuple[dict[str, Any], bool]:
+    """Copy metadata and shorten a long abstract for the tool result."""
+    out = dict(metadata)
+    abstract = str(out.get("abstract") or "").strip()
+    if len(abstract) > ABSTRACT_PREVIEW_CHARS:
+        out["abstract"] = abstract[:ABSTRACT_PREVIEW_CHARS].rstrip() + " [...]"
+        return out, True
+    return out, False
+
+
+def _candidate_access(
+    data: dict[str, Any], folder: Path
+) -> tuple[str, list[dict[str, Any]]]:
+    """Say what is available without claiming a copy when one was fetched."""
+    attempts = list(data.get("attempts") or [])
+    blocks = data.get("blocks") or []
+    abstract = str((data.get("metadata") or {}).get("abstract") or "").strip()
+    if blocks:
+        return ("full text" if abstract else "full text; no abstract"), attempts
+    if attempts:
+        if any(a.get("status") == "extracted" for a in attempts):
+            return "full text fetched but not readable", attempts
+        if any(
+            a.get("status") in {"unreadable_pdf", "empty_text", "fetched"}
+            or a.get("http_status") == 200
+            for a in attempts
+        ):
+            return "full text fetched but not readable", attempts
+        if abstract:
+            return "abstract only", attempts
+        return "no free copy found; may need library access", attempts
+    # Old caches have no attempts: derive the state from what is on disk.
+    fetched = bool(data.get("text_url")) or any(
+        (folder / name).exists() for name in ("source.pdf", "source.html")
+    )
+    if fetched:
+        return "full text fetched but not readable", attempts
+    if abstract:
+        return "abstract only", attempts
+    return "no free copy found; may need library access", attempts
+
+
+def _bound_candidate_result(result: dict[str, Any]) -> dict[str, Any]:
+    """Keep a candidate view inside the tool budget, trimming whole sections."""
+    budget = MAX_TOOL_OUTPUT_BYTES - 500
+
+    def size() -> int:
+        return len(json.dumps(result, ensure_ascii=False).encode("utf-8"))
+
+    if size() <= budget:
+        return result
+    for key in ("table_of_contents", "attempts", "headings"):
+        items = list(result.get(key) or [])
+        original = len(items)
+        while items and size() > budget:
+            items.pop()
+            result[key] = items
+        if key == "table_of_contents" and len(items) < original:
+            result["table_of_contents_truncated"] = True
+    for key in (
+        "text",
+        "opening_section",
+        "closing_section",
+        "abstract",
+        "heading",
+        "error",
+        "url",
+        "full_text_source",
+    ):
+        value = str(result.get(key) or "")
+        if not value or size() <= budget:
+            continue
+        overflow = size() - budget + 500
+        limit = max(512, len(value.encode("utf-8")) - overflow)
+        result[key], _omitted = clip_tool_text(
+            value,
+            limit_bytes=limit,
+            hint="Ask for a section by heading to read a smaller part.",
+        )
+    if size() > budget and isinstance(result.get("metadata"), dict):
+        result["metadata"] = {
+            "title": str(result["metadata"].get("title") or "")[:2_000]
+        }
+    result["truncated"] = True
+    has_reading = any(
+        result.get(key)
+        for key in ("text", "opening_section", "closing_section", "abstract")
+    )
+    result.setdefault(
+        "next",
+        "Ask for a section by heading to read a smaller part."
+        if has_reading
+        else "Ask for a C id, metadata, or a narrower heading.",
+    )
+    return result
+
+
 def read_candidate(
     project: Project, ref: str, max_tokens: int | None = None
 ) -> dict[str, Any]:
-    max_tokens = max_tokens or project.limits.candidate_max_tokens
+    max_tokens = max(
+        1,
+        min(
+            max_tokens or project.limits.candidate_max_tokens,
+            MAX_TOOL_OUTPUT_TOKENS,
+        ),
+    )
     cid = candidate_id(ref)
     folder = project.candidates_dir / cid
     folder.mkdir(parents=True, exist_ok=True)
@@ -857,58 +1013,85 @@ def read_candidate(
     store = Store(project)
     in_library = store.source_by_doi_or_url(data.get("doi", ""), data.get("url", ""))
     store.close()
+    metadata, abstract_truncated = _capped_metadata(data.get("metadata") or {})
+    access, attempts = _candidate_access(data, folder)
     header = {
         "candidate_id": cid,
-        "metadata": data["metadata"],
+        "metadata": metadata,
         "doi": data.get("doi", ""),
         "url": data.get("url", ""),
         "in_library": in_library["cite_key"] if in_library else None,
         "previous_decision": _previous_decision(project, ref, data),
         "full_text_source": data.get("text_url"),
+        "access": access,
+        "attempts": attempts,
     }
+    if abstract_truncated:
+        header["abstract_truncated"] = True
     blocks = data.get("blocks", [])
     if not blocks:
-        return {
-            **header,
-            "read_depth": "abstract only",
-            "access": "no free copy found; may need library access",
-            "abstract": data["metadata"].get("abstract", ""),
-        }
+        return _bound_candidate_result(
+            {
+                **header,
+                "read_depth": "abstract only",
+                "abstract": metadata.get("abstract", ""),
+            }
+        )
     total = sum(estimate_tokens(b["text"]) for b in blocks)
     if total <= max_tokens:
-        return {
+        text, truncated = _text(blocks)
+        result = {
             **header,
             "read_depth": "full text",
             "tokens": total,
-            "text": _text(blocks),
+            "text": text,
         }
+        if truncated:
+            result["truncated"] = True
+            result["next"] = "Ask for a section by heading to read a smaller part."
+        return _bound_candidate_result(result)
     sections = _sections(blocks)
-    toc = [
+    all_toc = [
         {
             "heading": s["heading"],
             "tokens": sum(estimate_tokens(b["text"]) for b in s["blocks"]),
         }
         for s in sections
     ]
-    intro = _text(sections[0]["blocks"], max_tokens // 4)
-    conclusion = (
-        _text(sections[-1]["blocks"], max_tokens // 4) if len(sections) > 1 else ""
+    toc = all_toc[:MAX_PROFILE_SECTIONS]
+    intro, intro_truncated = _text(sections[0]["blocks"], max(1, max_tokens // 4))
+    conclusion, conclusion_truncated = (
+        _text(sections[-1]["blocks"], max(1, max_tokens // 4))
+        if len(sections) > 1
+        else ("", False)
     )
-    return {
+    result = {
         **header,
         "read_depth": "profile (text too long to return whole)",
         "tokens": total,
-        "abstract": data["metadata"].get("abstract", ""),
+        "abstract": metadata.get("abstract", ""),
         "table_of_contents": toc,
+        "table_of_contents_total": len(all_toc),
         "opening_section": intro,
         "closing_section": conclusion,
         "next_step": "Call read_candidate_section with a heading from the table "
         "of contents to read more.",
     }
+    if len(toc) < len(all_toc):
+        result["table_of_contents_truncated"] = True
+        result["truncated"] = True
+        result["next"] = (
+            "The table of contents was shortened; ask for a section by heading "
+            "or read_candidate_section with a narrower heading."
+        )
+    elif intro_truncated or conclusion_truncated:
+        result["truncated"] = True
+        result["next"] = "Ask for a section by heading to read a smaller part."
+    return _bound_candidate_result(result)
 
 
 def _build_candidate(project: Project, ref: str, folder: Path, cid: str) -> dict:
-    data: dict[str, Any] = {"ref": ref, "fetched": now()}
+    data: dict[str, Any] = {"ref": ref, "fetched": now(), "attempts": []}
     urls: list[str] = []
     with _client() as client:
         if is_doi(ref):
@@ -942,26 +1125,44 @@ def _build_candidate(project: Project, ref: str, folder: Path, cid: str) -> dict
             urls.insert(0, arxiv)
         urls.sort(key=lambda u: 0 if u.lower().endswith(".pdf") or "/pdf" in u else 1)
         for url in dict.fromkeys(urls):
-            path = _fetch(client, url, folder)
+            path, attempt = _fetch(client, url, folder)
+            data["attempts"].append(attempt)
             if path is None:
                 continue
-            if path.suffix == ".pdf":
-                result = extract(path, pdf_engine="pymupdf")
-                _assign_pdf_headings(path, result.blocks)
-            else:
-                result = extract_html_string(path.read_text("utf-8", errors="replace"))
+            is_pdf = path.suffix == ".pdf"
+            try:
+                if is_pdf:
+                    result = extract(path, pdf_engine="pymupdf")
+                    _assign_pdf_headings(path, result.blocks)
+                else:
+                    result = extract_html_string(
+                        path.read_text("utf-8", errors="replace")
+                    )
+            except Exception as exc:  # noqa: BLE001
+                attempt["status"] = "unreadable_pdf" if is_pdf else "empty_text"
+                attempt["detail"] = f"{type(exc).__name__}: {exc}"
+                log.debug("Could not extract %s: %s", url, attempt["detail"])
+                continue
             for k, v in result.metadata.items():
                 data["metadata"].setdefault(k, v)
             if result.blocks and result.status != "needs_ocr":
+                attempt["status"] = "extracted"
                 data["text_url"] = url
                 data["blocks"] = result.blocks
                 break
+            attempt["status"] = "unreadable_pdf" if is_pdf else "empty_text"
+            if result.status == "needs_ocr":
+                attempt["detail"] = "needs OCR"
+            elif not result.blocks:
+                attempt["detail"] = "no extractable text"
+            log.debug("No usable text from %s: %s", url, attempt["detail"])
     return data
 
 
 def read_candidate_section(
-    project: Project, cid: str, heading: str, max_tokens: int = 20000
+    project: Project, cid: str, heading: str, max_tokens: int = 9000
 ) -> dict[str, Any]:
+    max_tokens = max(1, min(max_tokens, MAX_TOOL_OUTPUT_TOKENS))
     cache = project.candidates_dir / cid / "candidate.json"
     if not cache.exists():
         return {"error": f"No cached candidate {cid}. Call read_candidate first."}
@@ -970,15 +1171,29 @@ def read_candidate_section(
     wanted = heading.strip().lower()
     for s in sections:
         if wanted in s["heading"].lower():
-            return {
+            text, truncated = _text(s["blocks"], max_tokens)
+            result = {
                 "candidate_id": cid,
                 "heading": s["heading"],
-                "text": _text(s["blocks"], max_tokens),
+                "text": text,
             }
-    return {
+            if truncated:
+                result["truncated"] = True
+                result["next"] = (
+                    "Ask for a narrower heading or read the candidate profile "
+                    "for the table of contents."
+                )
+            return _bound_candidate_result(result)
+    headings = [s["heading"] for s in sections]
+    result = {
         "error": f"No section matching {heading!r}.",
-        "headings": [s["heading"] for s in sections],
+        "headings": headings[:MAX_PROFILE_SECTIONS],
+        "headings_total": len(headings),
     }
+    if len(headings) > MAX_PROFILE_SECTIONS:
+        result["truncated"] = True
+        result["next"] = "Ask for a heading closer to the section you want."
+    return _bound_candidate_result(result)
 
 
 READING_LIST_FIELDS = (
@@ -1598,6 +1813,10 @@ def _annotate_citation_work(
         lookup, aliases=candidate_aliases(commitments.project, lookup)
     )
     previous = previous_decision(cand) if cand is not None else None
+    abstract = str(summary["abstract"] or "").strip()
+    abstract_truncated = len(abstract) > TRACE_ABSTRACT_CHARS
+    if abstract_truncated:
+        abstract = abstract[:TRACE_ABSTRACT_CHARS].rstrip() + " [...]"
     return {
         "openalex_id": summary["openalex_id"],
         "doi": doi,
@@ -1609,7 +1828,8 @@ def _annotate_citation_work(
         "cited_by_count": summary["cited_by_count"],
         "is_oa": summary["is_oa"],
         "oa_url": summary["oa_urls"][0] if summary["oa_urls"] else "",
-        "abstract": summary["abstract"],
+        "abstract": abstract,
+        "abstract_truncated": abstract_truncated,
         "in_library": (
             str(in_lib["cite_key"] or in_lib["id"]) if in_lib is not None else None
         ),
@@ -1626,6 +1846,47 @@ def _norm_direction(direction: str) -> str:
     if raw in {"forward", "cited_by", "citing"}:
         return "forward"
     return ""
+
+
+def _bound_trace_payload(data: dict[str, Any], warnings: list[str]) -> dict[str, Any]:
+    """Keep citation lists inside the shared budget, from the tail in."""
+    budget = MAX_TOOL_OUTPUT_BYTES - 3_000
+    list_keys = (
+        "forward_citations",
+        "backward_references",
+        "local_forward",
+        "local_backward",
+        "unmatched_with_doi",
+    )
+    original = {key: len(data.get(key) or []) for key in list_keys}
+
+    def size() -> int:
+        return len(json.dumps(data, ensure_ascii=False).encode("utf-8"))
+
+    if size() <= budget:
+        return data
+    for key in list_keys:
+        items = list(data.get(key) or [])
+        while items and size() > budget:
+            items.pop()
+            data[key] = items
+        data[key] = items
+    omitted = {
+        key: total - len(data.get(key) or [])
+        for key, total in original.items()
+        if total > len(data.get(key) or [])
+    }
+    if omitted:
+        data["truncated"] = True
+        data["omitted"] = omitted
+        data["next"] = (
+            "Ask for one direction or a smaller limit to see the omitted works."
+        )
+        warnings.append(
+            "The citation lists were shortened; ask for one direction or a "
+            "smaller limit."
+        )
+    return data
 
 
 def trace_citations(
@@ -1654,14 +1915,16 @@ def trace_citations(
 
     def without_openalex(err: str) -> ToolResult[dict[str, Any]]:
         # OpenAlex could not help, but the library's own references still can.
+        warnings.append(err)
+        data = (
+            {"ok": True, "target": target, "openalex_error": err, **local}
+            if local
+            else {"ok": False, "target": target, "error": err}
+        )
         return ToolResult(
             provenance=candidate_provenance(),
-            data=(
-                {"ok": True, "target": target, "openalex_error": err, **local}
-                if local
-                else {"ok": False, "target": target, "error": err}
-            ),
-            warnings=[err],
+            data=_bound_trace_payload(data, warnings),
+            warnings=warnings,
         )
 
     try:
@@ -1749,27 +2012,28 @@ def trace_citations(
     finally:
         store.close()
 
+    data: dict[str, Any] = {
+        "ok": True,
+        "direction": norm_dir,
+        "limit": capped,
+        "seed": {
+            **context,
+            "openalex_id": seed_oa_id,
+            "doi": seed_summary["doi"],
+            "title": seed_summary["title"],
+            "authors": seed_summary["authors"],
+            "year": seed_summary["year"],
+            "venue": seed_summary["venue"],
+            "cited_by_count": seed_summary["cited_by_count"],
+            "references_total": references_total,
+            "cited_by_total": cited_by_total,
+        },
+        "backward_references": backward,
+        "forward_citations": forward,
+        **local,
+    }
     return ToolResult(
         provenance=candidate_provenance(),
-        data={
-            "ok": True,
-            "direction": norm_dir,
-            "limit": capped,
-            "seed": {
-                **context,
-                "openalex_id": seed_oa_id,
-                "doi": seed_summary["doi"],
-                "title": seed_summary["title"],
-                "authors": seed_summary["authors"],
-                "year": seed_summary["year"],
-                "venue": seed_summary["venue"],
-                "cited_by_count": seed_summary["cited_by_count"],
-                "references_total": references_total,
-                "cited_by_total": cited_by_total,
-            },
-            "backward_references": backward,
-            "forward_citations": forward,
-            **local,
-        },
+        data=_bound_trace_payload(data, warnings),
         warnings=warnings,
     )

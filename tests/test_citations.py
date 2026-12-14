@@ -10,6 +10,7 @@ import numpy as np
 
 from rai import candidates
 from rai.memory import CommitmentsStore
+from rai.output import MAX_TOOL_OUTPUT_BYTES, tool_result_bytes
 from rai.server import make_server
 from rai.store import Store
 
@@ -258,3 +259,57 @@ def test_trace_citations_handles_openalex_id_and_invalid_direction(
     assert good.data["seed"]["openalex_id"] == "W999"
     assert good.data["backward_references"] == []
     assert good.data["forward_citations"] == []
+
+
+def test_trace_citations_bounds_large_lists_and_abstracts(
+    project, monkeypatch, fake_ollama
+):
+    _seed_library_source(project, "seed2020", "10.1000/seed", "Platform Control")
+    refs = [f"https://openalex.org/W{n}" for n in range(1_000, 1_025)]
+    seed = _oa_work(
+        "W100", "Platform Control", doi="10.1000/seed", referenced_works=refs
+    )
+
+    def long_work(number: int) -> dict:
+        work = _oa_work(
+            f"W{number}",
+            f"Work {number}",
+            doi=f"10.1000/w{number}",
+            year=2015,
+            cited_by_count=number,
+        )
+        work["abstract_inverted_index"] = {"word": list(range(2_000))}
+        return work
+
+    backward = [long_work(n) for n in range(1_000, 1_025)]
+    forward = [long_work(n) for n in range(2_000, 2_025)]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/works/doi:10.1000/seed":
+            return httpx.Response(200, json=seed)
+        params = dict(request.url.params)
+        if request.url.path == "/works" and "openalex_id:" in params.get("filter", ""):
+            return httpx.Response(200, json={"results": backward})
+        if request.url.path == "/works" and params.get("filter", "").startswith(
+            "cites:"
+        ):
+            return httpx.Response(
+                200, json={"meta": {"count": 500}, "results": forward}
+            )
+        return httpx.Response(404)
+
+    monkeypatch.setattr(
+        candidates,
+        "_client",
+        lambda: httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+
+    res = candidates.trace_citations(project, "seed2020", direction="both", limit=25)
+    assert res.data["ok"] is True
+    assert res.data["truncated"] is True
+    assert res.data["omitted"]
+    assert res.data["next"]
+    assert tool_result_bytes(res) <= MAX_TOOL_OUTPUT_BYTES
+    shown = res.data["backward_references"] + res.data["forward_citations"]
+    assert shown
+    assert all(len(work["abstract"]) <= 610 for work in shown)

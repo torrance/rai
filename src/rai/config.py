@@ -245,7 +245,7 @@ class Limits:
     # finished card read is checked and cached as it completes; the combined card
     # is still assembled in unit order.
     unit_read_workers: int = 4
-    candidate_max_tokens: int = 60000
+    candidate_max_tokens: int = 9000
     search_results: int = 8
     corpus_single_pass_cards: int = 40
     # A broad deep_read reads at most this many of a book's chapters (units), and

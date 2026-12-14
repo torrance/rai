@@ -283,6 +283,100 @@ def test_candidate_deep_read_bounds_output_and_keeps_toc_status(project, monkeyp
     assert tool_result_bytes(res) <= dr.MAX_TOOL_OUTPUT_BYTES
 
 
+def test_candidate_deep_read_error_names_the_fetch_attempts(project, monkeypatch):
+    CommitmentsStore(project).add_candidate(
+        {
+            "title": "Unreadable Paper",
+            "url_or_doi": "10.1234/unreadable",
+            "serves": "Q1",
+            "claim": "c",
+            "evidence": "e",
+            "standing": "s",
+            "fit": "f",
+            "read_depth": "abstract",
+            "access": "open",
+            "verdict": "read",
+        },
+        status="shortlisted",
+    )
+    monkeypatch.setattr(
+        dr.cand,
+        "read_candidate",
+        lambda *args, **kwargs: {
+            "candidate_id": "cand1234",
+            "metadata": {"title": "Unreadable Paper"},
+            "doi": "10.1234/unreadable",
+            "url": "",
+            "in_library": None,
+            "read_depth": "abstract only",
+            "table_of_contents": [],
+            "abstract": "",
+            "access": "full text fetched but not readable",
+            "attempts": [
+                {
+                    "url": "https://example.org/paper.pdf",
+                    "status": "unreadable_pdf",
+                    "http_status": 200,
+                    "detail": "no extractable text",
+                }
+            ],
+        },
+    )
+
+    res = dr.deep_read(project, target="C1", question="What does it argue?")
+    assert res.data.access == "full text fetched but not readable"
+    assert res.data.attempts[0]["status"] == "unreadable_pdf"
+    assert "fetched but could not be read" in res.data.error
+    assert res.data.next
+    assert res.data.target_kind == "external_candidate"
+
+
+def test_candidate_deep_read_says_when_no_free_copy_exists(project, monkeypatch):
+    CommitmentsStore(project).add_candidate(
+        {
+            "title": "Paywalled Paper",
+            "url_or_doi": "10.1234/paywalled",
+            "serves": "Q1",
+            "claim": "c",
+            "evidence": "e",
+            "standing": "s",
+            "fit": "f",
+            "read_depth": "abstract",
+            "access": "closed",
+            "verdict": "read",
+        },
+        status="shortlisted",
+    )
+    monkeypatch.setattr(
+        dr.cand,
+        "read_candidate",
+        lambda *args, **kwargs: {
+            "candidate_id": "cand1234",
+            "metadata": {"title": "Paywalled Paper"},
+            "doi": "10.1234/paywalled",
+            "url": "",
+            "in_library": None,
+            "read_depth": "abstract only",
+            "table_of_contents": [],
+            "abstract": "",
+            "access": "no free copy found; may need library access",
+            "attempts": [
+                {
+                    "url": "https://example.org/paywalled",
+                    "status": "http_error",
+                    "http_status": 403,
+                    "detail": "HTTP 403",
+                }
+            ],
+        },
+    )
+
+    res = dr.deep_read(project, target="C1", question="What does it argue?")
+    assert res.data.access.startswith("no free copy")
+    assert "No free copy found" in res.data.error
+    assert res.data.next
+
+
 def test_deep_read_candidate_source_ref_uses_the_library(
     project, fake_ollama, monkeypatch
 ):
@@ -501,6 +595,34 @@ def test_deep_read_payload_keeps_summary_and_claims_inside_the_budget():
     result = ToolResult(provenance=provenance, data=bounded_summary, warnings=warnings)
     assert tool_result_bytes(result) <= dr.MAX_TOOL_OUTPUT_BYTES
     assert bounded_summary.summary
+
+
+def test_deep_read_payload_bounds_attempts_and_reports_a_cut_toc():
+    payload = dr.DeepReadPayload(
+        target="C1",
+        target_kind="external_candidate",
+        summary="A summary.",
+        table_of_contents=[{"heading": "Chapter 1", "location": "p. 1"}],
+        table_of_contents_truncated=True,
+        attempts=[
+            {
+                "url": f"https://example.org/{n}",
+                "status": "unreadable_pdf",
+                "http_status": 200,
+                "detail": "x" * 5_000,
+            }
+            for n in range(50)
+        ],
+    )
+    warnings: list[str] = []
+    provenance = dr.candidate_provenance()
+    bounded = dr._bound_deep_read_payload(payload, warnings, provenance=provenance)
+    assert len(bounded.attempts) < 50
+    assert bounded.table_of_contents_truncated is True
+    assert bounded.next
+    assert any("table of contents" in warning.lower() for warning in warnings)
+    result = ToolResult(provenance=provenance, data=bounded, warnings=warnings)
+    assert tool_result_bytes(result) <= dr.MAX_TOOL_OUTPUT_BYTES
 
 
 def test_deep_read_payload_with_only_a_cut_toc_still_gets_a_next_step():

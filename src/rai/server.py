@@ -467,7 +467,11 @@ def make_server(project: Project) -> FastMCP:
 
     @mcp.tool()
     def read_card(cite_key: str, part: str = "both") -> str:
-        """A source's general card and/or project note. part: general|project|both."""
+        """A source's general card and/or project note. part: general|project|both.
+
+        A long card is clipped with a visible note; use
+        search_passages(kind=card) or read_location to inspect a smaller part.
+        """
         s = store()
         try:
             source = s.source(cite_key)
@@ -942,8 +946,11 @@ def make_server(project: Project) -> FastMCP:
         """Metadata plus the full open text of a candidate source, if it fits.
 
         Longer texts return a profile (abstract, table of contents with
-        section sizes, opening and closing sections). For targeted synthesis of
-        a long candidate, prefer deep_read. Wrapped in a ToolResult envelope.
+        section sizes, opening and closing sections). The result says `access`
+        and lists every fetch `attempts` record, so "fetched but not readable"
+        is not confused with "no free copy". If a result is truncated, ask for
+        a section by heading. For targeted synthesis of a long candidate,
+        prefer deep_read. Wrapped in a ToolResult envelope.
         Don't offer dismissed works; mention shortlisted and maybe-pile works as
         already on the list.
         """
@@ -952,7 +959,11 @@ def make_server(project: Project) -> FastMCP:
 
     @mcp.tool()
     def read_candidate_section(candidate_id: str, heading: str) -> dict[str, Any]:
-        """Read one section of a long candidate by (part of) its heading."""
+        """Read one section of a long candidate by (part of) its heading.
+
+        A section too large to return whole is clipped, with truncated and a
+        next step; ask for a narrower heading.
+        """
         res = cand.read_candidate_section(project, candidate_id, heading)
         err = res.get("error") if isinstance(res, dict) else None
         return _wrap_result(
@@ -1103,7 +1114,9 @@ def make_server(project: Project) -> FastMCP:
         "both" (default). limit: works per direction (1-25, default 10).
 
         Returns a ToolResult(external_candidate) envelope annotating which
-        works are already in the library or on the reading list. Don't offer
+        works are already in the library or on the reading list. Long lists are
+        trimmed with truncated/omitted and a next step; ask for one direction
+        or a smaller limit. Don't offer
         dismissed works; mention shortlisted and maybe-pile works as already on
         the list. Inspect promising works with deep_read / read_candidate, then
         ask the writer whether to add them; call save_candidate only after they

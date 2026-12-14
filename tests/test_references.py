@@ -10,6 +10,7 @@ from rai import candidates
 from rai.cli import app
 from rai.ingest import ingest_local
 from rai.memory import CommitmentsStore
+from rai.output import MAX_TOOL_OUTPUT_BYTES, tool_result_bytes
 from rai.references import local_graph, parse_entry, rebuild_references
 from rai.store import Store
 
@@ -316,6 +317,46 @@ def test_trace_citations_adds_the_local_graph_even_when_openalex_cannot_help(
     # Nothing local for an external target: the old error stands.
     gone = candidates.trace_citations(project, "10.9999/nothing")
     assert gone.data["ok"] is False and "local_forward" not in gone.data
+
+
+def test_trace_citations_bounds_the_local_only_path(project, fake_ollama, monkeypatch):
+    seed(project, "smith2020", "The Long Road of Platform Work", "2020")
+    foot = [
+        {
+            "seq": i + 1,
+            "kind": "footnote",
+            "page_index": 0,
+            "page_label": str(i + 1),
+            "text": (
+                "Smith, J. (2020). The Long Road of Platform Work and Its "
+                "Discontents. London: Verso. " + "x" * 2_000
+            ),
+        }
+        for i in range(120)
+    ]
+    seed(
+        project,
+        "big2024",
+        "A Huge Book",
+        "2024",
+        blocks=[{"seq": 0, "text": "x", "page_index": 0}, *foot],
+    )
+    store = Store(project)
+    rebuild_references(project, store)
+    store.close()
+    monkeypatch.setattr(
+        candidates,
+        "_client",
+        lambda: httpx.Client(
+            transport=httpx.MockTransport(lambda request: httpx.Response(404))
+        ),
+    )
+    res = candidates.trace_citations(project, "big2024", limit=25)
+    assert res.data["ok"] is True
+    assert res.data["truncated"] is True
+    assert res.data["omitted"]
+    assert res.data["next"]
+    assert tool_result_bytes(res) <= MAX_TOOL_OUTPUT_BYTES
 
 
 def test_ingest_builds_the_graph_and_rai_refs_prints_it(project, fake_ollama):

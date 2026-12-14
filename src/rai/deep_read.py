@@ -115,6 +115,9 @@ class DeepReadPayload(BaseModel):
     passages_truncated: int = 0
     # A concrete next step when the payload had to be cut.
     next: str = ""
+    # What the candidate fetch found, so a failure is not mistaken for a paywall.
+    access: str = ""
+    attempts: list[dict[str, Any]] = Field(default_factory=list)
     # Units the question pointed to but that were not read, roughly best first;
     # units that failed to read are appended, so the agent can ask for more.
     skipped_units: list[dict[str, Any]] = Field(default_factory=list)
@@ -285,6 +288,7 @@ def _bound_deep_read_payload(
         "candidate_id",
         "title",
         "read_depth",
+        "access",
         "error",
         "next",
     ):
@@ -340,6 +344,9 @@ def _bound_deep_read_payload(
         if payload.skipped_units:
             payload.skipped_units.pop()
             return True
+        if payload.attempts:
+            payload.attempts.pop()
+            return True
         if payload.summary and not summary_cut:
             summary_cut = True
             overflow = size() - budget + 500
@@ -388,12 +395,14 @@ def _bound_deep_read_payload(
         warnings.append("The summary was shortened to fit the output budget.")
     _bound_warnings(warnings)
 
-    # Safety net for unexpected fields beyond the ones handled above. This
-    # should not run after the reserved-budget pass.
+    # Safety net for unexpected fields (for example a very long attempts list).
+    # This should not run after the reserved-budget pass above.
     final_cut = False
     while size() > MAX_TOOL_OUTPUT_BYTES:
         final_cut = True
-        if payload.table_of_contents:
+        if payload.attempts:
+            payload.attempts.pop()
+        elif payload.table_of_contents:
             payload.table_of_contents.pop()
             payload.table_of_contents_truncated = True
         elif payload.passages:
@@ -961,6 +970,8 @@ def _deep_read_candidate(
         )
 
     inspected_text = "\n\n---\n\n".join(excerpts)
+    access = str(profile.get("access") or "")
+    attempts = list(profile.get("attempts") or [])
     if not inspected_text.strip():
         payload = DeepReadPayload(
             target=target,
@@ -971,7 +982,24 @@ def _deep_read_candidate(
             table_of_contents=toc,
             table_of_contents_total=toc_total,
             table_of_contents_truncated=toc_truncated,
-            error=f"No readable text or abstract available for candidate {ref!r}.",
+            access=access,
+            attempts=attempts,
+            error=(
+                f"Full text for candidate {ref!r} was fetched but could not be read."
+                if access.startswith("full text fetched")
+                else (
+                    f"No free copy found for candidate {ref!r}; "
+                    "only metadata is available."
+                    if access.startswith("no free copy")
+                    else (
+                        f"No readable text or abstract available for candidate {ref!r}."
+                    )
+                )
+            ),
+            next=(
+                "Try a different URL or the DOI/OpenAlex record, then call "
+                "read_candidate for metadata."
+            ),
         )
         provenance = candidate_provenance()
         return ToolResult(
@@ -1065,6 +1093,8 @@ def _deep_read_candidate(
         table_of_contents=toc,
         table_of_contents_total=toc_total,
         table_of_contents_truncated=toc_truncated,
+        access=access,
+        attempts=attempts,
     )
     prov = candidate_provenance(
         warning=(

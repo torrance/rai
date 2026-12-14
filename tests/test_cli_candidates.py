@@ -1,5 +1,6 @@
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import httpx
 from typer.testing import CliRunner
@@ -7,6 +8,7 @@ from typer.testing import CliRunner
 from rai import candidates
 from rai.cli import app
 from rai.memory import CommitmentsStore
+from rai.output import MAX_TOOL_OUTPUT_BYTES
 
 runner = CliRunner()
 
@@ -69,7 +71,328 @@ ARTICLE = (
 )
 
 
+def _cache_candidate(project, ref: str, data: dict) -> tuple[str, Path]:
+    cid = candidates.candidate_id(ref)
+    folder = project.candidates_dir / cid
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "candidate.json").write_text(json.dumps(data), encoding="utf-8")
+    return cid, folder
+
+
+def test_build_candidate_records_unreadable_and_extracted_attempts(
+    project, monkeypatch
+):
+    folder = project.candidates_dir / "build-test"
+    folder.mkdir(parents=True, exist_ok=True)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith(".pdf"):
+            return httpx.Response(
+                200,
+                content=b"%PDF-1.4",
+                headers={"content-type": "application/pdf"},
+            )
+        return httpx.Response(
+            200,
+            text="<html><body>Text</body></html>",
+            headers={"content-type": "text/html"},
+        )
+
+    monkeypatch.setattr(
+        candidates,
+        "_client",
+        lambda: httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+    monkeypatch.setattr(
+        candidates,
+        "extract",
+        lambda *args, **kwargs: SimpleNamespace(blocks=[], status="ok", metadata={}),
+    )
+    unreadable = candidates._build_candidate(
+        project, "https://example.org/paper.pdf", folder, "build-test"
+    )
+    attempt = unreadable["attempts"][0]
+    assert attempt["status"] == "unreadable_pdf"
+    assert attempt["http_status"] == 200
+    assert "no extractable text" in attempt["detail"]
+
+    monkeypatch.setattr(
+        candidates,
+        "extract_html_string",
+        lambda *args, **kwargs: SimpleNamespace(
+            blocks=[{"text": "Text", "page_index": 0}], status="ok", metadata={}
+        ),
+    )
+    extracted = candidates._build_candidate(
+        project, "https://example.org/article", folder, "build-test"
+    )
+    attempt = extracted["attempts"][0]
+    assert attempt["status"] == "extracted"
+    assert extracted["blocks"]
+
+    def missing_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(404)
+
+    monkeypatch.setattr(
+        candidates,
+        "_client",
+        lambda: httpx.Client(transport=httpx.MockTransport(missing_handler)),
+    )
+    missing = candidates._build_candidate(
+        project, "https://example.org/missing", folder, "build-test"
+    )
+    assert missing["attempts"][0]["status"] == "http_error"
+    assert missing["attempts"][0]["http_status"] == 404
+
+    def empty_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=b"", headers={"content-type": "text/html"})
+
+    monkeypatch.setattr(
+        candidates,
+        "_client",
+        lambda: httpx.Client(transport=httpx.MockTransport(empty_handler)),
+    )
+    empty = candidates._build_candidate(
+        project, "https://example.org/empty", folder, "build-test"
+    )
+    assert empty["attempts"][0]["status"] == "empty_text"
+
+
+def test_read_candidate_full_text_reports_access_and_attempts(project):
+    ref = "10.1000/full"
+    _cache_candidate(
+        project,
+        ref,
+        {
+            "ref": ref,
+            "doi": ref,
+            "url": "",
+            "metadata": {"title": "Full", "abstract": "An abstract."},
+            "blocks": [{"text": "Short text.", "heading_path": "One", "page_index": 0}],
+            "attempts": [
+                {
+                    "url": "https://example.org/full",
+                    "status": "extracted",
+                    "http_status": 200,
+                    "detail": "",
+                }
+            ],
+        },
+    )
+    shown = candidates.read_candidate(project, ref)
+    assert shown["access"] == "full text"
+    assert shown["attempts"][0]["status"] == "extracted"
+    assert shown["read_depth"] == "full text"
+
+
+def test_read_candidate_clamps_a_large_text_and_caps_its_profile(project):
+    ref = "10.1000/long"
+    blocks = [
+        {
+            "text": f"Section {n} " + "x" * 4_000,
+            "heading_path": f"Section {n}",
+            "page_label": str(n + 1),
+        }
+        for n in range(20)
+    ]
+    _cache_candidate(
+        project,
+        ref,
+        {
+            "ref": ref,
+            "doi": ref,
+            "url": "",
+            "metadata": {
+                "title": "A long candidate",
+                "abstract": "a" * 3_000,
+            },
+            "blocks": blocks,
+        },
+    )
+    profile = candidates.read_candidate(project, ref, max_tokens=60_000)
+    assert profile["read_depth"].startswith("profile")
+    assert profile["table_of_contents"]
+    assert profile["abstract_truncated"] is True
+    assert len(profile["metadata"]["abstract"]) < 1_600
+    assert len(json.dumps(profile, ensure_ascii=False).encode("utf-8")) <= (
+        MAX_TOOL_OUTPUT_BYTES
+    )
+
+
+def test_read_candidate_caps_a_large_toc_and_section(project):
+    ref = "10.1000/toc"
+    blocks = [
+        {
+            "text": "x" * 200,
+            "heading_path": f"Section {n}: " + "y" * 300,
+            "page_label": str(n + 1),
+        }
+        for n in range(300)
+    ]
+    cid, _folder = _cache_candidate(
+        project,
+        ref,
+        {
+            "ref": ref,
+            "doi": ref,
+            "url": "",
+            "metadata": {"title": "Many sections", "abstract": ""},
+            "blocks": blocks,
+        },
+    )
+    profile = candidates.read_candidate(project, ref)
+    assert profile["truncated"] is True
+    assert profile["table_of_contents_truncated"] is True
+    assert profile["table_of_contents_total"] == 300
+    assert len(profile["table_of_contents"]) < candidates.MAX_PROFILE_SECTIONS
+    assert profile["next"]
+    assert len(json.dumps(profile, ensure_ascii=False).encode("utf-8")) <= (
+        MAX_TOOL_OUTPUT_BYTES
+    )
+    section = candidates.read_candidate_section(project, cid, "Section 1", max_tokens=1)
+    assert section["truncated"] is True
+    assert section["next"]
+    assert len(section["text"].encode("utf-8")) <= MAX_TOOL_OUTPUT_BYTES
+    missing = candidates.read_candidate_section(project, cid, "No such heading")
+    assert missing["truncated"] is True
+    assert len(json.dumps(missing, ensure_ascii=False).encode("utf-8")) <= (
+        MAX_TOOL_OUTPUT_BYTES
+    )
+
+
+def test_read_candidate_clips_inside_a_single_multibyte_block(project):
+    ref = "10.1000/cjk"
+    cid, _folder = _cache_candidate(
+        project,
+        ref,
+        {
+            "ref": ref,
+            "doi": ref,
+            "url": "",
+            "metadata": {"title": "CJK", "abstract": ""},
+            "blocks": [
+                {
+                    "text": "猫" * 18_000,
+                    "heading_path": "Only section",
+                    "page_index": 0,
+                }
+            ],
+        },
+    )
+    shown = candidates.read_candidate(project, ref)
+    assert shown["truncated"] is True
+    assert shown["text"].strip() != "[... truncated]"
+    assert "猫" in shown["text"]
+    assert len(shown["text"].encode("utf-8")) <= MAX_TOOL_OUTPUT_BYTES
+    section = candidates.read_candidate_section(project, cid, "Only section")
+    assert section["truncated"] is True
+    assert "猫" in section["text"]
+    assert len(section["text"].encode("utf-8")) <= MAX_TOOL_OUTPUT_BYTES
+
+
+def test_read_candidate_distinguishes_unreadable_fetches_from_no_copy(project):
+    unreadable = "10.1000/unreadable"
+    _cache_candidate(
+        project,
+        unreadable,
+        {
+            "ref": unreadable,
+            "doi": unreadable,
+            "metadata": {"title": "Unreadable", "abstract": ""},
+            "attempts": [
+                {
+                    "url": "https://example.org/paper.pdf",
+                    "status": "unreadable_pdf",
+                    "http_status": 200,
+                    "detail": "no extractable text",
+                }
+            ],
+        },
+    )
+    shown = candidates.read_candidate(project, unreadable)
+    assert shown["access"] == "full text fetched but not readable"
+    assert shown["attempts"][0]["status"] == "unreadable_pdf"
+
+    old = "10.1000/old"
+    _cid, folder = _cache_candidate(
+        project,
+        old,
+        {
+            "ref": old,
+            "doi": old,
+            "metadata": {"title": "Old cache", "abstract": ""},
+        },
+    )
+    (folder / "source.pdf").write_bytes(b"%PDF-1.4")
+    assert candidates.read_candidate(project, old)["access"] == (
+        "full text fetched but not readable"
+    )
+
+    missing = "10.1000/missing"
+    _cache_candidate(
+        project,
+        missing,
+        {
+            "ref": missing,
+            "doi": missing,
+            "metadata": {"title": "Missing", "abstract": ""},
+        },
+    )
+    assert candidates.read_candidate(project, missing)["access"].startswith(
+        "no free copy found"
+    )
+
+    abstract_only = "10.1000/abstract"
+    _cache_candidate(
+        project,
+        abstract_only,
+        {
+            "ref": abstract_only,
+            "doi": abstract_only,
+            "metadata": {"title": "Abstract", "abstract": "An abstract."},
+        },
+    )
+    assert candidates.read_candidate(project, abstract_only)["access"] == (
+        "abstract only"
+    )
+
+
+def test_read_candidate_bounds_attempts_and_metadata(project):
+    ref = "10.1000/attempts"
+    _cache_candidate(
+        project,
+        ref,
+        {
+            "ref": ref,
+            "doi": ref,
+            "metadata": {
+                "title": "Attempts",
+                "abstract": "",
+                "authors": ["A. Author"] * 2_000,
+            },
+            "attempts": [
+                {
+                    "url": f"https://example.org/{n}",
+                    "status": "http_error",
+                    "http_status": 404,
+                    "detail": "x" * 5_000,
+                }
+                for n in range(50)
+            ],
+        },
+    )
+    shown = candidates.read_candidate(project, ref)
+    assert len(shown["attempts"]) < 50
+    assert shown["truncated"] is True
+    assert shown["next"]
+    assert len(json.dumps(shown, ensure_ascii=False).encode("utf-8")) <= (
+        MAX_TOOL_OUTPUT_BYTES
+    )
+
+
 def test_read_candidate_full_text_and_profile(project, monkeypatch, fake_ollama):
+    assert project.limits.candidate_max_tokens == 9000
+
     def handler(request: httpx.Request) -> httpx.Response:
         host = request.url.host
         if host == "api.openalex.org":

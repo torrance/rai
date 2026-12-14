@@ -14,6 +14,7 @@ from rai.check import check_quotes
 from rai.ingest import ingest_local
 from rai.memory import CommitmentsStore
 from rai.notes import read_notes
+from rai.output import MAX_TOOL_OUTPUT_BYTES
 from rai.provenance import (
     CHAPTER_NOTE_PROVENANCE,
     CORPUS_MAP_PROVENANCE,
@@ -294,6 +295,20 @@ def _combined_card():
         "interlocutors": [],
         "limits": [],
     }
+
+
+def test_read_card_clips_a_large_card(project):
+    cards.card_json_path(project, "big2024").parent.mkdir(parents=True, exist_ok=True)
+    cards.card_json_path(project, "big2024").write_text(
+        json.dumps({"role": "primary"}), encoding="utf-8"
+    )
+    cards.card_path(project, "big2024").write_text(
+        "# Big\n\n" + "x" * 80_000, encoding="utf-8"
+    )
+    text = cards.read_card(project, "big2024")
+    assert len(text.encode("utf-8")) <= MAX_TOOL_OUTPUT_BYTES
+    assert "truncated" in text
+    assert "search_passages(kind=card)" in text
 
 
 def test_unit_reads_run_concurrently_but_the_card_keeps_unit_order(
