@@ -50,7 +50,9 @@ INSTRUCTIONS = """\
 rai gives you this project's library, the writer's records, and the full history of
 earlier conversations. Structured results carry provenance: origin, epistemic_status
 and voice.
-- Maps point, sources prove. Cards, maps, digests and summaries are orientation.
+- Maps point, sources prove. Cards, maps, digests and summaries are a model's
+  reading or summary, not the writer's own map or knowledge. They are
+  orientation only.
   read_location, verify_quote and verified deep_read passages are the sources' words.
 - search_passages searches the library's text. The Zotero tools find metadata or
   known items.
@@ -463,6 +465,10 @@ def make_server(project: Project) -> FastMCP:
         sources | candidates (optionally status= shortlisted, maybe, read,
         dismissed or possible_match) | annotations (source= filters by cite key) |
         pairings (library sources cited together in claims or reports).
+
+        corpus_map, manuscript_map and chapter_note are written by a model. They
+        are orientation, not the writer's words or knowledge. Do not attribute
+        their themes, gaps, coverage or categories to the writer.
         """
         return notes_view.read_notes(project, what, file, status, limit, source)
 
@@ -771,8 +777,8 @@ def make_server(project: Project) -> FastMCP:
     ) -> dict[str, Any]:
         """Record the writer's answer to whether a listed work is a library work.
 
-        Call only after the writer has answered: "yes, C2 is the Öcalan in my
-        library" (same=true), "no, C9 isn't that Ostrom" (same=false). Also
+        Call only after the writer has answered: "yes, C2 is the book in my
+        library" (same=true), "no, C9 isn't that source" (same=false). Also
         overrides an automatic match the writer says is wrong. candidate: the
         C id; source: a cite key or zotero:/local: key. writer_utterance: the
         writer's exact words. agent: your own name ("peer" or "critic").
@@ -885,7 +891,13 @@ def make_server(project: Project) -> FastMCP:
         the recommendation of a work already on the list, after the writer has
         agreed to the change. Otherwise an existing work keeps its assessment, and
         only the status is applied. agent: your own name ("peer" or "critic").
-        Returns a ToolResult envelope.
+        The assessment fields (`serves`, `claim`, `evidence`, `standing`, `fit`,
+        `verdict`) are your own assessment, not the writer's. Write them as
+        yours. Do not describe a category, grid or map as the writer's unless the
+        writer stated it, and then put their words in `writer_utterance`. Write
+        "the working categories I proposed", not "the writer's categories". The
+        `status` and `note` are the writer's recorded decision; do not put your
+        assessment there. Returns a ToolResult envelope.
         """
         entry = {
             "title": title,
@@ -945,7 +957,13 @@ def make_server(project: Project) -> FastMCP:
         recommendation of works already on the list, after the writer has agreed
         to the change. Otherwise an existing work keeps its assessment, and only
         the status is applied; an entry may override the call-level flag with its
-        own `reassess`.
+        own `reassess`. The assessment fields (`serves`, `claim`, `evidence`,
+        `standing`, `fit`, `verdict`) are your own assessment, not the writer's.
+        Write them as yours. Do not describe a category, grid or map as the
+        writer's unless the writer stated it, and then put their words in
+        `writer_utterance`. Write "the working categories I proposed", not "the
+        writer's categories". The `status` and `note` are the writer's recorded
+        decision; do not put your assessment there.
         """
         res = cand.save_candidates(
             project,

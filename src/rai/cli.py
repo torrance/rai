@@ -682,7 +682,8 @@ def show(
         typer.Argument(
             help="brief, corpus_map, manuscript_map, chapter_note, claims, "
             "objections, decisions, reading, sources, candidates, "
-            "annotations or pairings"
+            "annotations or pairings; corpus_map, manuscript_map and "
+            "chapter_note are a model's reading, not the writer's own words or map"
         ),
     ],
     file: Annotated[str, typer.Option(help="A draft file (for chapter_note)")] = "",

@@ -1,8 +1,10 @@
 import json
+from pathlib import Path
 
 import anyio
 
-from rai.server import make_server
+import rai.server as server_module
+from rai.server import INSTRUCTIONS, make_server
 
 
 def test_server_exposes_the_tools(project):
@@ -36,6 +38,34 @@ def test_server_exposes_the_tools(project):
         "save_candidates",
         "trace_citations",
     }
+
+
+def test_server_text_says_maps_are_a_models_reading(project):
+    flat = " ".join(INSTRUCTIONS.split())
+    assert "Cards, maps, digests and summaries are a model's reading or summary" in flat
+    assert "not the writer's own map or knowledge. They are orientation only." in flat
+    server = make_server(project)
+    tool = next(t for t in anyio.run(server.list_tools) if t.name == "read_notes")
+    description = " ".join(tool.description.split())
+    assert (
+        "corpus_map, manuscript_map and chapter_note are written by a model"
+        in description
+    )
+    assert (
+        "Do not attribute their themes, gaps, coverage or categories to the writer."
+        in description
+    )
+
+
+def test_server_docstrings_say_assessments_are_the_agents():
+    source = Path(server_module.__file__).read_text(encoding="utf-8")
+    flat = " ".join(source.split())
+    assert flat.count("The assessment fields (`serves`, `claim`, `evidence`,") == 2
+    assert (
+        'Write "the working categories I proposed", not "the writer\'s categories".'
+        in flat
+    )
+    assert "The `status` and `note` are the writer's recorded decision" in flat
 
 
 def test_search_passages_description_names_its_scope(project):
