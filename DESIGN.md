@@ -166,7 +166,7 @@ The briefing is still a bounded XML document, but its history material is:
     "warnings": []
   }
   ```
-- `ContextCompiler` (`brief.py`) compiles `.rai/brief.md` (strictly well-formed XML bounded to `~3,000` tokens). Its main blocks are `<how_to_read>`, `<writer_thesis>`, `<open_questions>`, `<draft_map>`, `<library_inventory>`, `<writer_reading_log>`, `<state>`, `<unresolved_objections>`, `<writer_decisions>`, `<recent_sessions>`, `<possibly_unrecorded>` and `<where_to_look>`. Blocks carrying writer or source material carry provenance attributes; harness text such as `how_to_read` and `state` uses `origin="harness"`.
+- `ContextCompiler` (`brief.py`) compiles `.rai/brief.md` (strictly well-formed XML bounded to `~3,000` tokens). Its main blocks are `<how_to_read>`, `<writer_thesis>`, `<open_questions>`, `<draft_map>`, `<library_inventory>`, `<writer_reading_log>`, `<state>`, `<unresolved_objections>`, `<writer_decisions>`, `<recent_sessions>`, `<possibly_unrecorded>` and `<where_to_look>`. Blocks carrying writer or source material carry provenance attributes; harness text such as `how_to_read` and `state` uses `origin="harness"`. The `<library_inventory>` block nests a deterministic `<inventory>` (always `origin="harness"`) inside a `pipeline_summary` outer block when it also carries model prose; when there is no model prose, the outer block is `origin="harness"` too. The root `<session_briefing>` carries a date-granular `today` attribute for author blocks.
 
 ### Context-First Prompt Contract (`src/rai/prompts/*.md`, `PROMPT_VERSION = "5"`)
 Every pipeline and deep-reading prompt begins with three explicit structural sections:
@@ -324,7 +324,9 @@ deterministic harness text is not attributed to the writer or a source.
   is a `pipeline_summary`; each of its passages is tagged individually and only those
   marked verified are the source's own words.
 - `pipeline_summary` (`orientation_only`, `voice=pipeline_model`): cards, project
-  notes, corpus map, chapter notes, manuscript map. Signposts only.
+  notes, corpus map, chapter notes, manuscript map. Signposts only. The rendered
+  map and chapter-note files say in their own text that they are a model's reading;
+  the brief labels a map block `pipeline_summary` only when it contains model prose.
 - `agent_memory` (`synthesis`, `voice=research_agent`): an AI agent's words:
   objections, claim checks and candidate assessments.
 - `conversation_history` (`historical`, `voice=mixed`): turns from earlier
@@ -366,10 +368,11 @@ That is accepted: record writes are a handful per session, so each costs one
 uncached turn. A rebuild that changes nothing leaves the prompt identical and costs
 nothing, because the briefing is deterministic. This only holds while it stays so:
 **the briefing must contain nothing per-call** (timestamps, usage counts, "N minutes
-ago", anything that asks OpenCode); its only clock use is date-granular history
-recency, which is stable within a day. For the same reason nothing that asks OpenCode
-for its sessions (the usage summary) may run inside `status.compute` or `brief.py`,
-which run in the MCP server; they belong to `rai status` and `rai open`.
+ago", anything that asks OpenCode). Its clock use is date-granular: the `today`
+attribute and history recency, both stable within a day. For the same reason nothing
+that asks OpenCode for its sessions (the usage summary) may run inside
+`status.compute` or `brief.py`, which run in the MCP server; they belong to
+`rai status` and `rai open`.
 
 ---
 

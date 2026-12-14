@@ -42,11 +42,11 @@ On top of that index, a separate "reading" model builds some orientation materia
 | --- | --- |
 | **Source card** | A short summary of one source: what it argues, its structure, its key terms and claims, each pointing to a page. It exists so an agent can decide *which* sources and *which parts* are worth opening. |
 | **Relevance note** | A few lines on how that source bears on each of your **open questions** (the list you keep in `project.md`). |
-| **Corpus map** | A summary of the whole library: its main themes, where sources disagree, and which of your open questions are well covered or barely touched. |
+| **Corpus map** | A model's reading of the whole library: its main themes, where sources disagree, and which of your open questions are well covered or barely touched. It is rai's map, not your own. |
 | **Chapter notes and manuscript map** | The same idea for your own drafts: what each chapter argues, and the whole manuscript's shape. |
 | **Claims list** | The factual and interpretive claims rai finds in each draft, each with a checking status (unchecked, supported, partly supported, contradicted, unsupported). |
 
-All of this is written by AI models, so treat it as a **signpost, never as proof**. The rule rai follows throughout is: *maps point, sources prove.* Anything an agent tells you about what a source says should come from the source's own words, and quotations are checked against the real text before they are shown to you.
+All of this is written by AI models, so treat it as a **signpost, never as proof**. The rule rai follows throughout is: *maps point, sources prove.* A map is a model's reading, never your own map or knowledge. Anything an agent tells you about what a source says should come from the source's own words, and quotations are checked against the real text before they are shown to you.
 
 ### 2. Everything an agent starts with is one briefing
 
@@ -66,7 +66,7 @@ rai labels everything by who said it, and the agents are told to respect the lab
 
 - **Your words**: `project.md`, your drafts, your own notes in `sources-local/` (`role: writer_notes`), your recorded decisions and reading log, and your Zotero comments and notes. The agents treat these as authoritative. A Zotero highlight is the source's wording you marked, not your own prose.
 - **A source's words**: passages read straight from a source, and quotations that rai has checked against the source's text.
-- **A model's reading**: source cards, maps, chapter notes, claim checks, summaries from deep reads, session digests, and what an AI agent said in an earlier conversation (including Peer or Critic). Useful for finding things, never evidence.
+- **A model's reading**: source cards, maps, chapter notes, claim checks, summaries from deep reads, session digests, and what an AI agent said in an earlier conversation (including Peer or Critic). Useful for finding things, never evidence. A map is rai's model's reading of your library or draft, not your own map, categories or knowledge.
 
 An agent is instructed not to mark something as yours unless you said it. `rai audit` lists every record labelled as yours and shows who really wrote it, and reports any that lack your words.
 
@@ -513,7 +513,7 @@ You will use a handful of these constantly and the rest rarely. Commands that ru
 
 | Command | What it does |
 | --- | --- |
-| `rai show WHAT` | Print one of the project's records: `decisions`, `objections [--status unresolved]`, `reading`, `candidates [--status shortlisted\|maybe\|read\|dismissed\|possible_match]`, `claims`, `sources`, `annotations [--source KEY] [--limit N]`, `pairings` (connections across your literatures), `brief`, `corpus_map`, `manuscript_map`, `chapter_note --file DRAFT` |
+| `rai show WHAT` | Print one of the project's records: `decisions`, `objections [--status unresolved]`, `reading`, `candidates [--status shortlisted\|maybe\|read\|dismissed\|possible_match]`, `claims`, `sources`, `annotations [--source KEY] [--limit N]`, `pairings` (connections across your literatures), `brief`, `corpus_map`, `manuscript_map`, `chapter_note --file DRAFT`. `corpus_map`, `manuscript_map` and `chapter_note` are model-generated readings, not your own words. |
 | `rai history list` | List earlier sessions, newest first |
 | `rai history show S14 [--turns 30-40] [--tool-output]` | Show a session's digest or read its turns; when no digest covers the session yet, it points at the turns to read instead. `--tool-output` adds a tool call's stored arguments, result and error, and reports clipping or OpenCode truncation |
 | `rai history search "query" [--exact] [--speaker writer]` | Search earlier conversations |
