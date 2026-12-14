@@ -13,7 +13,8 @@ import rai.deep_read as dr
 from rai.chunk import make_units
 from rai.ingest import ingest_local
 from rai.memory import CommitmentsStore
-from rai.provenance import EpistemicStatus, Origin, VoiceOwner
+from rai.output import tool_result_bytes
+from rai.provenance import EpistemicStatus, Origin, ToolResult, VoiceOwner
 from rai.server import make_server
 from rai.store import Store
 
@@ -210,6 +211,78 @@ def test_deep_read_long_external_candidate_by_candidate_id(project, monkeypatch)
     assert any("Dropped unverified candidate quote" in w for w in res.warnings)
 
 
+def test_candidate_deep_read_bounds_output_and_keeps_toc_status(project, monkeypatch):
+    CommitmentsStore(project).add_candidate(
+        {
+            "title": "Algorithmic Management at Scale",
+            "url_or_doi": "10.1234/big-paper",
+            "serves": "Q1",
+            "claim": "c",
+            "evidence": "e",
+            "standing": "s",
+            "fit": "f",
+            "read_depth": "profile",
+            "access": "open",
+            "verdict": "read sections",
+        },
+        status="shortlisted",
+    )
+
+    def fake_read_candidate(proj, ref, max_tokens=None):
+        return {
+            "candidate_id": "cand1234",
+            "metadata": {"title": "Algorithmic Management at Scale"},
+            "doi": "10.1234/big-paper",
+            "url": "",
+            "in_library": None,
+            "read_depth": "profile",
+            "table_of_contents": [{"heading": "Surge Pricing", "tokens": 100}],
+            "table_of_contents_total": 5000,
+            "table_of_contents_truncated": True,
+            "opening_section": "Surge pricing transfers risk.",
+            "closing_section": "",
+        }
+
+    def fake_read_section(proj, cid, heading, max_tokens=20000):
+        return {
+            "candidate_id": cid,
+            "heading": heading,
+            "text": "Surge pricing transfers risk.",
+        }
+
+    def fake_chat_json(proj, system, user, schema, *, stage="reading"):
+        return {
+            "summary": "Surge pricing shifts demand risk onto drivers.",
+            "claims": [],
+            "passages": [
+                {
+                    "location": "Surge Pricing",
+                    "quote": "Surge pricing transfers risk",
+                    "relevance": "x" * 3_000,
+                }
+                for _ in range(30)
+            ],
+            "caveats": [],
+            "further_reading": [],
+        }
+
+    monkeypatch.setattr(dr.cand, "read_candidate", fake_read_candidate)
+    monkeypatch.setattr(dr.cand, "read_candidate_section", fake_read_section)
+    monkeypatch.setattr(dr, "chat_json", fake_chat_json)
+
+    res = dr.deep_read(
+        project,
+        target="C1",
+        query="surge pricing",
+        question="How does surge pricing redistribute risk?",
+    )
+    assert res.data.target_kind == "external_candidate"
+    assert res.data.passages_truncated > 0
+    assert res.data.table_of_contents_truncated is True
+    assert res.data.next
+    assert tool_result_bytes(res) <= dr.MAX_TOOL_OUTPUT_BYTES
+
+
 def test_deep_read_candidate_source_ref_uses_the_library(
     project, fake_ollama, monkeypatch
 ):
@@ -358,13 +431,99 @@ def test_deep_read_claims_say_whether_their_location_resolves(
     assert len(res.data.claims) == 4
 
 
+def test_deep_read_payload_is_bounded_by_the_shared_output_budget():
+    payload = dr.DeepReadPayload(
+        target="book2024",
+        target_kind="library",
+        summary="A summary.",
+        passages=[
+            dr.DeepReadPassage(
+                location="p. 1",
+                quote="x" * 2_000,
+                relevance="relevance",
+                verified=True,
+            )
+            for _ in range(60)
+        ],
+        table_of_contents=[
+            {
+                "heading": f"Chapter {n}: A reasonably long heading",
+                "location": f"p. {n}",
+            }
+            for n in range(1_500)
+        ],
+    )
+    warnings: list[str] = []
+    provenance = dr._library_provenance("book2024")
+    bounded = dr._bound_deep_read_payload(payload, warnings, provenance=provenance)
+    assert bounded.passages_truncated > 0
+    assert bounded.table_of_contents_truncated is True
+    assert len(bounded.table_of_contents) < 1_500
+    assert bounded.next
+    result = ToolResult(provenance=provenance, data=bounded, warnings=warnings)
+    assert tool_result_bytes(result) <= dr.MAX_TOOL_OUTPUT_BYTES
+    assert warnings
+
+
+def test_deep_read_payload_keeps_summary_and_claims_inside_the_budget():
+    payload = dr.DeepReadPayload(
+        target="book2024",
+        target_kind="library",
+        summary="s" * 50_000,
+        claims=[
+            dr.DeepReadClaim(
+                claim="c" * 2_000,
+                evidence="e" * 2_000,
+                location="p. 1",
+            )
+            for _ in range(60)
+        ],
+    )
+    warnings: list[str] = []
+    provenance = dr._library_provenance("book2024")
+    bounded = dr._bound_deep_read_payload(payload, warnings, provenance=provenance)
+    assert len(bounded.claims) < 60
+    assert bounded.claims
+    assert len(bounded.summary) < 50_000
+    assert bounded.next
+    assert any("claims" in warning for warning in warnings)
+    assert any("summary" in warning for warning in warnings)
+    result = ToolResult(provenance=provenance, data=bounded, warnings=warnings)
+    assert tool_result_bytes(result) <= dr.MAX_TOOL_OUTPUT_BYTES
+
+    only_summary = dr.DeepReadPayload(
+        target="book2024", target_kind="library", summary="s" * 50_000
+    )
+    warnings = []
+    bounded_summary = dr._bound_deep_read_payload(
+        only_summary, warnings, provenance=provenance
+    )
+    result = ToolResult(provenance=provenance, data=bounded_summary, warnings=warnings)
+    assert tool_result_bytes(result) <= dr.MAX_TOOL_OUTPUT_BYTES
+    assert bounded_summary.summary
+
+
+def test_deep_read_payload_with_only_a_cut_toc_still_gets_a_next_step():
+    payload = dr.DeepReadPayload(
+        target="book2024",
+        target_kind="library",
+        summary="A summary.",
+        table_of_contents_truncated=True,
+    )
+    warnings: list[str] = []
+    provenance = dr._library_provenance("book2024")
+    bounded = dr._bound_deep_read_payload(payload, warnings, provenance=provenance)
+    assert bounded.next
+    assert any("table of contents" in warning.lower() for warning in warnings)
+    result = ToolResult(provenance=provenance, data=bounded, warnings=warnings)
+    assert tool_result_bytes(result) <= dr.MAX_TOOL_OUTPUT_BYTES
+
+
 def test_deep_read_with_nothing_to_read_does_not_claim_source_voice(
     project, fake_ollama, monkeypatch
 ):
     _ingest_sample(project)
-    monkeypatch.setattr(
-        dr, "_gather_library_context", lambda *a, **k: ("", "none", [], [])
-    )
+    monkeypatch.setattr(dr, "_gather_library_context", lambda *a, **k: ("", "none", []))
     res = dr.deep_read(project, target="writer2024", question="Anything?")
     assert res.data.error
     assert res.provenance.origin == Origin.PIPELINE_SUMMARY
@@ -459,7 +618,8 @@ class Reader:
 
     def __call__(self, proj, system, user, schema, *, stage="reading"):
         self.users.append(user)
-        number = next((k for k, (title, _) in CHAPTERS.items() if title in user), 0)
+        match = re.search(r"Unit \d+ of \d+: (Chapter [A-Za-z]+)", user)
+        number = TITLE_TO_NUMBER.get(match.group(1)) if match else 0
         quote = CHAPTERS.get(number, ("", ""))[1]
         return {
             "summary": f"Reading of chapter {number}.",
@@ -493,8 +653,18 @@ def test_a_broad_question_reads_the_chapters_it_points_to(
     )
     data = res.data
     assert len(reader.users) == 2
+    assert all("Table of contents:" in user for user in reader.users)
     assert "Chapter Three" in reader.users[1] or "Chapter Three" in reader.users[0]
-    assert all("Chapter One" not in u and "Chapter Four" not in u for u in reader.users)
+    unit_lines = [
+        line
+        for user in reader.users
+        for line in user.splitlines()
+        if line.startswith("Unit ")
+    ]
+    assert len(unit_lines) == 2
+    assert all(
+        "Chapter One" not in line and "Chapter Four" not in line for line in unit_lines
+    )
     assert data.read_depth.startswith("units ") and "Chapter Two" in data.read_depth
     assert "Chapter Three" in data.read_depth and " of " in data.read_depth
     assert 1 <= len(data.skipped_units) <= 5
@@ -510,6 +680,9 @@ def test_a_broad_question_reads_the_chapters_it_points_to(
     assert data.caveats == ["Single case study."]  # de-duplicated across units
     assert "Chapter Two" in data.summary and "Chapter Three" in data.summary
     assert "Reading of chapter 2." in data.summary
+    assert data.table_of_contents
+    assert any(h["heading"] == "Chapter Two" for h in data.table_of_contents)
+    assert data.table_of_contents_total >= len(data.table_of_contents)
     # Claims whose location resolves come first.
     assert data.claims[0].location_ok and not data.claims[-1].location_ok
     assert res.provenance.origin == "pipeline_summary"
@@ -564,9 +737,13 @@ def test_an_explicit_location_keeps_the_single_read(project, fake_ollama, monkey
         question="ratings",
     )
     assert len(reader.users) == 1 and "Chapter Two" in reader.users[0]
+    assert "Table of contents:" in reader.users[0]
     assert res.data.read_depth.startswith("location:")
     assert not res.data.skipped_units
     assert not any("No card yet" in w for w in res.warnings)
+    assert res.data.table_of_contents
+    assert any(h["heading"] == "Chapter Two" for h in res.data.table_of_contents)
+    assert res.data.table_of_contents_total >= len(res.data.table_of_contents)
 
 
 def test_units_are_read_together_not_one_after_another(
@@ -680,7 +857,6 @@ def test_deep_read_units_respect_unit_read_workers(project, monkeypatch):
         }
 
     monkeypatch.setattr(dr, "chat_json", reader)
-    monkeypatch.setattr(dr, "_toc", lambda store, cite_key: [])
     result = dr._deep_read_units(
         project, store, source, "book2024", "question", chosen, [], 3, []
     )
@@ -714,7 +890,6 @@ def test_deep_read_keeps_good_units_when_one_fails(project, monkeypatch):
         }
 
     monkeypatch.setattr(dr, "chat_json", reader)
-    monkeypatch.setattr(dr, "_toc", lambda store, cite_key: [])
     result = dr._deep_read_units(
         project, store, source, "book2024", "question", _chosen_units(3), [], 3, []
     )
@@ -746,7 +921,6 @@ def test_deep_read_raises_when_all_chosen_units_fail(project, monkeypatch):
         raise RuntimeError(f"unit {match.group(1)} failed")
 
     monkeypatch.setattr(dr, "chat_json", reader)
-    monkeypatch.setattr(dr, "_toc", lambda store, cite_key: [])
     with pytest.raises(RuntimeError, match="unit 1 failed"):
         dr._deep_read_units(
             project, store, source, "book2024", "question", _chosen_units(3), [], 3, []

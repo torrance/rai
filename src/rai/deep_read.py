@@ -19,6 +19,7 @@ from .chunk import make_units, marked_text
 from .config import Project, estimate_tokens
 from .llm import chat_json, load_prompt, map_model_calls
 from .memory import CommitmentsStore
+from .output import MAX_TOOL_OUTPUT_BYTES, clip_tool_text, tool_result_bytes
 from .provenance import (
     EpistemicStatus,
     Origin,
@@ -109,6 +110,11 @@ class DeepReadPayload(BaseModel):
     caveats: list[str] = Field(default_factory=list)
     further_reading: list[str] = Field(default_factory=list)
     table_of_contents: list[dict[str, Any]] = Field(default_factory=list)
+    table_of_contents_total: int = 0
+    table_of_contents_truncated: bool = False
+    passages_truncated: int = 0
+    # A concrete next step when the payload had to be cut.
+    next: str = ""
     # Units the question pointed to but that were not read, roughly best first;
     # units that failed to read are appended, so the agent can ask for more.
     skipped_units: list[dict[str, Any]] = Field(default_factory=list)
@@ -144,13 +150,10 @@ def _gather_library_context(
     location_or_section: str,
     query: str,
     question: str,
-) -> tuple[str, str, list[dict[str, Any]], list[str]]:
-    """Collect bounded text and outline for a library source."""
+) -> tuple[str, str, list[str]]:
+    """Collect bounded text for a library source."""
     warnings: list[str] = []
     cite_key = str(source["cite_key"] or source["key"])
-    toc_res = _read_location(store, cite_key, "toc", radius=0, max_tokens=4000)
-    toc = list(toc_res.get("sections", [])) if "error" not in toc_res else []
-
     excerpts: list[str] = []
     depths: list[str] = []
 
@@ -195,15 +198,225 @@ def _gather_library_context(
 
     return (
         "\n\n---\n\n".join(excerpts),
-        ", ".join(depths) or "outline only",
-        toc,
+        ", ".join(depths),
         warnings,
     )
 
 
-def _toc(store: Store, cite_key: str) -> list[dict[str, Any]]:
+def _headings_to_toc(
+    headings: list[dict[str, Any]],
+) -> list[dict[str, str]]:
+    return [
+        {"heading": str(h.get("title") or ""), "location": str(h.get("location") or "")}
+        for h in headings
+        if h.get("title")
+    ]
+
+
+def _toc(store: Store, cite_key: str) -> tuple[list[dict[str, str]], int, bool]:
     res = _read_location(store, cite_key, "toc", radius=0, max_tokens=4000)
-    return list(res.get("sections", [])) if "error" not in res else []
+    if "error" in res:
+        return [], 0, False
+    headings = list(res.get("headings", []))
+    toc = _headings_to_toc(headings)
+    return (
+        toc,
+        int(res.get("total_headings") or len(toc)),
+        bool(res.get("truncated")),
+    )
+
+
+DEEP_READ_MAX_PASSAGES = 8
+WARNING_MAX_BYTES = 500
+WARNING_MAX_COUNT = 10
+CONTENT_RESERVE_BYTES = 6_000
+
+
+def _clamp_bytes(value: str, limit: int) -> str:
+    raw = value.encode("utf-8")
+    if len(raw) <= limit:
+        return value
+    return raw[:limit].decode("utf-8", errors="ignore").rstrip() + " [...]"
+
+
+def _bound_warnings(warnings: list[str]) -> None:
+    """Keep warning lists short enough to leave room for the reading."""
+    cleaned: list[str] = []
+    seen: set[str] = set()
+    for warning in warnings:
+        text = str(warning or "").strip()
+        if not text or text in seen:
+            continue
+        seen.add(text)
+        clipped, _omitted = clip_tool_text(text, limit_bytes=WARNING_MAX_BYTES)
+        cleaned.append(clipped)
+    # Truncation notices are the ones the agent must see; keep them first.
+    priority = [
+        warning
+        for warning in cleaned
+        if any(
+            word in warning.casefold()
+            for word in ("truncat", "shorten", "omit", "returned")
+        )
+    ]
+    rest = [warning for warning in cleaned if warning not in priority]
+    cleaned = priority + rest
+    if len(cleaned) > WARNING_MAX_COUNT:
+        extra = len(cleaned) - WARNING_MAX_COUNT
+        cleaned = cleaned[: WARNING_MAX_COUNT - 1] + [
+            f"{extra} more warnings omitted; ask for a narrower chapter or range."
+        ]
+    warnings[:] = cleaned
+
+
+def _bound_deep_read_payload(
+    payload: DeepReadPayload,
+    warnings: list[str],
+    *,
+    provenance: Provenance,
+) -> DeepReadPayload:
+    """Keep the serialized ToolResult below the shared tool-output budget."""
+    _bound_warnings(warnings)
+    for field in (
+        "target",
+        "target_kind",
+        "cite_key",
+        "source_key",
+        "candidate_id",
+        "title",
+        "read_depth",
+        "error",
+        "next",
+    ):
+        setattr(
+            payload,
+            field,
+            _clamp_bytes(str(getattr(payload, field) or ""), 2_000),
+        )
+
+    def size() -> int:
+        return tool_result_bytes(
+            ToolResult(provenance=provenance, data=payload, warnings=warnings)
+        )
+
+    if payload.table_of_contents_truncated:
+        payload.next = payload.next or (
+            "Ask for a specific chapter to get the rest of the outline."
+        )
+        warnings.append(
+            "The table of contents was shortened; ask for a specific chapter."
+        )
+        _bound_warnings(warnings)
+
+    original_passages = len(payload.passages)
+    payload.passages = payload.passages[:DEEP_READ_MAX_PASSAGES]
+    payload.passages_truncated = original_passages - len(payload.passages)
+
+    original_claims = len(payload.claims)
+    dropped_claims = 0
+    dropped_caveats = 0
+    summary_cut = False
+    budget = MAX_TOOL_OUTPUT_BYTES - CONTENT_RESERVE_BYTES
+
+    def trim_one() -> bool:
+        nonlocal dropped_claims, dropped_caveats, summary_cut
+        # Keep summary and claims as long as possible: cut passages, the TOC,
+        # then secondary material before claims.
+        if payload.passages:
+            payload.passages.pop()
+            payload.passages_truncated += 1
+            return True
+        if payload.table_of_contents:
+            payload.table_of_contents.pop()
+            payload.table_of_contents_truncated = True
+            return True
+        if payload.caveats:
+            payload.caveats.pop()
+            dropped_caveats += 1
+            return True
+        if payload.further_reading:
+            payload.further_reading.pop()
+            return True
+        if payload.skipped_units:
+            payload.skipped_units.pop()
+            return True
+        if payload.summary and not summary_cut:
+            summary_cut = True
+            overflow = size() - budget + 500
+            limit = max(2_000, len(payload.summary.encode("utf-8")) - overflow)
+            payload.summary, _omitted = clip_tool_text(
+                payload.summary,
+                limit_bytes=limit,
+                hint="Ask for a narrower chapter or location.",
+            )
+            return True
+        if payload.claims:
+            payload.claims.pop()
+            dropped_claims += 1
+            return True
+        return False
+
+    while size() > budget and trim_one():
+        pass
+
+    if payload.passages_truncated:
+        payload.next = (
+            "Ask for a specific chapter or location to get the remaining passages."
+        )
+        warnings.append(
+            f"Returned {len(payload.passages)} of {original_passages} passages; "
+            "ask for a specific chapter or location for the rest."
+        )
+    if payload.table_of_contents_truncated:
+        payload.next = payload.next or (
+            "Ask for a specific chapter to get the rest of the outline."
+        )
+        warnings.append(
+            "The table of contents was shortened; ask for a specific chapter."
+        )
+    if dropped_claims:
+        payload.next = payload.next or "Ask for a narrower chapter or range."
+        warnings.append(
+            f"Returned {len(payload.claims)} of {original_claims} claims; "
+            "ask for a narrower chapter."
+        )
+    if dropped_caveats:
+        warnings.append(
+            f"{dropped_caveats} caveat(s) were omitted to fit the output budget."
+        )
+    if summary_cut:
+        warnings.append("The summary was shortened to fit the output budget.")
+    _bound_warnings(warnings)
+
+    # Safety net for unexpected fields beyond the ones handled above. This
+    # should not run after the reserved-budget pass.
+    final_cut = False
+    while size() > MAX_TOOL_OUTPUT_BYTES:
+        final_cut = True
+        if payload.table_of_contents:
+            payload.table_of_contents.pop()
+            payload.table_of_contents_truncated = True
+        elif payload.passages:
+            payload.passages.pop()
+            payload.passages_truncated += 1
+        elif payload.caveats:
+            payload.caveats.pop()
+        elif payload.further_reading:
+            payload.further_reading.pop()
+        elif payload.skipped_units:
+            payload.skipped_units.pop()
+        elif payload.claims:
+            payload.claims.pop()
+        elif payload.summary:
+            payload.summary = ""
+        else:
+            warnings[:] = warnings[:2]
+            break
+    if final_cut:
+        payload.next = payload.next or "Ask for a narrower chapter or range."
+        warnings.append("The result was shortened to fit the output limit.")
+        _bound_warnings(warnings)
+    return payload
 
 
 def _digest_reading(
@@ -373,11 +586,16 @@ def _deep_read_units(
     skipped: list[dict[str, Any]],
     total: int,
     warnings: list[str],
+    toc: list[dict[str, str]] | None = None,
+    toc_total: int = 0,
+    toc_truncated: bool = False,
 ) -> ToolResult[DeepReadPayload]:
     """Read each chosen unit in full, then combine the readings in code."""
     cite_key = str(source["cite_key"] or target)
     source_key = str(source["key"] or "")
     title = str(source["title"] or cite_key)
+    toc = list(toc or [])
+    toc_total = toc_total or len(toc)
     passages: list[DeepReadPassage] = []
     claims: list[DeepReadClaim] = []
     summaries: list[str] = []
@@ -395,11 +613,16 @@ def _deep_read_units(
             source_key=source_key,
             loc=unit["loc_label"],
         )
+        toc_note = (
+            f"\nTable of contents:\n{json.dumps(toc, ensure_ascii=False)}"
+            if toc
+            else ""
+        )
         user_msg = (
             f"Target source: {title} (cite_key={cite_key}, source_key={source_key})\n"
             f"Question: {question or 'Summarize the argument and key passages.'}\n"
             f"Unit {item['n'] + 1} of {total}: {unit['title']} "
-            f"({unit['loc_label']})\n\n{excerpt_block}"
+            f"({unit['loc_label']}){toc_note}\n\n{excerpt_block}"
         )
         raw = chat_json(
             project,
@@ -465,7 +688,9 @@ def _deep_read_units(
         passages=passages,
         caveats=caveats,
         further_reading=further,
-        table_of_contents=_toc(store, cite_key),
+        table_of_contents=toc,
+        table_of_contents_total=toc_total,
+        table_of_contents_truncated=toc_truncated,
         skipped_units=[
             {
                 "unit_no": s["n"] + 1,
@@ -475,9 +700,10 @@ def _deep_read_units(
             for s in skipped
         ],
     )
+    provenance = _library_provenance(source_key)
     return ToolResult(
-        provenance=_library_provenance(source_key),
-        data=payload,
+        provenance=provenance,
+        data=_bound_deep_read_payload(payload, warnings, provenance=provenance),
         warnings=warnings,
     )
 
@@ -510,23 +736,27 @@ def _deep_read_library(
     title = str(source["title"] or cite_key)
     if is_metadata_only(source):
         message = read_unavailable_message(cite_key)
+        provenance = pipeline_summary_provenance(
+            stage="reading", source_key=source_key, warning=message
+        )
+        warnings = [message]
+        payload = DeepReadPayload(
+            target=target,
+            target_kind="library",
+            cite_key=cite_key,
+            source_key=source_key,
+            title=title,
+            read_depth="none",
+            error=message,
+        )
         return ToolResult(
-            provenance=pipeline_summary_provenance(
-                stage="reading", source_key=source_key, warning=message
-            ),
-            data=DeepReadPayload(
-                target=target,
-                target_kind="library",
-                cite_key=cite_key,
-                source_key=source_key,
-                title=title,
-                read_depth="none",
-                error=message,
-            ),
-            warnings=[message],
+            provenance=provenance,
+            data=_bound_deep_read_payload(payload, warnings, provenance=provenance),
+            warnings=warnings,
         )
 
     warnings: list[str] = []
+    toc, toc_total, toc_truncated = _toc(store, cite_key)
     wanted = location_or_section.strip().lower()
     if not wanted or wanted == "toc":
         # A broad question: read the chapters the cached readings and a search
@@ -535,13 +765,24 @@ def _deep_read_library(
         if picked is not None:
             chosen, skipped, total = picked
             return _deep_read_units(
-                project, store, source, target, question, chosen, skipped, total, []
+                project,
+                store,
+                source,
+                target,
+                question,
+                chosen,
+                skipped,
+                total,
+                [],
+                toc,
+                toc_total,
+                toc_truncated,
             )
         warnings.append(
             "No card yet; read only search hits. Run refresh_card for a fuller read."
         )
 
-    context_text, depth, toc, gather_warnings = _gather_library_context(
+    context_text, depth, gather_warnings = _gather_library_context(
         store, source, location_or_section, query, question
     )
     warnings += gather_warnings
@@ -554,16 +795,19 @@ def _deep_read_library(
             title=title,
             read_depth="none",
             table_of_contents=toc,
+            table_of_contents_total=toc_total,
+            table_of_contents_truncated=toc_truncated,
             error=f"No readable passages found for {cite_key}.",
         )
+        provenance = pipeline_summary_provenance(
+            stage="reading",
+            source_key=source_key,
+            warning="Nothing could be read, so nothing here is the source's own "
+            "wording.",
+        )
         return ToolResult(
-            provenance=pipeline_summary_provenance(
-                stage="reading",
-                source_key=source_key,
-                warning="Nothing could be read, so nothing here is the source's own "
-                "wording.",
-            ),
-            data=payload,
+            provenance=provenance,
+            data=_bound_deep_read_payload(payload, warnings, provenance=provenance),
             warnings=warnings,
         )
 
@@ -607,9 +851,14 @@ def _deep_read_library(
         caveats=_strings_of(raw, "caveats"),
         further_reading=_strings_of(raw, "further_reading"),
         table_of_contents=toc,
+        table_of_contents_total=toc_total,
+        table_of_contents_truncated=toc_truncated,
     )
+    provenance = _library_provenance(source_key)
     return ToolResult(
-        provenance=_library_provenance(source_key), data=payload, warnings=warnings
+        provenance=provenance,
+        data=_bound_deep_read_payload(payload, warnings, provenance=provenance),
+        warnings=warnings,
     )
 
 
@@ -670,6 +919,8 @@ def _deep_read_candidate(
     meta = profile.get("metadata") or {}
     title = str(meta.get("title") or ref)
     toc = list(profile.get("table_of_contents") or [])
+    toc_total = int(profile.get("table_of_contents_total") or len(toc))
+    toc_truncated = bool(profile.get("table_of_contents_truncated"))
     warnings: list[str] = []
 
     # If the candidate turns out to be in the library already, prefer the library path.
@@ -718,10 +969,15 @@ def _deep_read_candidate(
             title=title,
             read_depth=depth,
             table_of_contents=toc,
+            table_of_contents_total=toc_total,
+            table_of_contents_truncated=toc_truncated,
             error=f"No readable text or abstract available for candidate {ref!r}.",
         )
+        provenance = candidate_provenance()
         return ToolResult(
-            provenance=candidate_provenance(), data=payload, warnings=warnings
+            provenance=provenance,
+            data=_bound_deep_read_payload(payload, warnings, provenance=provenance),
+            warnings=warnings,
         )
 
     cand_block = render_xml_block(
@@ -807,6 +1063,8 @@ def _deep_read_candidate(
             str(x).strip() for x in raw.get("further_reading", []) if str(x).strip()
         ],
         table_of_contents=toc,
+        table_of_contents_total=toc_total,
+        table_of_contents_truncated=toc_truncated,
     )
     prov = candidate_provenance(
         warning=(
@@ -815,7 +1073,11 @@ def _deep_read_candidate(
         )
     )
     prov.model_stage = "reading"
-    return ToolResult(provenance=prov, data=payload, warnings=warnings)
+    return ToolResult(
+        provenance=prov,
+        data=_bound_deep_read_payload(payload, warnings, provenance=prov),
+        warnings=warnings,
+    )
 
 
 def deep_read(
@@ -828,16 +1090,19 @@ def deep_read(
     """Bounded reading of an indexed library source OR an external candidate."""
     target_clean = target.strip()
     if not target_clean:
-        return ToolResult(
-            provenance=candidate_provenance(),
-            data=DeepReadPayload(
-                target="",
-                target_kind="unknown",
-                error=(
-                    "deep_read requires a target "
-                    "(cite_key, candidate_id C*, or DOI/URL)."
-                ),
+        provenance = candidate_provenance()
+        payload = DeepReadPayload(
+            target="",
+            target_kind="unknown",
+            error=(
+                "deep_read requires a target (cite_key, candidate_id C*, or DOI/URL)."
             ),
+        )
+        warnings: list[str] = []
+        return ToolResult(
+            provenance=provenance,
+            data=_bound_deep_read_payload(payload, warnings, provenance=provenance),
+            warnings=warnings,
         )
 
     s = Store(project)
