@@ -244,7 +244,7 @@ Sessions have no wrap or tidy-up ceremony. Rai keeps the whole conversation; a b
 | `zotero.py` | Read-only Zotero local desktop API & Better BibTeX key resolution |
 | `reembed.py` | Recompute every stored vector from its text after an embedding-model change |
 | `ingest.py` | Zotero and `sources-local/` ingestion, metadata-only records for Zotero items without attachments, source-role detection, Zotero annotation capture, re-embedding |
-| `extract.py` | Docling / PyMuPDF / EbookLib / BeautifulSoup / trafilatura extractors; Docling's PDF pipeline enables heading-hierarchy inference from bookmarks, numbering and style; the EPUB walker uses leaf block elements and TOC chapter titles |
+| `extract.py` | Docling / PyMuPDF / EbookLib / BeautifulSoup / trafilatura extractors; Docling's PDF pipeline infers heading hierarchy only when the PDF outline has at least two levels; flat or absent outlines leave headings flat; the EPUB walker uses leaf block elements and TOC chapter titles |
 | `chunk.py` | Chunking for vector retrieval & larger units for reading pipelines |
 | `embed.py` | Embedding facade: batching, timeouts, normalisation and dimension checks, delegated to the configured provider (Ollama today) |
 | `store.py` | SQLite schema and queries for sources, source identifiers, blocks, chunks, annotations, references and notes |

@@ -74,7 +74,7 @@ def extract(path: Path, pdf_engine: str = "docling") -> Extracted:
 
 
 # PDF -------------------------------------------------------------------------
-def _docling_options():
+def _docling_options(*, enabled: bool = False):
     """The PDF pipeline options shared by extraction and its tests."""
     from docling.datamodel.accelerator_options import AcceleratorOptions
     from docling.datamodel.pipeline_options import (
@@ -83,10 +83,11 @@ def _docling_options():
     )
 
     options = PdfPipelineOptions(
-        # The PDF layout model flags section headers without a level. Enable
-        # Docling's hierarchy pass so bookmarks, numbering or typography turn
-        # those flat headings into a usable part/chapter/section tree.
-        heading_hierarchy_options=HeadingHierarchyOptions(enabled=True),
+        # The PDF layout model flags section headers without a level. Only run
+        # Docling's hierarchy pass when the PDF outline has depth to anchor it;
+        # otherwise typography and numbering invent parents from bylines,
+        # copyright pages and numbered prose.
+        heading_hierarchy_options=HeadingHierarchyOptions(enabled=enabled),
     )
     options.do_ocr = False  # scanned PDFs are flagged; OCR them with OCRmyPDF
     # The installed PyTorch build chooses the available backend. Construct this
@@ -94,6 +95,23 @@ def _docling_options():
     # `cpu` is useful while Ollama is using the GPU.
     options.accelerator_options = AcceleratorOptions()
     return options
+
+
+def _has_hierarchical_outline(path: Path) -> bool:
+    """Whether the PDF outline has at least two levels to anchor hierarchy."""
+    import pymupdf
+
+    try:
+        with pymupdf.open(path) as doc:
+            toc = doc.get_toc(simple=True)
+    except Exception:  # noqa: BLE001 - an unreadable outline means flat headings
+        return False
+    levels = {level for level, title, _page in toc if (title or "").strip()}
+    return len(levels) > 1
+
+
+def _pdf_options(path: Path):
+    return _docling_options(enabled=_has_hierarchical_outline(path))
 
 
 def _pdf_docling(path: Path) -> Extracted:
@@ -105,7 +123,7 @@ def _pdf_docling(path: Path) -> Extracted:
     from docling.datamodel.base_models import InputFormat
     from docling.document_converter import DocumentConverter, PdfFormatOption
 
-    options = _docling_options()
+    options = _pdf_options(path)
     converter = DocumentConverter(
         format_options={InputFormat.PDF: PdfFormatOption(pipeline_options=options)}
     )

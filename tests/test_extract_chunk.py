@@ -271,13 +271,54 @@ def test_docling_import_errors_are_not_silently_replaced(tmp_path: Path, monkeyp
         extract(path, pdf_engine="docling")
 
 
-def test_pdf_docling_enables_heading_hierarchy():
+def _pdf_with_toc(path: Path, toc: list[list]) -> Path:
+    doc = pymupdf.open()
+    doc.new_page()
+    if toc:
+        doc.set_toc(toc)
+    doc.save(path)
+    doc.close()
+    return path
+
+
+def test_pdf_docling_heading_hierarchy_is_opt_in():
     pytest.importorskip("docling", reason="run `uv sync` to install Docling")
-    options = extract_module._docling_options()
+    default = extract_module._docling_options()
+    assert default.heading_hierarchy_options.enabled is False
+
+    options = extract_module._docling_options(enabled=True)
     assert options.heading_hierarchy_options.enabled is True
     assert options.heading_hierarchy_options.use_bookmarks is True
     assert options.heading_hierarchy_options.use_numbering is True
     assert options.heading_hierarchy_options.use_style is True
+
+
+def test_pdf_hierarchical_outline_detection(tmp_path: Path):
+    plain = _pdf_with_toc(tmp_path / "plain.pdf", [])
+    assert extract_module._has_hierarchical_outline(plain) is False
+
+    flat = _pdf_with_toc(tmp_path / "flat.pdf", [[1, "Chapter One", 1]])
+    assert extract_module._has_hierarchical_outline(flat) is False
+
+    hierarchical = _pdf_with_toc(
+        tmp_path / "hierarchical.pdf",
+        [[1, "Part One", 1], [2, "Chapter One", 1]],
+    )
+    assert extract_module._has_hierarchical_outline(hierarchical) is True
+
+
+def test_pdf_options_follow_outline_depth(tmp_path: Path):
+    pytest.importorskip("docling", reason="run `uv sync` to install Docling")
+    flat = _pdf_with_toc(tmp_path / "flat.pdf", [[1, "Chapter One", 1]])
+    hierarchical = _pdf_with_toc(
+        tmp_path / "hierarchical.pdf",
+        [[1, "Part One", 1], [2, "Chapter One", 1]],
+    )
+    assert extract_module._pdf_options(flat).heading_hierarchy_options.enabled is False
+    assert (
+        extract_module._pdf_options(hierarchical).heading_hierarchy_options.enabled
+        is True
+    )
 
 
 def test_chunks_cover_every_block_and_respect_size():
