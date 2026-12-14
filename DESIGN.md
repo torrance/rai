@@ -113,7 +113,7 @@ Turns are read only through `opencode session export`, never from OpenCode's dat
 - Forgotten turns are deleted from the index.
 - An embedding failure is a warning; keyword search keeps working. Changing the embedding model is reported until `rai reembed` rebuilds every vector; nothing resets automatically.
 
-`read_history` returns a tool turn with compact metadata: name, caller, status, received sizes and clipping flags. A failed call's compact text begins with `[failed]` and a short error; the full error is part of the payload. `include_tool_output=True` adds the stored arguments, result and error, but only when the selected turns contain one tool turn; with several, all tool turns stay compact and the result carries a warning. The CLI exposes the same option as `rai history show --tool-output`. Full tool payloads are retrieved by turn, not searched. The one-tool-turn rule prevents multiplying payloads across a range; it is not a total response-size cap, and a single tool turn remains bounded by the field limits.
+`read_history` returns a tool turn with compact metadata: name, caller, status, received sizes and clipping flags. A failed call's compact text begins with `[failed]` and a short error; the full error is part of the payload. `include_tool_output=True` adds the stored arguments, result and error, but only when the selected turns contain one tool turn; with several, all tool turns stay compact and the result carries a warning. The CLI exposes the same option as `rai history show --tool-output`. Full tool payloads are retrieved by turn, not searched. The one-tool-turn rule prevents multiplying payloads across a range; the MCP wrapper also caps the whole response at the shared byte budget, trimming whole turns and returning `truncated`/`next_from_turn`. A selected tool payload is clipped further to a fifth of that budget (8,000 bytes) and marked `tool_output_truncated`; the stored record's own 24,000/64,000/8,000-character field limits still apply at ingestion.
 
 Storing tool payloads makes turn files larger. Readers that only need counts, dates or writer text (`history_sessions`, `digest_candidates`, `sync_links`, `_last_turn_ts`) still read the turn files; `_last_turn_ts` tail-reads and falls back to the whole file only when the last turn is larger than its tail window. `stale_tool_sessions` scans every session on `rai history sync` to detect records from before the current format. At the current scale this is acceptable; adding more full-turn readers would not be.
 
@@ -167,6 +167,7 @@ The briefing is still a bounded XML document, but its history material is:
   }
   ```
 - `ContextCompiler` (`brief.py`) compiles `.rai/brief.md` (strictly well-formed XML bounded to `~3,000` tokens). Its main blocks are `<how_to_read>`, `<writer_thesis>`, `<open_questions>`, `<draft_map>`, `<library_inventory>`, `<writer_reading_log>`, `<state>`, `<unresolved_objections>`, `<writer_decisions>`, `<recent_sessions>`, `<possibly_unrecorded>` and `<where_to_look>`. Blocks carrying writer or source material carry provenance attributes; harness text such as `how_to_read` and `state` uses `origin="harness"`. When `<library_inventory>` is a `pipeline_summary` block because it carries model prose, its deterministic nested `<inventory>` is `origin="harness"`; when there is no model prose, the outer block is `origin="harness"` and the inner inventory carries no provenance attribute. The root `<session_briefing>` carries a date-granular `today` attribute for author blocks.
+- OpenCode cuts a tool result at 51,200 UTF-8 bytes. `output.py` sets `MAX_TOOL_OUTPUT_BYTES = 40_000` to leave room for the envelope and OpenCode metadata; structured tools cap their own payload and return `truncated`/`resume_at`/`next` or `next_from_turn`, while text views append a visible marker. `_wrap_result` measures the serialized `ToolResult` and appends a warning if a tool still misses the budget. `deep_read` bounds its serialized result, including warnings; the MCP `read_notes` view and `read_card` clip their text, and the history tools trim whole turns at the same budget (the CLI `rai show` keeps the full note view).
 
 ### Context-First Prompt Contract (`src/rai/prompts/*.md`, `PROMPT_VERSION = "5"`)
 Every pipeline and deep-reading prompt begins with three explicit structural sections:
@@ -193,6 +194,7 @@ Instead of juggling a separate OpenCode reader subagent, v2 runs only **two prim
   - Handles **both**:
     1. **Indexed library sources** (`cite_key` / `source_id`): gathers TOC + requested section / targeted passage hits / opening blocks, synthesises claims & relevant passages, automatically verifies every candidate quotation through `verify_quote`, drops unverified quotes with warnings, and returns a `ToolResult` labelled `pipeline_summary` (the summary and claims are the reading model's own words), with each verified passage tagged individually as `primary_source_excerpt`.
     2. **External candidates** (`C*` ID, DOI, or URL): delegates to the library path if `in_library` is already set; otherwise calls `read_candidate`, automatically selects top-matching sections via `read_candidate_section` when `read_depth` returns a long profile, verifies verbatim quotes against the inspected excerpts, and returns `ToolResult` (`external_candidate`, `epistemic_status="unverified"`).
+  - Both paths receive the source's real table of contents and include it in the reading prompt. The serialized result is bounded: at most 8 passages, then the TOC and secondary fields are trimmed as needed, with claims last; `passages_truncated`, `table_of_contents_truncated` and `next` say what was cut.
 
 ### Slash commands
 One focused OpenCode command ships in `.opencode/commands/`:
@@ -234,8 +236,9 @@ Sessions have no wrap or tidy-up ceremony. Rai keeps the whole conversation; a b
 | `providers.py` | Provider registry and transport adapters for rai's own model calls: OpenCode Go, OpenCode Console and Ollama; chat and embedding capabilities, credentials, model lists, shared OpenCode key |
 | `llm.py` | Provider-resolved OpenAI-compatible chat, transient-failure retries with backoff, a 600 s read timeout and a 900 s per-call deadline, read timeouts reported rather than retried, per-model response_format memoization, defensive JSON extraction, invalid-JSON retry |
 | `cli.py` | Typer CLI (`new`, `doctor`, `config`, `sync`, `ingest`, `cards`, `map`, `manuscript`, `brief`, `refresh`, `status`, `check`, `show`, `inspect`, `history`, `refs`, `audit`, `open`, `selftest`, `serve`) |
-| `server.py` | FastMCP stdio server exposing reading, search, history and candidate tools; structured results use `ToolResult` envelopes |
-| `deep_read.py` | Internal `[models].reading` synthesis engine for library sources and long external candidates |
+| `server.py` | FastMCP stdio server exposing reading, search, history and candidate tools; structured results use `ToolResult` envelopes, and long text/JSON is bounded to the shared output budget |
+| `output.py` | Shared 40,000-byte tool-output budget, text clipping and serialized `ToolResult` measurement |
+| `deep_read.py` | Internal `[models].reading` synthesis engine for library sources and long external candidates; passes a real TOC and bounds its serialized payload |
 | `memory.py` | The append-only commitments ledger (`CommitmentsStore`) and its shared helpers |
 | `brief.py` | Deterministic XML `ContextCompiler` writing `.rai/brief.md` |
 | `zotero.py` | Read-only Zotero local desktop API & Better BibTeX key resolution |
@@ -245,14 +248,14 @@ Sessions have no wrap or tidy-up ceremony. Rai keeps the whole conversation; a b
 | `chunk.py` | Chunking for vector retrieval & larger units for reading pipelines |
 | `embed.py` | Embedding facade: batching, timeouts, normalisation and dimension checks, delegated to the configured provider (Ollama today) |
 | `store.py` | SQLite schema and queries for sources, source identifiers, blocks, chunks, annotations, references and notes |
-| `search.py` | Hybrid RRF search, location parser (`p.`, `ch. para`, headings, `toc`), `read_location` |
+| `search.py` | Hybrid RRF search, location parser (`p.`, `ch. para`, headings, `toc`), bounded `read_location`/`outline`, heading aliases and fuzzy fallback |
 | `verify.py` | Verbatim, elided, & RapidFuzz quote verifier |
-| `cards.py` | Canonical JSON card & project note builders + Markdown renderers; `has_card` excludes writer notes and metadata-only sources |
+| `cards.py` | Canonical JSON card & project note builders + Markdown renderers; `has_card` excludes writer notes and metadata-only sources; `read_card` clips a long card |
 | `corpus_map.py` | Single-pass or scikit-learn clustered corpus map builder (JSON + rendered view) |
 | `manuscript.py` | Pandoc-based Markdown/Typst draft parser with regex fallback, canonical JSON chapter/manuscript maps, claims sync |
-| `candidates.py` | OpenAlex/Unpaywall/arXiv candidate fetching, citation-graph snowballing (`trace_citations`), section extraction, bibliographic metadata capture, readable `reading-list.md` rendering |
+| `candidates.py` | OpenAlex/Unpaywall/arXiv candidate fetching with recorded access attempts, citation-graph snowballing (`trace_citations`), section extraction, bibliographic metadata capture, readable `reading-list.md` rendering; bounds candidate text, profiles and citation lists |
 | `references.py` | Local citation graph parsed from the library's own footnotes and bibliographies |
-| `notes.py` | Read-only formatted views for the `read_notes` MCP tool and `rai show` CLI |
+| `notes.py` | Read-only formatted views for the `read_notes` MCP tool and `rai show` CLI, including one-candidate detail and `limit` footers |
 | `history.py` | The conversation ledger: session handles, append-only turn files, ingestion and forgetting |
 | `history_index.py` | Derived turn/digest search index, history tools and record links |
 | `history_digest.py` | Background digest job, transcript rendering and digest validation |

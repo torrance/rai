@@ -236,7 +236,7 @@ Embeddings currently use Ollama only. If you change the embedding model or `embe
 
 If you change `[agents]`, the `[opencode]` or `[scout]` sections, run `rai sync` so the project's OpenCode files follow (see [below](#what-rai-sync-does)). `rai doctor` checks both agent models against `opencode models`. If you change `[models] reading` or `summarising`, rai notices the new model and rebuilds the affected cards, maps and digests on the next `rai refresh`. Moving the same model to a different provider (for example `opencode-go/x` to `opencode/x`) counts as a change. Use `rai refresh --dry-run` first to see the cost.
 
-Other settings you may meet: `[scout] paper_sources` (which scholarly databases the paper search may use; the default leaves out science and computing sources that crowd out social science and humanities results), and `[limits]` (for example `deep_read_max_units`, how many chapters of a book one deep read may open, default 3; and `unit_read_workers`, how many unit reads may run at once in card builds and deep reads, default 4).
+Other settings you may meet: `[scout] paper_sources` (which scholarly databases the paper search may use; the default leaves out science and computing sources that crowd out social science and humanities results), and `[limits]` (for example `deep_read_max_units`, how many chapters of a book one deep read may open, default 3; `candidate_max_tokens`, the most an open candidate read may return, default and maximum 9000, so longer works come back as a profile with sections; and `unit_read_workers`, how many unit reads may run at once in card builds and deep reads, default 4).
 
 ### Per-project settings (`rai.toml`)
 
@@ -343,7 +343,7 @@ Understanding this helps you ask better questions.
 
 Only when you ask, Peer can search the web and scholarly databases and follow citation chains (who a work cites, who cites it). It presents each assessed work in chat with its authors, year, venue, reference, how much of it Peer actually read, and a recommendation: which parts to read, and why. Peer does not record a work until you answer.
 
-The reading list in `reports/reading-list.md` holds the works recommended to you, wherever they are: in your library, not yet acquired, or held only in print. It is not a backlog. A work is listed only when you say so: "add this to my shortlist", "put this on the maybe pile", or "don't show me this again"; an offer you don't answer records nothing, and a work that seems irrelevant now may come up again later.
+The reading list in `reports/reading-list.md` holds the works recommended to you, wherever they are: in your library, not yet acquired, or held only in print. It is not a backlog. A work is listed only when you say so: "add this to my shortlist", "put this on the maybe pile", or "don't show me this again"; an offer you don't answer records nothing, and a work that seems irrelevant now may come up again later. Agents do not need to read that file: they use `read_notes("candidates")` for the list and `read_notes("candidates", candidate="C9")` for one work's full assessment record.
 
 - A recommended work you do not hold is marked **Not in your library**.
 - A recommended work you already hold keeps its place on the list and is marked **In your library** with the library's title, authors and year. Add a held work by its cite key.
@@ -513,7 +513,7 @@ You will use a handful of these constantly and the rest rarely. Commands that ru
 
 | Command | What it does |
 | --- | --- |
-| `rai show WHAT` | Print one of the project's records: `decisions`, `objections [--status unresolved]`, `reading`, `candidates [--status shortlisted\|maybe\|read\|dismissed\|possible_match]`, `claims`, `sources`, `annotations [--source KEY] [--limit N]`, `pairings` (connections across your literatures), `brief`, `corpus_map`, `manuscript_map`, `chapter_note --file DRAFT`. `corpus_map`, `manuscript_map` and `chapter_note` are model-generated readings, not your own words. |
+| `rai show WHAT` | Print one of the project's records: `decisions`, `objections [--status unresolved]`, `reading`, `candidates [--status shortlisted\|maybe\|read\|dismissed\|possible_match] [--candidate C9] [--limit N]`, `claims`, `sources [--limit N]`, `annotations [--source KEY] [--limit N]`, `pairings` (connections across your literatures), `brief`, `corpus_map`, `manuscript_map`, `chapter_note --file DRAFT`. `corpus_map`, `manuscript_map` and `chapter_note` are model-generated readings, not your own words. |
 | `rai history list` | List earlier sessions, newest first |
 | `rai history show S14 [--turns 30-40] [--tool-output]` | Show a session's digest or read its turns; when no digest covers the session yet, it points at the turns to read instead. `--tool-output` adds a tool call's stored arguments, result and error, and reports clipping or OpenCode truncation |
 | `rai history search "query" [--exact] [--speaker writer]` | Search earlier conversations |
