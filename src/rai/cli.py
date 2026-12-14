@@ -696,10 +696,16 @@ def show(
     ] = "",
     limit: Annotated[
         int,
-        typer.Option(help="For sessions or pairings: how many (sessions default 5)"),
+        typer.Option(
+            help="For sources, candidates, annotations, sessions or pairings: "
+            "how many (sessions default 5)"
+        ),
     ] = 0,
     source: Annotated[
         str, typer.Option(help="For annotations: only this cite key")
+    ] = "",
+    candidate: Annotated[
+        str, typer.Option(help="For candidates: one C id, e.g. C9")
     ] = "",
 ) -> None:
     """Print one of the project's internal records. You never need to; you can."""
@@ -712,6 +718,7 @@ def show(
             status=status,
             limit=limit,
             source=source,
+            candidate=candidate,
         )
     )
 

@@ -77,12 +77,14 @@ def _citation_counts(project: Project) -> dict[str, int]:
     return counts
 
 
-def _sources(project: Project) -> str:
+def _sources(project: Project, limit: int = 0) -> str:
     store = Store(project)
     try:
-        rows = store.sources()
-        if not rows:
+        all_rows = store.sources()
+        if not all_rows:
             return "No sources indexed yet. Run `rai ingest`."
+        total = len(all_rows)
+        rows = all_rows[: max(1, limit)] if limit else all_rows
         from .candidates import effective_reading
 
         effective = effective_reading(project)
@@ -130,15 +132,16 @@ def _sources(project: Project) -> str:
         text = (
             "Reading status is the writer's record only; the agents have no "
             "reading status.\n\n"
-            f"{len(rows)} source{'s' if len(rows) != 1 else ''} indexed.\n\n"
-            + "\n".join(lines)
+            f"{total} source{'s' if total != 1 else ''} indexed.\n\n" + "\n".join(lines)
         )
-        held = sum(1 for source in rows if is_metadata_only(source))
+        held = sum(1 for source in all_rows if is_metadata_only(source))
         if held:
             text += (
                 f"\n\n{held} held without text (no attachment in Zotero): "
                 "bibliographic record and reading status only."
             )
+        if total > len(rows):
+            text += f"\n\n({total - len(rows)} more; pass limit=.)"
         return text
     finally:
         store.close()
@@ -210,6 +213,65 @@ def _pairings(project: Project, limit: int) -> str:
     return "\n\n".join(out)
 
 
+def _candidate_detail(candidate: dict, meta: dict) -> str:
+    from .candidates import (
+        READING_LIST_FIELDS,
+        _reading_lines,
+        authors_label,
+        candidate_ref_label,
+        candidate_section,
+        year_label,
+    )
+
+    authors = authors_label(candidate["library_authors"] or meta["authors"])
+    year = year_label(candidate["library_year"] or meta["year"])
+    title = (
+        candidate["library_title"] or meta["title"] or candidate["title"] or "Untitled"
+    )
+    marker = (
+        f"in library as {candidate['in_library']}"
+        if candidate["in_library"]
+        else "not in library"
+    )
+    lines = [
+        f"{candidate['id']} [{candidate_section(candidate)}] ({marker})",
+        f"Title: {title}",
+        f"Authors: {authors} ({year})",
+        f"Reference: {candidate_ref_label(candidate)}",
+    ]
+    if meta["venue"]:
+        lines.append(f"Venue: {meta['venue']}")
+    lines.extend(
+        [
+            f"Assessment basis: {candidate['read_depth'] or '-'}",
+            f"Verdict: {candidate['verdict'] or '-'}",
+        ]
+    )
+    for label, key in READING_LIST_FIELDS:
+        lines.append(f"{label}: {candidate.get(key) or '-'}")
+    if candidate.get("reading"):
+        lines.append(
+            "Writer's reading: "
+            + "; ".join(
+                _reading_lines(
+                    candidate["reading"],
+                    candidate_section(candidate),
+                    markdown=False,
+                )
+            )
+        )
+    if candidate["note"]:
+        lines.append(f"Writer's note: {candidate['note']}")
+    if candidate["possible_matches"]:
+        lines.append("Possible library matches:")
+        for possible in candidate["possible_matches"][:5]:
+            lines.append(
+                f"  - {possible['cite_key']} ({authors_label(possible['authors'])}, "
+                f'{year_label(possible["year"])}, "{possible["title"]}")'
+            )
+    return "\n".join(lines)
+
+
 def read_notes(
     project: Project,
     what: str,
@@ -217,6 +279,7 @@ def read_notes(
     status: str = "",
     limit: int = 0,
     source: str = "",
+    candidate: str = "",
 ) -> str:
     key = what.strip().lower().replace("-", "_").replace(" ", "_")
     commitments = CommitmentsStore(project)
@@ -315,7 +378,7 @@ def read_notes(
             + "\n".join(lines[key] for key in sorted(lines))
         )
     if key == "sources":
-        return _sources(project)
+        return _sources(project, limit)
     if key == "candidates":
         from .candidates import (
             SECTION_NAMES,
@@ -338,6 +401,19 @@ def read_notes(
             )
 
         items = with_library_status(project, commitments.candidates())
+        metadata_index = candidate_metadata_index(project)
+        if candidate:
+            wanted = candidate.strip().upper()
+            selected = next(
+                (c for c in items if str(c["id"]).strip().upper() == wanted), None
+            )
+            if selected is None:
+                return (
+                    f"No candidate {candidate!r}. Use read_notes('candidates') "
+                    "to list them."
+                )
+            meta = candidate_metadata(project, selected, index=metadata_index)
+            return _candidate_detail(selected, meta)
         if status == "possible_match":
             items = [c for c in items if c["possible_matches"]]
         elif status in SECTION_NAMES:
@@ -354,7 +430,9 @@ def read_notes(
                 for section in SECTION_NAMES
                 for candidate in section_order(items, section)
             ]
-        metadata_index = candidate_metadata_index(project)
+        total = len(items)
+        if limit:
+            items = items[: max(1, limit)]
         lines = [
             "Candidate assessment fields are prior assessments, not memory; the "
             "status and note are the writer's recorded decision. Re-read the work "
@@ -402,6 +480,12 @@ def read_notes(
                     f"({possible_authors}, {possible_year}, "
                     f'"{possible["title"]}")'
                 )
+        if total > len(items):
+            lines.append("")
+            lines.append(
+                f"({total - len(items)} more; filter by status or ask for a C id "
+                "with candidate=.)"
+            )
         return "\n".join(lines)
     if key == "annotations":
         return _annotations(project, source, limit)

@@ -112,6 +112,17 @@ def test_the_project_template_has_no_local_chat_settings():
         assert word not in text
 
 
+def test_template_says_not_to_read_the_reading_list_directly():
+    for path in (
+        TEMPLATE_DIR / "AGENTS.md",
+        AGENTS / "peer.md",
+        AGENTS / "critic.md",
+    ):
+        text = flat(path.read_text()).lower()
+        assert "do not read `reports/reading-list.md` directly" in text, path
+        assert 'candidate="c9"' in text, path
+
+
 def test_every_rai_tool_named_in_permissions_exists(project):
     tools = {t.name for t in anyio.run(make_server(project).list_tools)}
     for path in AGENTS.glob("*.md"):

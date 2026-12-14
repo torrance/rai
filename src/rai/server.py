@@ -23,7 +23,7 @@ from .deep_read import deep_read as _deep_read
 from .logs import setup_logging
 from .manuscript import DRAFT_SUFFIXES, build_manuscript
 from .memory import CommitmentsStore, draft_rel, normalise_scope
-from .output import MAX_TOOL_OUTPUT_BYTES, tool_result_bytes
+from .output import MAX_TOOL_OUTPUT_BYTES, clip_tool_text, tool_result_bytes
 from .provenance import (
     EpistemicStatus,
     Origin,
@@ -543,6 +543,7 @@ def make_server(project: Project) -> FastMCP:
         status: str = "",
         limit: int = 0,
         source: str = "",
+        candidate: str = "",
     ) -> str:
         """Read one of the project's internal records.
 
@@ -550,14 +551,30 @@ def make_server(project: Project) -> FastMCP:
         draft path) | claims | objections (optionally file=, and status= open,
         will_address, answered, dismissed or unresolved) | decisions | reading |
         sources | candidates (optionally status= shortlisted, maybe, read,
-        dismissed or possible_match) | annotations (source= filters by cite key) |
-        pairings (library sources cited together in claims or reports).
+        dismissed or possible_match, and candidate=C9 for one full record) |
+        annotations (source= filters by cite key) | pairings (library sources
+        cited together in claims or reports). limit= caps sources and candidates
+        and says how many were left out.
 
         corpus_map, manuscript_map and chapter_note are written by a model. They
         are orientation, not the writer's words or knowledge. Do not attribute
         their themes, gaps, coverage or categories to the writer.
         """
-        return notes_view.read_notes(project, what, file, status, limit, source)
+        text = notes_view.read_notes(
+            project, what, file, status, limit, source, candidate
+        )
+        if what.strip().lower() == "brief":
+            if len(text.encode("utf-8")) > MAX_TOOL_OUTPUT_BYTES - 500:
+                return "brief is too large; run `rai brief`."
+            return text
+        text, _omitted = clip_tool_text(
+            text,
+            limit_bytes=MAX_TOOL_OUTPUT_BYTES - 500,
+            hint=(
+                "Ask for a smaller limit, a C id with candidate=, or a narrower status."
+            ),
+        )
+        return text
 
     @mcp.tool()
     def list_sessions(

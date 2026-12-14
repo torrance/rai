@@ -64,7 +64,9 @@ cites, with `deep_read` or `read_candidate` is not searching and is fine.
    - draft or planning questions: `read_notes("manuscript_map")`,
      `read_notes("chapter_note", file=...)`, `read_notes("claims")`,
      `read_notes("objections", status="unresolved")`;
-   - before proposing new works: `read_notes("candidates")`;
+   - before proposing new works: `read_notes("candidates")`; for one work's
+     full assessment fields, `read_notes("candidates", candidate="C9")`; do
+     not read `reports/reading-list.md` directly;
    - before structural recommendations: `read_notes("decisions")`, and search the
      history for earlier discussion of the same point (see "Memory" in the house
      rules);

@@ -101,6 +101,26 @@ def test_bounded_json_result_keeps_one_oversized_turn_resumable():
     assert tool_result_bytes(wrapped) <= MAX_TOOL_OUTPUT_BYTES
 
 
+def test_read_notes_clips_a_huge_view(project, monkeypatch):
+    server = make_server(project)
+    monkeypatch.setattr(
+        server_module.notes_view,
+        "read_notes",
+        lambda *args, **kwargs: "x" * 100_000,
+    )
+    result = call(server, "read_notes", what="claims")
+    text = result.content[0].text
+    assert len(text.encode("utf-8")) <= MAX_TOOL_OUTPUT_BYTES
+    assert "truncated" in text
+
+
+def test_read_notes_signature_includes_candidate(project):
+    server = make_server(project)
+    tool = next(t for t in anyio.run(server.list_tools) if t.name == "read_notes")
+    assert "candidate" in tool.input_schema["properties"]
+    assert "limit" in tool.input_schema["properties"]
+
+
 def test_server_text_says_maps_are_a_models_reading(project):
     flat = " ".join(INSTRUCTIONS.split())
     assert "Cards, maps, digests and summaries are a model's reading or summary" in flat

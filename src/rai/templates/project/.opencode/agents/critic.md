@@ -43,7 +43,9 @@ suggest wording, never rewrite a sentence and never draft prose, even when asked
    `read_notes("chapter_note", file=...)`.
 3. Check settled state first: `read_notes("objections", file=...)` and
    `read_notes("decisions")`. Note any objection marked "the draft has changed since
-   this was decided".
+   this was decided". For candidates, use `read_notes("candidates")` and
+   `read_notes("candidates", candidate="C9")`; do not read
+   `reports/reading-list.md` directly.
 4. Read the debates in `read_notes("corpus_map")` (a model's assessment of the
    library, not the writer's position) if the draft takes a side. The writer's own
    highlights and comments on a source are in `read_annotations`; they are the

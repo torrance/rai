@@ -85,6 +85,50 @@ def save_entry(ref: str, title: str = "Work", **overrides) -> dict:
     }
 
 
+def test_candidate_detail_returns_full_assessment_and_limit_works(project):
+    for n in range(3):
+        candidates.save_candidate(
+            project,
+            save_entry(f"10.1/c{n}", f"Work {n}"),
+            status="shortlisted",
+            note="read ch. 2" if n == 1 else "",
+        )
+    detail = read_notes(project, "candidates", candidate="C2")
+    for label in (
+        "Assessment basis:",
+        "Verdict:",
+        "Serves:",
+        "Claim:",
+        "Evidence:",
+        "Standing:",
+        "Fit:",
+        "Access:",
+    ):
+        assert label in detail
+    assert "C2" in detail
+    assert "Writer's note: read ch. 2" in detail
+    listing = read_notes(project, "candidates", status="shortlisted", limit=2)
+    assert listing.count("[shortlisted]") == 2
+    assert "1 more" in listing
+    assert "candidate=." in listing
+
+
+def test_sources_limit_stops_at_whole_rows(project):
+    for n in range(3):
+        add_source(
+            project,
+            key=f"zotero:S{n}",
+            cite_key=f"source{n}",
+            title=f"Source {n}",
+            authors=["A. Author"],
+        )
+    view = read_notes(project, "sources", limit=2)
+    assert "3 sources indexed." in view
+    assert "source0" in view and "source1" in view
+    assert "source2" not in view
+    assert "1 more; pass limit=." in view
+
+
 def test_a_read_doi_candidate_appears_under_read_with_a_library_marker(project):
     add_source(
         project,
