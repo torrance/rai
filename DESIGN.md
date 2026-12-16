@@ -65,6 +65,7 @@ v2 eliminates Markdown-as-database round-tripping:
 
 - **Canonical truth** lives in `.rai/cards/<cite_key>.json`, `.rai/sources/<cite_key>.json`, `.rai/corpus/map.json`, `.rai/manuscript/<chapter>.json`, `.rai/manuscript/map.json`, the append-only ledgers and history under `.rai/ledger/` (which also hold the claims; `.rai/claims.md` is a rendered view), and SQLite `library.db` for derived indexes.
 - **`staleness`** compares source hashes, stage model identifiers (`provider/model`, so moving a stage to another provider invalidates its artefacts), per-artefact prompt version (a hash of just the prompts that artefact is built from, `llm.ARTEFACT_PROMPTS`; the global `PROMPT_VERSION` is a manual "rebuild everything" epoch), and upstream JSON hashes directly. Chat agent models are not staleness inputs: they only affect generated OpenCode files.
+- **Model-only deferral:** routine rebuild paths (`refresh`, bulk `cards`/`manuscript` — including the post-commit hook — and bare/background `history digest`) defer artefacts whose *only* stale reason is a `reading`/`summarising` model change, and rebuild everything else. Cards/notes/chapters classify via `cards.partition_model_only` against their per-module model-changed reason; digests via the candidate `model_stale` field; maps via their own reason constant. An embedding-model change is an input change, not deferrable. Escapes: `refresh --all-stale`, `history digest --all-stale`, `cards --all` (and `--notes-only --all`), `manuscript --force`, plain `rai map`, named targets, and the MCP refresh tools. Maps defer only on their own model-only reason with no feeding subset rebuilt in the same pass.
 - **Markdown renders** (`.rai/cards/<cite_key>.md`, `.rai/sources/<cite_key>.md`, `.rai/corpus/map.md`, `reports/reading-list.md`, etc.) are strictly derived views for human reading or MCP string display—never parsed back into state.
 
 ---
@@ -121,7 +122,7 @@ Storing tool payloads makes turn files larger. Readers that only need counts, da
 
 A digest is a model's index entry for one session, written by `history_digest.py` with `prompts/history_digest.md`. It is derived and disposable.
 
-- A session is digested when its last turn is old enough (15 minutes for `rai refresh` and a bare `rai history digest`; no wait for the job `rai open` spawns), has real writer input (at least two writer turns or 200 writer characters), and has no current digest or its digest is behind, or its prompt version or model changed.
+- A session is digested when its last turn is old enough (15 minutes for `rai refresh` and a bare `rai history digest`; no wait for the job `rai open` spawns), has real writer input (at least two writer turns or 200 writer characters), and has no current digest or its digest is behind, or its prompt version or model changed. Candidates carry `model_stale` when the model is the *only* reason; routine/background runs defer those (filter before the per-run cap) and `--all-stale` rewrites them.
 - The transcript is rendered with numbered turns and split into parts if needed (120,000 characters). The model returns a fixed JSON object: title, summary, topics, sources, writer positions, agent proposals, open threads, and where the session left off.
 - Output is validated against the turns before it is stored. Writer-position quotes must be verbatim from a writer turn and at most 40 words; proposals must point at agent turns; every turn reference must exist. Records made (`D4`, `O12`, ...) are found by code in the structured results of successful creating tools, not by the model; an explicitly failed entry (`ok: false`) and a non-JSON result with no readable id are ignored. A failed tool turn's compact line begins with `[failed]`, and the digest prompt says not to treat it as a read.
 - The digest file records `covers_through_turn`, `prompt_version`, `model` and `generated_at`. It is an index, never a record. `read_history` returns it only when it covers the session's last turn; otherwise `digest` is null and `digest_note` gives the range for the last turns.
@@ -135,10 +136,10 @@ A digest is a model's index entry for one session, written by `history_digest.py
 | When | What runs |
 | --- | --- |
 | `rai open`, before OpenCode starts | Ingest up to 5 changed sessions (keywords only, no embeddings), rebuild the briefing, spawn the background job |
-| Background job (`rai history digest`, detached) | Ingest anything remaining, embed new turns, write a digest for every ended session (no quiet window when started by `rai open`), recompute links, rebuild the briefing |
+| Background job (`rai history digest`, detached) | Ingest anything remaining, embed new turns, write digests for sessions needing one (missing/behind/prompt-stale/invalid; model-only stale digests deferred unless `--all-stale`; no quiet window when started by `rai open`), recompute links, rebuild the briefing |
 | `rai status` | Ingest (no digests). Report history state |
-| `rai refresh` | Ingest, then run the background job in the foreground |
-| Post-commit hook | Unchanged |
+| `rai refresh` | Ingest, changed-only rebuild of chapters/cards/notes/maps (model-only stale artefacts deferred and reported; `--all-stale` includes them), then the background job in the foreground |
+| Post-commit hook | Runs `rai manuscript` (bulk changed-only, so model-only chapter notes/map defer) and `rai brief` |
 
 ### Briefing
 
@@ -303,6 +304,10 @@ from `response_format` rejection (one `_is_zdr_no_providers` predicate at the
 classification, memoisation and hint sites) so a ZDR refusal never burns a
 model's schema support. A gated 403 hint explains `upgrade_required` (the Go plan
 has no Provider API access).
+
+Changing `[models] reading` or `summarising` does not force a wholesale
+rebuild: routine paths defer model-only stale artefacts (see the
+"Model-only deferral" bullet above).
 
 `[agents] peer` and `[agents] critic` are opaque OpenCode references: any
 `provider/model[#variant]` OpenCode can reach, including third-party providers and

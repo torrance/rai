@@ -82,6 +82,7 @@ Inside OpenCode the agents can only do what rai allows. Both can search and read
 | You decided something, answered an objection, or read a source | Just say so in chat; the agent records it |
 | You added or changed sources in Zotero | `rai refresh` |
 | You changed the thesis, reader, open questions or scope notes in `project.md` | `rai refresh` |
+| You changed `[models] reading` or `summarising` in `rai.toml` | `rai refresh` rebuilds new/changed material and reports what was deferred; `rai refresh --all-stale` rebuilds it when ready (digests at most 20 per run) |
 | You edited a draft | Commit it (rai updates in the background), or `rai manuscript` |
 | You want to find something from an earlier session | Ask the agents, or run `rai history search` |
 | You said something you don't want kept | `rai history sync` first if the session is current, then `rai history forget S14` |
@@ -236,7 +237,7 @@ Embeddings currently use Ollama only. If you change the embedding model or `embe
 | `[agents] peer` | `opencode-go/deepseek-v4.1-flash` | The model behind **Peer** |
 | `[agents] critic` | `opencode-go/gemini-4-argon` | The model behind **Critic** |
 
-If you change `[agents]`, the `[opencode]` or `[scout]` sections, run `rai sync` so the project's OpenCode files follow (see [below](#what-rai-sync-does)). `rai doctor` checks both agent models against `opencode models`. If you change `[models] reading` or `summarising`, rai notices the new model and rebuilds the affected cards, maps and digests on the next `rai refresh`. Moving the same model to a different provider (for example `opencode-go/x` to `opencode/x`) counts as a change. Use `rai refresh --dry-run` first to see the cost.
+If you change `[agents]`, the `[opencode]` or `[scout]` sections, run `rai sync` so the project's OpenCode files follow (see [below](#what-rai-sync-does)). `rai doctor` checks both agent models against `opencode models`. If you change `[models] reading` or `summarising`, the cards, notes, maps and digests already built ("summaries" below) are out of date only because the model changed. `rai refresh` then rebuilds new and changed material under the new model and *defers* those older summaries, reporting how many there are; run `rai refresh --all-stale` when you are ready to rebuild them too (history digests at most 20 per run). Moving the same model to a different provider (for example `opencode-go/x` to `opencode/x`) counts as a change. Use `rai refresh --dry-run` first to see what would be rebuilt now and what would be deferred.
 
 Other settings you may meet: `[scout] paper_sources` (which scholarly databases the paper search may use; the default leaves out science and computing sources that crowd out social science and humanities results), and `[limits]` (for example `deep_read_max_units`, how many chapters of a book one deep read may open, default 3; `candidate_max_tokens`, the most an open candidate read may return, default and maximum 9000, so longer works come back as a profile with sections; and `unit_read_workers`, how many unit reads may run at once in card builds and deep reads, default 4).
 
@@ -288,7 +289,7 @@ Then:
    rai refresh --dry-run     # shows what would be rebuilt from the current index, and roughly how many model calls
    rai refresh
    ```
-   `rai refresh` does everything in order: reads new or changed sources into the index, imports recent conversations, maps your drafts, builds source cards and relevance notes for anything out of date, updates the corpus map, writes waiting history digests, and rebuilds the briefing. The first run on a large library takes a while and makes many model calls. It is safe to interrupt and run again: finished work is kept.
+   `rai refresh` does everything in order: reads new or changed sources into the index, imports recent conversations, maps your drafts, builds source cards and relevance notes for anything out of date, updates the corpus map, writes waiting history digests, and rebuilds the briefing. One exception: summaries that are out of date *only* because you changed the reading or summarising model are deferred (and reported) rather than rebuilt — new and changed material still builds under the new model, and `rai refresh --all-stale` rebuilds the deferred summaries when you are ready (digests at most 20 per run). The first run on a large library takes a while and makes many model calls. It is safe to interrupt and run again: finished work is kept.
 5. **Start working:**
    ```bash
    rai open
@@ -508,7 +509,7 @@ You will use a handful of these constantly and the rest rarely. Commands that ru
 | Command | What it does |
 | --- | --- |
 | `rai open` | Bring recent conversations in, rebuild the briefing, and start OpenCode in the project |
-| `rai refresh [--no-ingest] [--dry-run]` | Bring everything up to date: ingest sources, import recent conversations, map drafts, rebuild stale cards and maps, write waiting digests, and rebuild the briefing. `--dry-run` shows what would be rebuilt from the current index and how many model calls it would make; new or changed sources are counted only after ingest runs |
+| `rai refresh [--no-ingest] [--dry-run] [--all-stale]` | Bring new and changed material up to date: ingest sources, import recent conversations, map drafts, rebuild changed cards and maps, write waiting digests, and rebuild the briefing. Summaries out of date only because the reading/summarising model changed are deferred and reported; `--all-stale` rebuilds them too (history digests at most 20 per run). `--dry-run` shows what would be rebuilt now (and what would be deferred) from the current index and how many model calls it would make; new or changed sources are counted only after ingest runs |
 | `rai status` | What is flagged or out of date, claims and objections at a glance, the history's size and waiting digests, and how the tools are being used |
 
 **Your records and history**
@@ -520,7 +521,7 @@ You will use a handful of these constantly and the rest rarely. Commands that ru
 | `rai history show S14 [--turns 30-40] [--tool-output]` | Show a session's digest or read its turns; when no digest covers the session yet, it points at the turns to read instead. `--tool-output` adds a tool call's stored arguments, result and error, and reports clipping or OpenCode truncation |
 | `rai history search "query" [--exact] [--speaker writer]` | Search earlier conversations |
 | `rai history sync [--reparse S14]` | Bring sessions in from OpenCode, or rebuild one. Reports sessions whose tool records predate the current format |
-| `rai history digest [--max N] [--quiet-minutes N] [--dry-run]` | Write or inspect the session digests; `--quiet-minutes 0` treats every ended session as ready |
+| `rai history digest [--max N] [--quiet-minutes N] [--dry-run] [--all-stale]` | Write or inspect the session digests; `--quiet-minutes 0` treats every ended session as ready. Digests out of date only because the summarising model changed are deferred by default; `--all-stale` rewrites them too (still at most `--max` per run) |
 | `rai history forget S14 [--turns 3-7] [--reason TEXT]` | Remove text and tool records from the history and search |
 | `rai audit` | List everything recorded as yours, who really wrote it, and where you said it |
 | `rai check [FILES]` | Check every quotation in `reports/` and source cards against the real source text |
@@ -531,8 +532,8 @@ You will use a handful of these constantly and the rest rarely. Commands that ru
 | --- | --- |
 | `rai ingest [--local] [--dry-run] [--tag T ...] [--match any\|all] [--collection C] [--all] [--pdf-engine docling\|pymupdf]` | Read sources from Zotero (or `sources-local/`) into the search index |
 | `rai reembed` | Recompute every vector (the library, its cards and the conversation history) from text rai already holds, after changing the embedding model or `embedding_dims`; nothing is re-read |
-| `rai cards [KEY ...] [--all] [--notes-only] [--diff KEY]` | Build or rebuild source cards and relevance notes; `--diff` shows what changed in a card; `--notes-only` redoes only the relevance notes (for example after editing open questions) |
-| `rai map [--rebuild]` | Update the corpus map |
+| `rai cards [KEY ...] [--all] [--notes-only] [--diff KEY]` | Build or rebuild source cards and relevance notes for new material and content changes (a changed source, source role, `project.md` or open questions, or draft citations; summaries out of date only because the model changed are deferred); `--all` rebuilds every card (with `--notes-only`, every relevance note); `--diff` shows what changed in a card; `--notes-only` redoes only the relevance notes (for example after editing open questions) |
+| `rai map [--rebuild]` | Update the corpus map. Plain `rai map` always rebuilds when called (an explicit escape for a deferred corpus map); `--rebuild` also rewrites every theme |
 | `rai refs KEY` | What a source cites, and which sources in your library cite it |
 | `rai inspect KEY [--limit N]` | The text and page locations rai extracted from a source |
 
@@ -540,7 +541,7 @@ You will use a handful of these constantly and the rest rarely. Commands that ru
 
 | Command | What it does |
 | --- | --- |
-| `rai manuscript [FILE] [--force]` | Re-read changed drafts: chapter notes, claims, manuscript map |
+| `rai manuscript [FILE] [--force]` | Re-read changed drafts: chapter notes, claims, manuscript map. A bulk run defers chapter notes and the manuscript map when they are out of date only because the model changed; naming a file bypasses that deferral (the draft still maps only if stale), and `--force` rebuilds even unchanged drafts |
 | `rai brief` | Rebuild the briefing |
 
 **Setup and maintenance**
@@ -564,7 +565,7 @@ You will use a handful of these constantly and the rest rarely. Commands that ru
 - **A `commandcode/…` model fails in `rai refresh`.** A 401 means the key was rejected — check `COMMANDCODE_API_KEY` (or `CMD_API_KEY`) in your env file. An "upgrade_required" 403 means your key's plan has no Provider API access (the $1 Go plan alone has none): use a plan with API access, or pay-as-you-go credits. A 400 saying the model must be called through `/messages` means you picked a Claude model, which rai's own stages do not support — choose a model serving `/chat/completions` (`rai doctor` accepts only those).
 - **A Command Code call fails with a zero-retention (ZDR) error, or a bulk refresh stops partway through.** A ZDR 422 means no upstream with zero data retention was available for that model: retry later, or choose another model. If a bulk refresh stops because your subscription's 5-hour or weekly included-credit window is used up, wait for the window, or top up credits (top-ups are not window-limited); work already finished is kept, so rerunning resumes.
 - **A source is flagged "needs OCR" / "low text".** The PDF has no readable text. Run `ocrmypdf in.pdf out.pdf`, re-attach the result in Zotero, and run `rai ingest`.
-- **`rai status` says something is out of date.** Run `rai refresh`. Use `rai refresh --dry-run` first if you want to see the cost.
+- **`rai status` says something is out of date.** Run `rai refresh` for changed content. If the summaries are out of date only because you changed the reading/summarising model, `rai refresh` reports them as deferred — run `rai refresh --all-stale` to rebuild them too (history digests at most 20 per run). Use `rai refresh --dry-run` first if you want to see the cost.
 - **A commit's background refresh seems not to have run.** Check `.rai/logs/hook.log` for Python logs and `.rai/logs/hook.out` for command output; run `rai sync` if the hook is out of date.
 - **Search results look wrong after changing the embedding model.** Run `rai reembed`. It recomputes every vector from text rai already holds; then `rai refresh` rebuilds the corpus map.
 - **OpenCode rejects the project's configuration ("V2 permissions...").** You have OpenCode 1 on your path. Uninstall it and install version 2.

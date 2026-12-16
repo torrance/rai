@@ -49,7 +49,10 @@ dir = "drafts"
 # subscription; only models serving /chat/completions, so Claude's
 # /messages-only models are not supported here) and ollama. A bare name
 # means an Ollama model. Embeddings currently use Ollama only; changing the
-# embedding model or dimensions needs `rai reembed`.
+# embedding model or dimensions needs `rai reembed`. Changing the reading or
+# summarising model makes existing cards, notes, maps and digests out of
+# date only because the model changed; `rai refresh` defers them until you
+# run `rai refresh --all-stale` (history digests at most 20 per run).
 # [models]
 # reading = "opencode-go/deepseek-v4.1-flash"
 # summarising = "opencode-go/deepseek-v4.1-flash"
