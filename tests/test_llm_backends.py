@@ -629,6 +629,56 @@ def test_a_403_from_the_console_explains_free_tier_models(project, monkeypatch):
         llm.chat(project, "s", "u", stage="reading")
 
 
+def test_zdr_predicate_needs_a_422_with_the_code():
+    assert llm._is_zdr_no_providers(
+        Response(422, {"error": {"code": "cmd_zdr_no_providers"}})
+    )
+    assert not llm._is_zdr_no_providers(Response(422, {"error": {"code": "other"}}))
+    assert not llm._is_zdr_no_providers(
+        Response(400, {"error": {"code": "cmd_zdr_no_providers"}})
+    )
+
+
+def test_a_zdr_422_is_not_treated_as_schema_rejection(project, monkeypatch, caplog):
+    project.models.reading = "commandcode/deepseek/deepseek-v4.1-flash"
+    monkeypatch.setenv("COMMANDCODE_API_KEY", "test-key")
+    calls, _sleeps = _sequence_client(
+        monkeypatch,
+        [
+            Response(422, {"error": {"code": "cmd_zdr_no_providers"}}),
+            opencode_reply('{"ok": true}'),
+        ],
+    )
+    with caplog.at_level(logging.INFO, logger="rai.llm"):
+        with pytest.raises(llm.LLMError, match="zero-retention \\(ZDR\\) upstream"):
+            llm.chat_json(project, "s", "u", {"type": "object"}, stage="reading")
+    assert "rejected response_format" not in caplog.text
+    assert len(calls) == 1  # no retry without the schema
+    # Behaviourally: the model has not been memoised as schema-rejecting,
+    # so the next call still sends response_format.
+    assert llm.chat_json(project, "s", "u", {"type": "object"}, stage="reading") == {
+        "ok": True
+    }
+    assert "response_format" in calls[1]["json"]
+
+
+@pytest.mark.parametrize(
+    "code,explains_go_plan",
+    [("upgrade_required", True), ("model_region_unavailable", False)],
+)
+def test_commandcode_403_hint_only_for_upgrade_required(
+    project, monkeypatch, code, explains_go_plan
+):
+    project.models.reading = "commandcode/deepseek/deepseek-v4.1-flash"
+    monkeypatch.setenv("COMMANDCODE_API_KEY", "test-key")
+    _sequence_client(monkeypatch, [Response(403, {"error": {"code": code}})])
+    with pytest.raises(llm.LLMError) as excinfo:
+        llm.chat(project, "s", "u", stage="reading")
+    assert ("Go plan has no Provider API access" in str(excinfo.value)) == (
+        explains_go_plan
+    )
+
+
 def test_schema_rejection_falls_back_to_prompted_json(project, monkeypatch):
     project.models.reading = "opencode-go/model"
     calls: list[dict] = []

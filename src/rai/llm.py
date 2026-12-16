@@ -104,6 +104,15 @@ def stage_ref(project: Project, stage: str) -> ModelRef:
     return parse_ref(getattr(project.models, stage), field=f"[models] {stage}")
 
 
+def _is_zdr_no_providers(response: httpx.Response) -> bool:
+    """A Command Code 422: no zero-retention upstream has capacity right now.
+
+    Not a schema rejection, whatever the payload carried: such a response
+    must not burn a model's ``response_format`` support for the process.
+    """
+    return response.status_code == 422 and "cmd_zdr_no_providers" in response.text
+
+
 def _usage(data: dict[str, Any]) -> dict[str, Any]:
     """Token counts a backend reports, if it reports any."""
     usage = data.get("usage")
@@ -198,7 +207,9 @@ def _post(project: Project, payload: dict[str, Any], stage: str) -> httpx.Respon
             )
         elapsed = time.monotonic() - started
         schema_rejected = (
-            response.status_code in {400, 404, 422} and "response_format" in payload
+            response.status_code in {400, 404, 422}
+            and "response_format" in payload
+            and not _is_zdr_no_providers(response)
         )
         if response.status_code == 200:
             log.info("chat %s %s: HTTP 200 in %.1fs", stage, ref, elapsed)
@@ -260,6 +271,21 @@ def _content(response: httpx.Response, ref: ModelRef, stage: str) -> str:
             hint = (
                 " OpenCode's free-tier models only work inside OpenCode; "
                 "use a paid model, OpenCode Go or Ollama for rai's own stages."
+            )
+        elif (
+            response.status_code == 403
+            and ref.provider == "commandcode"
+            and "upgrade_required" in response.text
+        ):
+            hint = (
+                " Command Code's Go plan has no Provider API access; "
+                "use a GOAT/Pro/Max/Team or Provider plan, or pay-as-you-go credits."
+            )
+        elif _is_zdr_no_providers(response):
+            hint = (
+                " No zero-retention (ZDR) upstream has capacity for this "
+                "model right now; retry later or pick another "
+                "commandcode/... model."
             )
         raise LLMError(
             f"The {stage} model {ref} ({ref.provider}) returned "
@@ -326,7 +352,11 @@ def chat(
     # Some models, including ones behind the OpenCode providers, reject
     # response_format. If one does, ask for JSON in the prompt instead;
     # chat_json still validates the reply.
-    if use_schema and response.status_code in {400, 404, 422}:
+    if (
+        use_schema
+        and response.status_code in {400, 404, 422}
+        and not _is_zdr_no_providers(response)
+    ):
         with _NO_SCHEMA_LOCK:
             _NO_SCHEMA.add(key)
         log.info(
