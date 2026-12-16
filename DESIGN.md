@@ -52,7 +52,7 @@ The harness checkout and writer projects are independent: rai can be installed a
 | **Hybrid retrieval** | `search_passages` & `search_history` | SQLite FTS5 + sqlite-vec/NumPy fused with Reciprocal Rank Fusion (`1 / (60 + rank + 1)` for 1-based ranks) |
 | **`verify_quote`** | Exact, elided, & RapidFuzz quote check | Normalizes NFKC/hyphens/dashes; returns `exact | near | elsewhere | not_found` |
 | **Typed `Provenance`** | `provenance.py` (`Origin`, `EpistemicStatus`, `VoiceOwner`) | Separates writer prose and records, project specs, primary excerpts, pipeline orientation, agent synthesis, external candidates and harness text |
-| **Provider layer (`providers.py`)** | Transport for rai's own model calls | `opencode-go`, `opencode` (Console) and `ollama` behind one `Provider` interface: endpoint, credentials, headers, model list and embeddings. OpenAI chat payloads and retries stay in `llm.py`; batching and normalisation stay in `embed.py` |
+| **Provider layer (`providers.py`)** | Transport for rai's own model calls | `opencode-go`, `opencode` (Console), `commandcode` (Command Code Provider API, `/chat/completions` models only, ZDR always on) and `ollama` behind one `Provider` interface: endpoint, credentials, headers, model list and embeddings. OpenAI chat payloads and retries stay in `llm.py`; batching and normalisation stay in `embed.py` |
 | **Hardened `llm.py`** | Structured JSON extraction/synthesis | Provider-resolved OpenAI-compatible chat; defensive JSON cleanup + invalid-JSON retry; transient transport errors and HTTP 408/409/425/429/500/502/503/504 retried with backoff and a 10 s connect timeout; one `_post` waits up to 600 s for a reply, stops scheduling retries after its 900 s deadline, and reports a read timeout rather than retrying it; a model that rejects response_format is remembered and later calls ask for JSON in the prompt; Pydantic validation, where present, is done by the caller |
 
 Rai's own chat stages (`reading`, `summarising`) and `embedding` each name a `provider/model` (or a bare Ollama name); see "Model providers and agent models" below. Docling's PyTorch backend is a local install choice: `uv` dependency groups install the default build (CPU on Linux/Windows, MPS on Apple Silicon), or the CUDA build explicitly. ROCm is split into `rocm-gfx10`, `rocm-gfx11`, `rocm-gfx12` and `rocm-gfx9` so an install carries only its GPU family's device code. At runtime `DOCLING_DEVICE` can force a device.
@@ -278,15 +278,31 @@ Ollama. `providers.py` is the only module that knows endpoints and credentials:
 
 - `opencode-go`: OpenCode Go, the subscription gateway.
 - `opencode`: OpenCode Console, the pay-as-you-go gateway.
+- `commandcode`: Command Code's Provider API (`https://api.commandcode.ai/provider/v1`).
 - `ollama`: the configured Ollama host.
 
 Both OpenCode adapters share `OPENCODE_API_KEY` (falling back to
-`OPENCODE_GO_API_KEY`); the provider name chooses which plan is billed. Ollama needs
-no key. `Provider.supports_chat` and `supports_embed` describe what rai's adapter can
-do: OpenCode is chat-only here, Ollama does both. `[models] embedding` can only use a
+`OPENCODE_GO_API_KEY`); the provider name chooses which plan is billed. Command Code
+uses `COMMANDCODE_API_KEY` (falling back to `CMD_API_KEY`) and is chat-only here.
+Key resolution lives in `Provider.api_key`, driven by each provider's `key_envs`
+(empty for Ollama, which returns `""`). Ollama needs no key.
+`Provider.supports_chat` and `supports_embed` describe what rai's adapter can
+do: OpenCode and Command Code are chat-only here, Ollama does both. `[models] embedding` can only use a
 provider whose adapter implements `embed` (`supports_embed`); today that is Ollama.
 OpenCode's APIs also expose embedding endpoints; adding that adapter is a later
 change.
+
+Command Code is a multi-format gateway, so rai supports only its OpenAI-compatible
+subset: `CommandCodeProvider` serves `/chat/completions`, and its model-list parsing
+drops catalog entries that state endpoints but not that route (Claude models serve
+Anthropic `/messages` only and are excluded, so `rai doctor` flags them;
+the list still cannot prove plan entitlement). Every Command Code request carries
+`x-cmd-zdr: 1`: routing is confined to zero-retention upstreams and fails
+`422 cmd_zdr_no_providers` when none has capacity, which `llm.py` classifies apart
+from `response_format` rejection (one `_is_zdr_no_providers` predicate at the
+classification, memoisation and hint sites) so a capacity refusal never burns a
+model's schema support. A gated 403 hint explains `upgrade_required` (the Go plan
+has no Provider API access).
 
 `[agents] peer` and `[agents] critic` are opaque OpenCode references: any
 `provider/model[#variant]` OpenCode can reach, including third-party providers and

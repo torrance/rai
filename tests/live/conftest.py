@@ -87,19 +87,22 @@ def need_model_key(project: Project, *stages: str) -> None:
     non_chat = [stage for stage in stages if stage not in CHAT_STAGES]
     if non_chat:
         raise ValueError(f"need_model_key applies only to chat stages; got {non_chat}")
-    labels = set()
+    missing: dict[str, tuple[str, ...]] = {}
     for stage in stages:
         ref = parse_ref(getattr(project.models, stage), field=f"[models] {stage}")
         provider = provider_for(ref, field=f"[models] {stage}")
         try:
             provider.api_key()
         except ProviderError:
-            labels.add(provider.label)
-    if labels:
+            missing[provider.label] = provider.key_envs
+    if missing:
+        needed = ", ".join(
+            f"{label} ({' or '.join(envs)})" for label, envs in sorted(missing.items())
+        )
+        verb = "is" if len(missing) == 1 else "are"
         pytest.skip(
-            f"{', '.join(sorted(labels))} is needed for {', '.join(stages)}; set "
-            "OPENCODE_API_KEY or OPENCODE_GO_API_KEY, or run "
-            "`rai --project <dir> selftest` so its .env is loaded"
+            f"{needed} {verb} needed for {', '.join(stages)}; set the key-vars above, "
+            "or run `rai --project <dir> selftest` so its .env is loaded"
         )
 
 

@@ -93,7 +93,7 @@ Inside OpenCode the agents can only do what rai allows. Both can search and read
 
 ## Setting up
 
-You do this once per machine. rai splits heavy work (computing search embeddings) from the rest. Its reading and summarising calls can use OpenCode Go (the default), OpenCode Console or Ollama; set them in `rai.toml`. Search embeddings use Ollama. The Peer and Critic chat agents use whatever model OpenCode has access to. The machine you write on needs OpenCode, Zotero, Pandoc and a few small tools; the embedding model can run on the same machine or on a more powerful one you can reach over the network.
+You do this once per machine. rai splits heavy work (computing search embeddings) from the rest. Its reading and summarising calls can use OpenCode Go (the default), OpenCode Console, Command Code, or Ollama; set them in `rai.toml`. Search embeddings use Ollama. The Peer and Critic chat agents use whatever model OpenCode has access to. The machine you write on needs OpenCode, Zotero, Pandoc and a few small tools; the embedding model can run on the same machine or on a more powerful one you can reach over the network.
 
 ### 1. System tools
 
@@ -173,6 +173,7 @@ chmod 600 "$config_home/rai/env"
 | Variable | What it is for |
 | --- | --- |
 | `OPENCODE_API_KEY` (or `OPENCODE_GO_API_KEY`) | rai's OpenCode Go and OpenCode Console calls. OpenCode authenticates the chat agents itself; for `opencode` or `opencode-go` agents it can also use this key from the environment, while third-party agent providers need their own OpenCode connection |
+| `COMMANDCODE_API_KEY` (or `CMD_API_KEY`) | Rai's Command Code subscription calls, when a `[models]` stage names `commandcode/…`. Needs API access: a GOAT/Pro/Max/Team or Provider plan, or pay-as-you-go credits (the $1 Go plan alone has none) |
 | `TINYFISH_API_KEY` | Web search, when you ask an agent to look outside the library |
 | `OPENALEX_API_KEY` | Looking up works and following citations in the OpenAlex scholarly database |
 | `UNPAYWALL_EMAIL` | Finding legal open-access full texts of candidate works |
@@ -214,9 +215,10 @@ rai asks two different sets of models for help, configured separately.
 
 - `opencode-go/...` — your OpenCode Go subscription.
 - `opencode/...` — OpenCode Console, the pay-as-you-go gateway.
+- `commandcode/...` — Command Code (needs API access: a GOAT, Pro, Max, Team or Provider plan, or pay-as-you-go credits; their $1 Go plan alone has none). Model IDs may themselves contain a slash, as in `commandcode/deepseek/deepseek-v4.1-flash`. Only models that serve `/chat/completions` work here — Claude models, which Command Code serves only through a different endpoint shape, are not supported for rai's own calls. Rai always asks Command Code to run such calls only on zero-retention upstreams, so a model with none available right now fails instead of falling back; retry later or choose another model. `rai doctor` lists only the models that serve `/chat/completions`, but it cannot tell whether your plan includes a particular model — the first real call is the proof.
 - `ollama/...` — a model on your Ollama server. A bare name such as `qwen3.6:27b` is shorthand for `ollama/qwen3.6:27b`.
 
-Both OpenCode providers use the same `OPENCODE_API_KEY`; the provider name decides which plan is billed. Ollama needs no key. OpenCode Console's free-tier models work only inside OpenCode, so use a paid Console model, Go, or Ollama for rai's own calls.
+Both OpenCode providers use the same `OPENCODE_API_KEY`; the provider name decides which plan is billed. Command Code uses `COMMANDCODE_API_KEY` (or `CMD_API_KEY`). Ollama needs no key. OpenCode Console's free-tier models work only inside OpenCode, so use a paid Console model, Go, Command Code or Ollama for rai's own calls.
 
 | Setting | Default | What it does |
 | --- | --- | --- |
@@ -559,6 +561,8 @@ You will use a handful of these constantly and the rest rarely. Commands that ru
 - **Run `rai doctor` first.** It checks the configured model providers and keys, Ollama, Pandoc, OpenCode and, when run in a project, Zotero, the Peer and Critic models and whether the project files are up to date, and says what to fix.
 - **An agent model is rejected or an agent stops answering.** The provider behind `[agents] peer` or `critic` is not connected in OpenCode, or the model ID is wrong. Run `opencode models` to see what OpenCode can reach, fix `rai.toml`, then run `rai sync`.
 - **An OpenCode Console free model fails in `rai refresh` or another command that uses the reading or summarising model.** Free-tier Console models only work inside OpenCode. Use a paid Console model, OpenCode Go, or Ollama for rai's own stages.
+- **A `commandcode/…` model fails in `rai refresh`.** A 401 means the key was rejected — check `COMMANDCODE_API_KEY` (or `CMD_API_KEY`) in your env file. An "upgrade_required" 403 means your key's plan has no Provider API access (the $1 Go plan alone has none): use a plan with API access, or pay-as-you-go credits. A 400 saying the model must be called through `/messages` means you picked a Claude model, which rai's own stages do not support — choose a model serving `/chat/completions` (`rai doctor` lists only those).
+- **A Command Code call fails with a zero-retention (ZDR) error, or a bulk refresh stops partway through.** A ZDR 422 means no upstream with zero data retention had capacity for that model at that moment: retry later, or choose another model. If a bulk refresh stops because your subscription's 5-hour or weekly included-credit window is used up, wait for the window, or top up credits (top-ups are not window-limited); work already finished is kept, so rerunning resumes.
 - **A source is flagged "needs OCR" / "low text".** The PDF has no readable text. Run `ocrmypdf in.pdf out.pdf`, re-attach the result in Zotero, and run `rai ingest`.
 - **`rai status` says something is out of date.** Run `rai refresh`. Use `rai refresh --dry-run` first if you want to see the cost.
 - **A commit's background refresh seems not to have run.** Check `.rai/logs/hook.log` for Python logs and `.rai/logs/hook.out` for command output; run `rai sync` if the hook is out of date.

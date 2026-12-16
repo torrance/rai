@@ -45,9 +45,11 @@ dir = "drafts"
 # ---------------------------------------------------------------------------
 
 # Models rai itself calls. Each is provider/model. Providers: opencode-go,
-# opencode (OpenCode Console, pay-as-you-go) and ollama. A bare name means an
-# Ollama model. Embeddings currently use Ollama only; changing the embedding
-# model or dimensions needs `rai reembed`.
+# opencode (OpenCode Console, pay-as-you-go), commandcode (Command Code
+# subscription; only models serving /chat/completions, so Claude's
+# /messages-only models are not supported here) and ollama. A bare name
+# means an Ollama model. Embeddings currently use Ollama only; changing the
+# embedding model or dimensions needs `rai reembed`.
 # [models]
 # reading = "opencode-go/deepseek-v4.1-flash"
 # summarising = "opencode-go/deepseek-v4.1-flash"
