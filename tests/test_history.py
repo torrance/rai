@@ -1519,6 +1519,80 @@ def test_background_run_defers_model_stale_before_the_cap(project, monkeypatch):
     )
 
 
+def test_status_partitions_waiting_digests_by_model(project, monkeypatch):
+    from typer.testing import CliRunner
+
+    import rai.status
+    from rai.cli import app
+    from rai.status import Status
+
+    monkeypatch.setattr(
+        rai.status,
+        "compute",
+        lambda project: Status(
+            stale_cards=["k"],
+            stale_reasons={"card:k": ["card model changed"]},
+        ),
+    )
+    monkeypatch.setattr(
+        "rai.history_digest.digest_candidates",
+        lambda project, quiet=None: [
+            {"session": "S1", "model_stale": False},
+            {"session": "S2", "model_stale": True},
+        ],
+    )
+    result = CliRunner().invoke(app, ["--project", str(project.root), "status"])
+    assert result.exit_code == 0, result.output
+    assert "1 waiting for a digest, 1 deferred" in result.output
+    assert "`rai refresh --all-stale`" in result.output
+    assert "run `rai refresh` for changed content" in result.output
+
+
+def test_history_digest_cli_defers_model_stale_by_default(project, monkeypatch):
+    from typer.testing import CliRunner
+
+    import rai.history_digest
+    from rai.cli import app
+
+    candidates = [
+        {"session": "S_old", "chars": 10, "turns": 2, "model_stale": True},
+        {"session": "S_new", "chars": 20, "turns": 3, "model_stale": False},
+    ]
+    monkeypatch.setattr(
+        rai.history_digest, "digest_candidates", lambda project, quiet=None: candidates
+    )
+    root = str(project.root)
+    out = CliRunner().invoke(app, ["--project", root, "history", "digest", "--dry-run"])
+    assert out.exit_code == 0, out.output
+    assert "S_new" in out.output and "S_old" not in out.output
+    assert "1 session(s) deferred" in out.output
+
+    out = CliRunner().invoke(
+        app,
+        ["--project", root, "history", "digest", "--dry-run", "--all-stale"],
+    )
+    assert "S_old" in out.output and "S_new" in out.output
+    assert "deferred" not in out.output
+
+    seen: dict = {}
+
+    def fake_run(project, **kwargs):
+        seen.update(kwargs)
+        return {"skipped": "", "digested": 0, "deferred": 2, "failed": []}
+
+    monkeypatch.setattr(rai.history_digest, "run_background", fake_run)
+    out = CliRunner().invoke(app, ["--project", root, "history", "digest"])
+    assert out.exit_code == 0, out.output
+    assert seen["defer_model_only"] is True
+    assert "2 digest(s) deferred" in out.output
+    assert "--all-stale" in out.output
+
+    out = CliRunner().invoke(
+        app, ["--project", root, "history", "digest", "--all-stale"]
+    )
+    assert seen["defer_model_only"] is False
+
+
 def test_brief_shows_recent_sessions_and_dated_decisions(project, monkeypatch):
     from rai.audit import audit
     from rai.brief import build_brief

@@ -556,6 +556,29 @@ def _print_report(report, dry_run: bool) -> None:  # noqa: ANN001
         )
 
 
+def _deferred_manuscript(project: Project, store) -> tuple[list, bool]:
+    """Model-only deferred chapters and whether the manuscript map deferred.
+
+    Recomputed post-build from the detail lists (the same lists the
+    builder partitioned), so reporter and builder cannot drift.
+    """
+    from .cards import partition_model_only
+    from .manuscript import (
+        CHAPTER_NOTE_MODEL_CHANGED_REASON,
+        MANUSCRIPT_MAP_MODEL_CHANGED_REASON,
+        manuscript_map_stale_reasons,
+        stale_chapter_details,
+    )
+
+    _rebuild, deferred = partition_model_only(
+        stale_chapter_details(project, store), CHAPTER_NOTE_MODEL_CHANGED_REASON
+    )
+    deferred_map = manuscript_map_stale_reasons(project, store) == [
+        MANUSCRIPT_MAP_MODEL_CHANGED_REASON
+    ]
+    return deferred, deferred_map
+
+
 # inspect / status / check ----------------------------------------------------
 @app.command()
 def inspect(
@@ -606,7 +629,10 @@ def status() -> None:
             "Stale card, note or map summaries: " + ", ".join(s.stale_summary_detail),
             fg="yellow",
         )
-        say("  run `rai refresh`")
+        say(
+            "  run `rai refresh` for changed content; "
+            "`rai refresh --all-stale` also rebuilds model-only stale summaries"
+        )
     else:
         say("Card, note and map summaries: current.")
     c = s.claims
@@ -622,11 +648,21 @@ def status() -> None:
     for warning in history_warnings:
         typer.secho(warning, fg="yellow")
     turn_count = sum(row["turn_count"] for row in sessions)
-    waiting = len(digest_candidates(project))
-    say(
-        f"History: {len(sessions)} sessions, {turn_count} turns; "
-        f"{waiting} waiting for a digest."
-    )
+    candidates = digest_candidates(project)
+    waiting = len(candidates)
+    model_only = sum(1 for c in candidates if c.get("model_stale"))
+    if model_only:
+        say(
+            f"History: {len(sessions)} sessions, {turn_count} turns; "
+            f"{waiting - model_only} waiting for a digest, {model_only} deferred "
+            "(stale only because the model changed; "
+            "`rai refresh --all-stale` writes them, at most 20 per run)."
+        )
+    else:
+        say(
+            f"History: {len(sessions)} sessions, {turn_count} turns; "
+            f"{waiting} waiting for a digest."
+        )
     state = history_index_state(project)
     if state["mismatch"]:
         typer.secho(
@@ -763,15 +799,19 @@ def cards(
         typer.Option(help="Only refresh project notes (e.g. after editing questions)"),
     ] = False,
 ) -> None:
-    """Build or refresh source cards (default: only stale ones)."""
+    """Build or refresh source cards (default: only changed stale ones)."""
     from .cards import (
+        CARD_MODEL_CHANGED_REASON,
+        PROJECT_NOTE_MODEL_CHANGED_REASON,
         build_card,
         build_project_note,
         card_diff,
+        card_json_path,
         has_card,
         no_card_message,
-        stale_project_notes,
-        stale_sources,
+        partition_model_only,
+        stale_card_details,
+        stale_project_note_details,
     )
     from .store import Store
 
@@ -780,29 +820,72 @@ def cards(
         say(card_diff(project, diff))
         return
     store = Store(project)
+    deferred_notes = 0
     if notes_only:
-        targets = stale_project_notes(project, store)
+        if all_sources:
+            targets = [
+                s
+                for s in store.sources()
+                if has_card(s) and card_json_path(project, s["cite_key"]).exists()
+            ]
+        else:
+            rebuild, deferred = partition_model_only(
+                stale_project_note_details(project, store),
+                PROJECT_NOTE_MODEL_CHANGED_REASON,
+            )
+            targets = [s for s, _ in rebuild]
+            deferred_notes = len(deferred)
         for source in targets:
             say(f"{source['cite_key']}: project note")
             build_project_note(project, store, source, say=say)
         say(f"{len(targets)} project note(s) refreshed.")
+        if deferred_notes:
+            typer.secho(
+                f"{deferred_notes} project note(s) deferred (stale only because "
+                "the model changed); run `rai cards --notes-only --all` to "
+                "rebuild them.",
+                fg="yellow",
+            )
         store.close()
         return
+    deferred_cards = 0
     if cite_keys:
         targets = [s for k in cite_keys if (s := store.source(k)) is not None]
     elif all_sources:
         targets = store.sources()
     else:
-        targets = stale_sources(project, store)
+        rebuild, deferred = partition_model_only(
+            stale_card_details(project, store), CARD_MODEL_CHANGED_REASON
+        )
+        targets = [s for s, _ in rebuild]
+        deferred_cards = len(deferred)
     for source in [s for s in targets if not has_card(s)]:
         say(no_card_message(str(source["cite_key"]), source))
     targets = [s for s in targets if has_card(s)]
     for n, source in enumerate(targets, start=1):
         say(f"[{n}/{len(targets)}] {source['cite_key']}")
         build_card(project, store, source, say=say)
-    for source in stale_project_notes(project, store):
+    note_details = stale_project_note_details(project, store)
+    if not all_sources:
+        note_details, deferred = partition_model_only(
+            note_details, PROJECT_NOTE_MODEL_CHANGED_REASON
+        )
+        deferred_notes = len(deferred)
+    for source, _reasons in note_details:
         build_project_note(project, store, source, say=say)
     say(f"{len(targets)} card(s) built.")
+    if deferred_cards or deferred_notes:
+        parts = []
+        if deferred_cards:
+            parts.append(f"{deferred_cards} card(s)")
+        if deferred_notes:
+            parts.append(f"{deferred_notes} project note(s)")
+        remedy = "rai cards --all" if deferred_cards else "rai cards --notes-only --all"
+        typer.secho(
+            f"Deferred (stale only because the model changed): {', '.join(parts)}; "
+            f"run `{remedy}` to rebuild them.",
+            fg="yellow",
+        )
     store.close()
 
 
@@ -829,12 +912,34 @@ def manuscript(
 ) -> None:
     """Map changed draft files, extract claims, update the manuscript map."""
     from .manuscript import build_manuscript
+    from .store import Store
 
     project = _project()
     done = build_manuscript(
-        project, only=file.resolve() if file else None, force=force, say=say
+        project,
+        only=file.resolve() if file else None,
+        force=force,
+        say=say,
+        defer_model_only=True,
     )
     say(f"{len(done)} draft file(s) mapped.")
+    if file is None and not force:
+        store = Store(project)
+        try:
+            deferred_chapters, deferred_map = _deferred_manuscript(project, store)
+        finally:
+            store.close()
+        if deferred_chapters or deferred_map:
+            parts = []
+            if deferred_chapters:
+                parts.append(f"{len(deferred_chapters)} chapter note(s)")
+            if deferred_map:
+                parts.append("the manuscript map")
+            typer.secho(
+                f"Deferred (stale only because the model changed): "
+                f"{', '.join(parts)}; run `rai manuscript --force` to rebuild them.",
+                fg="yellow",
+            )
 
 
 @app.command()
@@ -858,18 +963,37 @@ def refresh(
             help="Show what would be rebuilt and its model calls; change nothing",
         ),
     ] = False,
+    all_stale: Annotated[
+        bool,
+        typer.Option(
+            "--all-stale",
+            help="Rebuild everything stale, including artefacts stale only "
+            "because the model changed",
+        ),
+    ] = False,
 ) -> None:
-    """Ingest, then rebuild everything stale, then rebuild the briefing."""
+    """Ingest, rebuild changed content, then rebuild the briefing.
+
+    Artefacts stale only because the model changed are deferred unless
+    --all-stale is given.
+    """
     from .brief import build_brief
     from .candidates import render_reading_list, with_library_status
     from .cards import (
+        CARD_MODEL_CHANGED_REASON,
+        PROJECT_NOTE_MODEL_CHANGED_REASON,
         build_card,
         build_project_note,
+        partition_model_only,
         remove_cards_without_a_card,
-        stale_project_notes,
-        stale_sources,
+        stale_card_details,
+        stale_project_note_details,
     )
-    from .corpus_map import build_map
+    from .corpus_map import (
+        CORPUS_MAP_MODEL_CHANGED_REASON,
+        build_map,
+        map_hashes,
+    )
     from .ingest import ingest_local, ingest_zotero
     from .manuscript import build_manuscript
     from .memory import CommitmentsStore
@@ -877,11 +1001,19 @@ def refresh(
     from .store import Store, is_metadata_only
     from .zotero import ZoteroError
 
+    defer = not all_stale
     project = _project()
     if dry_run:
+        from .history_digest import digest_candidates
         from .refresh_plan import compute_refresh_plan, format_refresh_plan
 
-        say(format_refresh_plan(compute_refresh_plan(project)))
+        plan = compute_refresh_plan(project, changed_only=defer)
+        candidates = digest_candidates(project)
+        plan.digest_waiting = len(candidates)
+        plan.digest_deferred = (
+            0 if all_stale else sum(1 for c in candidates if c.get("model_stale"))
+        )
+        say(format_refresh_plan(plan, changed_only=defer))
         return
     before = {
         candidate["id"]: candidate["in_library"]
@@ -901,8 +1033,14 @@ def refresh(
         if any(project.sources_local_dir.iterdir()):
             _print_report(ingest_local(project, say=say), False)
     # Refresh citations.json first so project notes see the latest draft uses.
-    build_manuscript(project, say=say)
+    build_manuscript(project, say=say, defer_model_only=defer)
     store = Store(project)
+    deferred_chapter_details: list = []
+    deferred_manuscript_map = False
+    if defer:
+        deferred_chapter_details, deferred_manuscript_map = _deferred_manuscript(
+            project, store
+        )
     for key in remove_cards_without_a_card(project, store):
         source = store.source(key)
         reason = (
@@ -911,13 +1049,32 @@ def refresh(
             else "it is your own writing now"
         )
         say(f"{key}: removed the card ({reason})")
-    stale = stale_sources(project, store)
+    card_details = stale_card_details(project, store)
+    deferred_cards = 0
+    if defer:
+        card_details, deferred = partition_model_only(
+            card_details, CARD_MODEL_CHANGED_REASON
+        )
+        deferred_cards = len(deferred)
+    stale = [source for source, _ in card_details]
     for n, source in enumerate(stale, start=1):
         say(f"card [{n}/{len(stale)}] {source['cite_key']}")
         build_card(project, store, source, say=say)
-    for source in stale_project_notes(project, store):
+    note_details = stale_project_note_details(project, store)
+    deferred_notes = 0
+    if defer:
+        note_details, deferred = partition_model_only(
+            note_details, PROJECT_NOTE_MODEL_CHANGED_REASON
+        )
+        deferred_notes = len(deferred)
+    built_notes = [source for source, _ in note_details]
+    for source in built_notes:
         say(f"project note {source['cite_key']}")
         build_project_note(project, store, source, say=say)
+    corpus_missing = (
+        bool(map_hashes(project, store))
+        and not (project.corpus_dir / "map.json").exists()
+    )
     store.close()
     render_reading_list(project)
     after = {
@@ -933,16 +1090,55 @@ def refresh(
     )
     for cid in new_ids:
         say(f"{cid} is now in your library as {after[cid]}")
-    if compute(project).corpus_map_stale:
-        build_map(project, say=say)
+    snapshot = compute(project)
+    corpus_deferred = False
+    # Per §3.3: defer only a model-only corpus map whose feeding subset
+    # (cards/notes) was not rebuilt in this pass. Rebuilt inputs build
+    # the map even when post-pass reasons are empty (mirrors the plan's
+    # synthetic path); an absent map always builds.
+    rebuilt_inputs = bool(stale or built_notes)
+    if snapshot.corpus_map_stale or rebuilt_inputs or corpus_missing:
+        if (
+            defer
+            and not rebuilt_inputs
+            and not corpus_missing
+            and snapshot.stale_reasons.get("corpus map")
+            == [CORPUS_MAP_MODEL_CHANGED_REASON]
+        ):
+            corpus_deferred = True
+        else:
+            build_map(project, say=say)
     build_brief(project)
     from .history_digest import run_background
 
-    result = run_background(project)
+    result = run_background(project, defer_model_only=defer)
     if result.get("skipped"):
         say(str(result["skipped"]))
     elif result["digested"]:
         say(f"Wrote {result['digested']} history digest(s).")
+    deferred_digests = 0 if result.get("skipped") else result.get("deferred", 0)
+    deferred_parts = []
+    if deferred_cards:
+        deferred_parts.append(f"{deferred_cards} card(s)")
+    if deferred_notes:
+        deferred_parts.append(f"{deferred_notes} project note(s)")
+    if deferred_chapter_details:
+        deferred_parts.append(f"{len(deferred_chapter_details)} chapter note(s)")
+    if deferred_digests:
+        deferred_parts.append(
+            f"{deferred_digests} digests (at most 20 written per run)"
+        )
+    if corpus_deferred:
+        deferred_parts.append("the corpus map")
+    if deferred_manuscript_map:
+        deferred_parts.append("the manuscript map")
+    if deferred_parts:
+        typer.secho(
+            "Deferred (stale only because the model changed): "
+            + ", ".join(deferred_parts)
+            + ". Run `rai refresh --all-stale` to rebuild them.",
+            fg="yellow",
+        )
     say("Refresh complete.")
 
 
@@ -1019,6 +1215,13 @@ def history_digest(
         bool,
         typer.Option("--dry-run", help="List sessions needing a digest; make no calls"),
     ] = False,
+    all_stale: Annotated[
+        bool,
+        typer.Option(
+            "--all-stale",
+            help="Also rewrite digests stale only because the model changed",
+        ),
+    ] = False,
 ) -> None:
     """Write the digests that are missing or out of date."""
     from datetime import timedelta
@@ -1027,20 +1230,45 @@ def history_digest(
 
     project = _project()
     quiet = QUIET if quiet_minutes is None else timedelta(minutes=max(0, quiet_minutes))
+    cap = max(0, max_digests)
+
+    def _is_deferred(candidate: dict) -> bool:
+        return not all_stale and bool(candidate.get("model_stale"))
+
     if dry_run:
         candidates = digest_candidates(project, quiet=quiet)
-        for candidate in candidates:
+        deferred = [c for c in candidates if _is_deferred(c)]
+        shown = [c for c in candidates if not _is_deferred(c)]
+        for candidate in shown:
             say(
                 f"{candidate['session']}  {candidate['chars']} characters  "
                 f"{candidate['turns']} turns"
             )
-        say(f"{len(candidates)} session(s) need a digest.")
+        say(f"{len(shown)} session(s) need a digest (at most {cap} written).")
+        if deferred:
+            say(
+                f"{len(deferred)} session(s) deferred (stale only because the "
+                f"model changed; at most {cap} written per run). Run "
+                "`rai history digest --all-stale` to rewrite them."
+            )
         return
-    result = run_background(project, max_digests=max_digests, quiet=quiet)
+    result = run_background(
+        project,
+        max_digests=max_digests,
+        quiet=quiet,
+        defer_model_only=not all_stale,
+    )
     if result.get("skipped"):
         say(str(result["skipped"]))
         return
     say(f"Wrote {result['digested']} digest(s).")
+    if result.get("deferred"):
+        typer.secho(
+            f"{result['deferred']} digest(s) deferred (stale only because the "
+            f"model changed; at most {cap} written per run). Run "
+            "`rai history digest --all-stale` to rewrite them.",
+            fg="yellow",
+        )
     for failure in result["failed"]:
         typer.secho(str(failure), fg="yellow")
 

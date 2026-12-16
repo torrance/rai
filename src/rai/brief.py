@@ -90,8 +90,9 @@ def _stale_summary(status: Status) -> str:
     if remaining:
         text += f" (+{remaining} more; see `rai status`)"
     return (
-        "STALE CARD, NOTE OR MAP SUMMARIES (treat with care; run `rai refresh`): "
-        + text
+        "STALE CARD, NOTE OR MAP SUMMARIES (treat with care; run `rai refresh` "
+        "for changed content or `rai refresh --all-stale` for model-only "
+        "staleness): " + text
     )
 
 
