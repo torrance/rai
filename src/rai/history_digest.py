@@ -391,7 +391,13 @@ def digest_session(project: Project, handle: str) -> dict[str, Any]:
 def digest_candidates(
     project: Project, *, quiet: timedelta = QUIET
 ) -> list[dict[str, Any]]:
-    """Sessions that are quiet, substantial and not already digested at this version."""
+    """Quiet, substantial sessions needing a digest.
+
+    ``model_stale`` marks digests that are otherwise current (cover every
+    turn, prompt current, valid title/summary) but were written by another
+    model; missing, behind, prompt-stale and invalid digests carry
+    ``model_stale=False``.
+    """
     now = _now()
     version = artefact_prompt_version("history_digest")
     out: list[dict[str, Any]] = []
@@ -417,22 +423,29 @@ def digest_candidates(
         if len(writers) < MIN_WRITER_TURNS and writer_chars < MIN_WRITER_CHARS:
             continue
         current = read_digest(project, handle)
+        model_stale = False
         if current is not None:
             body = digest_body(current) or {}
-            if (
+            otherwise_current = bool(
                 digest_covers(current, turns[-1].turn)
                 and current.get("prompt_version") == version
-                and same_model(current.get("model"), project.models.summarising)
                 and str(body.get("title") or "").strip()
                 and str(body.get("summary") or "").strip()
+            )
+            if otherwise_current and same_model(
+                current.get("model"), project.models.summarising
             ):
                 continue
+            # Otherwise current but written by another model: a routine
+            # (deferring) run may skip it; anything else rebuilds.
+            model_stale = otherwise_current
         out.append(
             {
                 "session": handle,
                 "turns": len(turns),
                 "chars": sum(len(turn.text) for turn in turns),
                 "last_ts": turns[-1].ts,
+                "model_stale": model_stale,
             }
         )
     out.sort(key=lambda item: item["last_ts"], reverse=True)
@@ -466,7 +479,11 @@ def try_lock(project: Project) -> Iterator[bool]:
 
 
 def run_background(
-    project: Project, *, max_digests: int = 20, quiet: timedelta = QUIET
+    project: Project,
+    *,
+    max_digests: int = 20,
+    quiet: timedelta = QUIET,
+    defer_model_only: bool = False,
 ) -> dict[str, Any]:
     """Ingest, embed, digest and rebuild, each step isolated from the others."""
     from .brief import build_brief
@@ -476,7 +493,12 @@ def run_background(
     with try_lock(project) as locked:
         if not locked:
             return {"skipped": "another run is in progress"}
-        result: dict[str, Any] = {"skipped": "", "digested": 0, "failed": []}
+        result: dict[str, Any] = {
+            "skipped": "",
+            "digested": 0,
+            "deferred": 0,
+            "failed": [],
+        }
         try:
             ingested = ingest_sessions(project)
             if ingested.unavailable:
@@ -499,6 +521,17 @@ def run_background(
         except Exception:  # noqa: BLE001
             log.exception("history digest: could not list sessions needing a digest")
             candidates = []
+        if defer_model_only:
+            # Filter before the cap, so model-stale digests cannot starve
+            # changed-content digests of this run's slots.
+            result["deferred"] = sum(
+                1 for candidate in candidates if candidate.get("model_stale")
+            )
+            candidates = [
+                candidate
+                for candidate in candidates
+                if not candidate.get("model_stale")
+            ]
         for candidate in candidates[: max(0, int(max_digests))]:
             try:
                 digest_session(project, candidate["session"])

@@ -1140,6 +1140,26 @@ def _citations_hash(project: Project, cite_key: str) -> str:
     return text_hash(json.dumps(data.get(cite_key, {}), sort_keys=True))
 
 
+CARD_MODEL_CHANGED_REASON = "card model changed"
+PROJECT_NOTE_MODEL_CHANGED_REASON = "project-note model changed"
+
+
+def partition_model_only(
+    details: list[tuple[Any, list[str]]], model_reason: str
+) -> tuple[list[tuple[Any, list[str]]], list[tuple[Any, list[str]]]]:
+    """Split stale details into (rebuild, deferred), preserving order.
+
+    Deferred entries are stale *only* because the configured model
+    changed (their sole reason is ``model_reason``); every other entry
+    rebuilds. One scan, so a selector and its deferred count cannot drift.
+    """
+    rebuild: list[tuple[Any, list[str]]] = []
+    deferred: list[tuple[Any, list[str]]] = []
+    for item, reasons in details:
+        (deferred if reasons == [model_reason] else rebuild).append((item, reasons))
+    return rebuild, deferred
+
+
 def stale_card_details(project: Project, store: Store) -> list[tuple[Any, list[str]]]:
     """Sources whose canonical card is stale, with the reasons."""
     out = []
@@ -1165,14 +1185,19 @@ def stale_card_details(project: Project, store: Store) -> list[tuple[Any, list[s
         if read_json(json_file).get("role") != card_role(source):
             reasons.append("source role changed")
         if note["model"] != card_model_signature(project):
-            reasons.append("card model changed")
+            reasons.append(CARD_MODEL_CHANGED_REASON)
         if reasons:
             out.append((source, reasons))
     return out
 
 
-def stale_sources(project: Project, store: Store) -> list[Any]:
-    return [source for source, _ in stale_card_details(project, store)]
+def stale_sources(
+    project: Project, store: Store, *, defer_model_only: bool = False
+) -> list[Any]:
+    details = stale_card_details(project, store)
+    if defer_model_only:
+        details, _deferred = partition_model_only(details, CARD_MODEL_CHANGED_REASON)
+    return [source for source, _ in details]
 
 
 def stale_project_note_details(
@@ -1210,7 +1235,7 @@ def stale_project_note_details(
         if meta.get("citations_hash") != _citations_hash(project, source["cite_key"]):
             reasons.append("draft citations changed")
         if not same_model(meta.get("model"), project.models.summarising):
-            reasons.append("project-note model changed")
+            reasons.append(PROJECT_NOTE_MODEL_CHANGED_REASON)
         if not store.note_prompt_current(project.rel(n_json), "project_note"):
             reasons.append("prompt version changed")
         if reasons:
@@ -1218,8 +1243,15 @@ def stale_project_note_details(
     return out
 
 
-def stale_project_notes(project: Project, store: Store) -> list[Any]:
-    return [source for source, _ in stale_project_note_details(project, store)]
+def stale_project_notes(
+    project: Project, store: Store, *, defer_model_only: bool = False
+) -> list[Any]:
+    details = stale_project_note_details(project, store)
+    if defer_model_only:
+        details, _deferred = partition_model_only(
+            details, PROJECT_NOTE_MODEL_CHANGED_REASON
+        )
+    return [source for source, _ in details]
 
 
 def card_diff(project: Project, cite_key: str) -> str:

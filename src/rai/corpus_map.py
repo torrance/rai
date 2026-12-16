@@ -38,6 +38,8 @@ from .provenance import (
 from .search import search
 from .store import Store, read_input_hashes
 
+CORPUS_MAP_MODEL_CHANGED_REASON = "map model changed"
+
 MEMBERS = {
     "type": "array",
     "items": {
@@ -220,7 +222,7 @@ def corpus_map_stale_reasons(project: Project, store: Store) -> list[str]:
         if not reasons:
             reasons.append("inputs changed")
     if not same_model(note["model"], project.models.summarising):
-        reasons.append("map model changed")
+        reasons.append(CORPUS_MAP_MODEL_CHANGED_REASON)
     if not store.note_prompt_current(project.rel(path), "corpus_map"):
         reasons.append("prompt version changed")
     return list(dict.fromkeys(reasons))

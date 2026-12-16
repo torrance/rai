@@ -222,6 +222,14 @@ def test_card_drops_bad_locations_and_quotes(project, scripted):
         "writer2024"
     ]
     assert "card model changed" in compute(project).stale_reasons["card:writer2024"]
+    # ...but deferral partitions it out: nothing rebuilds, and the deferred
+    # lists are exactly the model-only entries.
+    assert cards.stale_sources(project, store, defer_model_only=True) == []
+    assert cards.stale_project_notes(project, store, defer_model_only=True) == []
+    _rebuild, deferred = cards.partition_model_only(
+        cards.stale_card_details(project, store), cards.CARD_MODEL_CHANGED_REASON
+    )
+    assert [s["cite_key"] for s, _ in deferred] == ["writer2024"] and _rebuild == []
 
     meta, _ = cards.read_frontmatter(cards.card_path(project, "writer2024"))
     assert int(meta["checks"].split()[0]) > 0
@@ -1242,6 +1250,84 @@ def test_manuscript_claims_and_brief(project, scripted):
     (project.drafts_dir / "intro.md").unlink()
     manuscript.build_manuscript(project, say=lambda _: None)
     assert not (project.manuscript_dir / "map.md").exists()
+
+
+def test_partition_model_only_keeps_mixed_reasons_and_order():
+    details = [
+        ("a", [cards.CARD_MODEL_CHANGED_REASON]),
+        ("b", [cards.CARD_MODEL_CHANGED_REASON, "source file changed"]),
+        ("c", ["prompt version changed"]),
+        ("d", [cards.CARD_MODEL_CHANGED_REASON]),
+    ]
+    rebuild, deferred = cards.partition_model_only(
+        details, cards.CARD_MODEL_CHANGED_REASON
+    )
+    assert [item for item, _ in rebuild] == ["b", "c"]
+    assert [item for item, _ in deferred] == ["a", "d"]
+
+
+def test_manuscript_deferral_skips_model_only_chapters(project, scripted):
+    (project.drafts_dir / "intro.md").write_text(
+        "# Intro\n\nMost riders depend on one platform "
+        "[@writer2024, para 2].\n\nMore.\n"
+    )
+    assert len(manuscript.build_manuscript(project, say=lambda _: None)) == 1
+    cs = CommitmentsStore(project)
+    assert cs.claims_for()[0]["id"] == "intro-c01"
+    map_before = manuscript.read_json(project.manuscript_dir / "map.json")
+
+    def map_model():
+        store = Store(project)
+        try:
+            note = store.note(project.rel(project.manuscript_dir / "map.json"))
+            return note["model"] if note else None
+        finally:
+            store.close()
+
+    # A summarising-model switch alone defers: no calls, claims intact,
+    # chapter note and map keep the model that wrote them.
+    project.models.summarising = "opencode-go/other-summary-model"
+    STAGES.clear()
+    assert (
+        manuscript.build_manuscript(project, say=lambda _: None, defer_model_only=True)
+        == []
+    )
+    assert STAGES == []
+    assert cs.claims_for()[0]["id"] == "intro-c01"
+    assert manuscript.read_json(project.manuscript_dir / "map.json") == map_before
+
+    # Without deferral the same switch rebuilds chapter and map.
+    assert len(manuscript.build_manuscript(project, say=lambda _: None)) == 1
+    assert STAGES == ["summarising", "summarising"]
+
+    # An edited draft rebuilds under deferral, and the map follows it.
+    project.models.summarising = "opencode-go/third-summary-model"
+    (project.drafts_dir / "intro.md").write_text(
+        "# Intro\n\nMost riders depend on one platform "
+        "[@writer2024, para 2].\n\nMore, changed.\n"
+    )
+    STAGES.clear()
+    assert (
+        len(
+            manuscript.build_manuscript(
+                project, say=lambda _: None, defer_model_only=True
+            )
+        )
+        == 1
+    )
+    assert map_model() == "opencode-go/third-summary-model"
+
+    # A missing map rebuilds under deferral even though its surviving
+    # build record makes its reasons exactly [map model changed].
+    project.models.summarising = "opencode-go/fourth-summary-model"
+    (project.manuscript_dir / "map.json").unlink()
+    STAGES.clear()
+    assert (
+        manuscript.build_manuscript(project, say=lambda _: None, defer_model_only=True)
+        == []
+    )
+    assert STAGES == ["summarising"]  # the map only; the chapter was deferred
+    assert map_model() == "opencode-go/fourth-summary-model"
 
 
 @pytest.mark.skipif(not shutil.which("pandoc"), reason="pandoc missing")

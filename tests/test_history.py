@@ -1423,6 +1423,31 @@ def test_only_quiet_sessions_need_a_digest(project, monkeypatch):
     digest_file.write_text(json.dumps(stored), encoding="utf-8")
     assert history_digest.digest_candidates(project) == []
 
+    # Otherwise current but written by another model: candidate, model_stale.
+    stored["model"] = "opencode-go/some-other-model"
+    digest_file.write_text(json.dumps(stored), encoding="utf-8")
+    candidate = history_digest.digest_candidates(project)[0]
+    assert candidate["session"] == "S1" and candidate["model_stale"] is True
+    stored["model"] = "qwen3:8b"
+    digest_file.write_text(json.dumps(stored), encoding="utf-8")
+    assert history_digest.digest_candidates(project) == []
+
+    # Prompt-changed, invalid-body and missing digests are not model-stale.
+    stored = json.loads(digest_file.read_text(encoding="utf-8"))
+    prompt_version = stored["prompt_version"]
+    stored["prompt_version"] = "0:old"
+    digest_file.write_text(json.dumps(stored), encoding="utf-8")
+    assert history_digest.digest_candidates(project)[0]["model_stale"] is False
+    stored = json.loads(digest_file.read_text(encoding="utf-8"))
+    stored["prompt_version"] = prompt_version
+    stored["digest"]["title"] = ""
+    digest_file.write_text(json.dumps(stored), encoding="utf-8")
+    assert history_digest.digest_candidates(project)[0]["model_stale"] is False
+    digest_file.unlink()
+    assert history_digest.digest_candidates(project)[0]["model_stale"] is False
+    history_digest.digest_session(project, "S1")
+    assert history_digest.digest_candidates(project) == []
+
     _append_jsonl(
         turn_path(project, "S1"),
         [
@@ -1437,6 +1462,8 @@ def test_only_quiet_sessions_need_a_digest(project, monkeypatch):
     assert [item["session"] for item in history_digest.digest_candidates(project)] == [
         "S1"
     ]
+    # Behind by new turns wins over model-stale: not deferrable.
+    assert history_digest.digest_candidates(project)[0]["model_stale"] is False
 
 
 def test_background_run_skips_when_locked(project):
@@ -1445,6 +1472,51 @@ def test_background_run_skips_when_locked(project):
         result = history_digest.run_background(project)
 
     assert result == {"skipped": "another run is in progress"}
+
+
+def test_background_run_defers_model_stale_before_the_cap(project, monkeypatch):
+    from types import SimpleNamespace
+
+    import rai.brief
+    import rai.history
+    import rai.history_index
+
+    monkeypatch.setattr(
+        rai.history,
+        "ingest_sessions",
+        lambda project: SimpleNamespace(unavailable="", mismatched=[]),
+    )
+    monkeypatch.setattr(rai.history_index, "sync_history_index", lambda *a, **k: {})
+    monkeypatch.setattr(rai.history_index, "sync_links", lambda project: None)
+    monkeypatch.setattr(rai.brief, "build_brief", lambda project: "")
+    written: list[str] = []
+    monkeypatch.setattr(
+        history_digest,
+        "digest_candidates",
+        lambda project, quiet: [
+            {"session": "S_old", "model_stale": True},
+            {"session": "S_new", "model_stale": False},
+        ],
+    )
+    monkeypatch.setattr(
+        history_digest, "digest_session", lambda project, handle: written.append(handle)
+    )
+    result = history_digest.run_background(
+        project, max_digests=1, defer_model_only=True
+    )
+    # Filter-before-cap: the one slot goes to the changed-content digest.
+    assert written == ["S_new"]
+    assert (
+        result["digested"] == 1 and result["deferred"] == 1 and result["failed"] == []
+    )
+
+    # Without deferral the model-stale candidate is digested first as usual.
+    written.clear()
+    result = history_digest.run_background(project, max_digests=1)
+    assert written == ["S_old"]
+    assert (
+        result["digested"] == 1 and result["deferred"] == 0 and result["failed"] == []
+    )
 
 
 def test_brief_shows_recent_sessions_and_dated_decisions(project, monkeypatch):

@@ -21,6 +21,7 @@ from typing import Any
 
 from .cards import (
     json_hash,
+    partition_model_only,
     read_json,
     text_hash,
     write_json,
@@ -379,6 +380,10 @@ def map_chapter(
     return out
 
 
+CHAPTER_NOTE_MODEL_CHANGED_REASON = "chapter-note model changed"
+MANUSCRIPT_MAP_MODEL_CHANGED_REASON = "map model changed"
+
+
 def stale_chapter_details(
     project: Project, store: Store
 ) -> list[tuple[Path, list[str]]]:
@@ -397,7 +402,7 @@ def stale_chapter_details(
         if meta.get("file_hash") != text_hash(path.read_text(encoding="utf-8")):
             reasons.append("draft file changed")
         if not same_model(meta.get("model"), project.models.summarising):
-            reasons.append("chapter-note model changed")
+            reasons.append(CHAPTER_NOTE_MODEL_CHANGED_REASON)
         if not store.note_prompt_current(project.rel(jpath), "chapter"):
             reasons.append("prompt version changed")
         if reasons:
@@ -405,8 +410,15 @@ def stale_chapter_details(
     return out
 
 
-def stale_chapters(project: Project, store: Store) -> list[Path]:
-    return [path for path, _ in stale_chapter_details(project, store)]
+def stale_chapters(
+    project: Project, store: Store, *, defer_model_only: bool = False
+) -> list[Path]:
+    details = stale_chapter_details(project, store)
+    if defer_model_only:
+        details, _deferred = partition_model_only(
+            details, CHAPTER_NOTE_MODEL_CHANGED_REASON
+        )
+    return [path for path, _ in details]
 
 
 def write_citation_index(project: Project) -> None:
@@ -461,7 +473,7 @@ def manuscript_map_stale_reasons(project: Project, store: Store) -> list[str]:
         if not reasons:
             reasons.append("inputs changed")
     if not same_model(note["model"], project.models.summarising):
-        reasons.append("map model changed")
+        reasons.append(MANUSCRIPT_MAP_MODEL_CHANGED_REASON)
     if not store.note_prompt_current(project.rel(out), "book_map"):
         reasons.append("prompt version changed")
     return _unique(reasons)
@@ -477,11 +489,16 @@ def build_manuscript(
     only: Path | None = None,
     force: bool = False,
     say: Callable[[str], None] = print,
+    *,
+    defer_model_only: bool = False,
 ) -> list[Path]:
     store = Store(project)
     files = [only] if only else draft_files(project)
-    stale = set(stale_chapters(project, store))
-    map_stale = manuscript_map_stale(project, store)
+    # Precedence: force > explicit only= > deferral.
+    deferring = defer_model_only and not force and only is None
+    stale = set(stale_chapters(project, store, defer_model_only=deferring))
+    map_reasons = manuscript_map_stale_reasons(project, store)
+    map_stale = bool(map_reasons)
     done = []
     for path in files:
         if force or path in stale:
@@ -490,11 +507,17 @@ def build_manuscript(
     commitments = CommitmentsStore(project)
     commitments.deactivate_missing_chapters(live)
     write_citation_index(project)
-    if (
-        done
-        or map_stale
-        or (files and not (project.manuscript_dir / "map.json").exists())
-    ):
+    # Deferral skips only a map stale solely by model when nothing was
+    # rebuilt in this call; a missing map still builds — even when a
+    # surviving build record makes its reasons exactly [model changed].
+    map_missing = bool(files) and not (project.manuscript_dir / "map.json").exists()
+    defer_map = (
+        deferring
+        and not done
+        and not map_missing
+        and map_reasons == [MANUSCRIPT_MAP_MODEL_CHANGED_REASON]
+    )
+    if (done or map_stale or map_missing) and not defer_map:
         build_project_map(project, store, say=say)
     commitments.render_claims()
     store.close()
