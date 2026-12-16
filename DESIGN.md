@@ -233,7 +233,7 @@ Sessions have no wrap or tidy-up ceremony. Rai keeps the whole conversation; a b
 | `refs.py` | Canonical DOI/OpenAlex/ISBN/URL reference keys shared by candidates and records; ISBN-10/13 validation and conversion |
 | `logs.py` | Rotating project log files and quiet HTTP client logging |
 | `provenance.py` | `Origin`, `EpistemicStatus`, `VoiceOwner`, `Provenance`, `ToolResult[T]`, XML helpers |
-| `providers.py` | Provider registry and transport adapters for rai's own model calls: OpenCode Go, OpenCode Console and Ollama; chat and embedding capabilities, credentials, model lists, shared OpenCode key |
+| `providers.py` | Provider registry and transport adapters for rai's own model calls: OpenCode Go, OpenCode Console, Command Code and Ollama; chat and embedding capabilities, credentials, model lists, shared OpenCode key |
 | `llm.py` | Provider-resolved OpenAI-compatible chat, transient-failure retries with backoff, a 600 s read timeout and a 900 s per-call deadline, read timeouts reported rather than retried, per-model response_format memoization, defensive JSON extraction, invalid-JSON retry |
 | `cli.py` | Typer CLI (`new`, `doctor`, `config`, `sync`, `ingest`, `cards`, `map`, `manuscript`, `brief`, `refresh`, `status`, `check`, `show`, `inspect`, `history`, `refs`, `audit`, `open`, `selftest`, `serve`) |
 | `server.py` | FastMCP stdio server exposing reading, search, history and candidate tools; structured results use `ToolResult` envelopes, and long text/JSON is bounded to the shared output budget |
@@ -285,7 +285,7 @@ Both OpenCode adapters share `OPENCODE_API_KEY` (falling back to
 `OPENCODE_GO_API_KEY`); the provider name chooses which plan is billed. Command Code
 uses `COMMANDCODE_API_KEY` (falling back to `CMD_API_KEY`) and is chat-only here.
 Key resolution lives in `Provider.api_key`, driven by each provider's `key_envs`
-(empty for Ollama, which returns `""`). Ollama needs no key.
+(empty for Ollama, which returns `""`).
 `Provider.supports_chat` and `supports_embed` describe what rai's adapter can
 do: OpenCode and Command Code are chat-only here, Ollama does both. `[models] embedding` can only use a
 provider whose adapter implements `embed` (`supports_embed`); today that is Ollama.
@@ -298,9 +298,9 @@ drops catalog entries that state endpoints but not that route (Claude models ser
 Anthropic `/messages` only and are excluded, so `rai doctor` flags them;
 the list still cannot prove plan entitlement). Every Command Code request carries
 `x-cmd-zdr: 1`: routing is confined to zero-retention upstreams and fails
-`422 cmd_zdr_no_providers` when none has capacity, which `llm.py` classifies apart
+`422 cmd_zdr_no_providers` when none is available, which `llm.py` classifies apart
 from `response_format` rejection (one `_is_zdr_no_providers` predicate at the
-classification, memoisation and hint sites) so a capacity refusal never burns a
+classification, memoisation and hint sites) so a ZDR refusal never burns a
 model's schema support. A gated 403 hint explains `upgrade_required` (the Go plan
 has no Provider API access).
 

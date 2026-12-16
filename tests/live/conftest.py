@@ -101,8 +101,8 @@ def need_model_key(project: Project, *stages: str) -> None:
         )
         verb = "is" if len(missing) == 1 else "are"
         pytest.skip(
-            f"{needed} {verb} needed for {', '.join(stages)}; set the key-vars above, "
-            "or run `rai --project <dir> selftest` so its .env is loaded"
+            f"{needed} {verb} needed for {', '.join(stages)}; set one of those "
+            "variables, or run `rai --project <dir> selftest` so its .env is loaded"
         )
 
 

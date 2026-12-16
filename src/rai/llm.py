@@ -105,7 +105,7 @@ def stage_ref(project: Project, stage: str) -> ModelRef:
 
 
 def _is_zdr_no_providers(response: httpx.Response) -> bool:
-    """A Command Code 422: no zero-retention upstream has capacity right now.
+    """A Command Code 422: no zero-retention upstream is available.
 
     Not a schema rejection, whatever the payload carried: such a response
     must not burn a model's ``response_format`` support for the process.
@@ -283,7 +283,7 @@ def _content(response: httpx.Response, ref: ModelRef, stage: str) -> str:
             )
         elif _is_zdr_no_providers(response):
             hint = (
-                " No zero-retention (ZDR) upstream has capacity for this "
+                " No zero-retention (ZDR) upstream is available for this "
                 "model right now; retry later or pick another "
                 "commandcode/... model."
             )
