@@ -8,7 +8,7 @@ import re
 import shutil
 import subprocess
 from pathlib import Path
-from typing import Annotated
+from typing import TYPE_CHECKING, Annotated
 
 import typer
 
@@ -29,10 +29,14 @@ from .config import (
     parse_ref,
 )
 from .history import IngestReport
+from .history_digest import DEFAULT_MAX_DIGESTS
 from .logs import setup_logging
 from .notes import read_notes
 from .providers import Provider, ProviderError, provider_for
 from .render import render, sync_project, template_values
+
+if TYPE_CHECKING:
+    from .store import Store
 
 app = typer.Typer(
     no_args_is_help=True,
@@ -556,7 +560,9 @@ def _print_report(report, dry_run: bool) -> None:  # noqa: ANN001
         )
 
 
-def _deferred_manuscript(project: Project, store) -> tuple[list, bool]:
+def _deferred_manuscript(
+    project: Project, store: Store
+) -> tuple[list[tuple[Path, list[str]]], bool]:
     """Model-only deferred chapters and whether the manuscript map deferred.
 
     Recomputed post-build from the detail lists (the same lists the
@@ -573,9 +579,10 @@ def _deferred_manuscript(project: Project, store) -> tuple[list, bool]:
     _rebuild, deferred = partition_model_only(
         stale_chapter_details(project, store), CHAPTER_NOTE_MODEL_CHANGED_REASON
     )
-    deferred_map = manuscript_map_stale_reasons(project, store) == [
-        MANUSCRIPT_MAP_MODEL_CHANGED_REASON
-    ]
+    deferred_map = (project.manuscript_dir / "map.json").exists() and (
+        manuscript_map_stale_reasons(project, store)
+        == [MANUSCRIPT_MAP_MODEL_CHANGED_REASON]
+    )
     return deferred, deferred_map
 
 
@@ -656,7 +663,8 @@ def status() -> None:
             f"History: {len(sessions)} sessions, {turn_count} turns; "
             f"{waiting - model_only} waiting for a digest, {model_only} deferred "
             "(stale only because the model changed; "
-            "`rai refresh --all-stale` writes them, at most 20 per run)."
+            f"`rai refresh --all-stale` writes them, at most "
+            f"{DEFAULT_MAX_DIGESTS} per run)."
         )
     else:
         say(
@@ -1071,9 +1079,9 @@ def refresh(
     for source in built_notes:
         say(f"project note {source['cite_key']}")
         build_project_note(project, store, source, say=say)
+    corpus_inputs_present = bool(map_hashes(project, store))
     corpus_missing = (
-        bool(map_hashes(project, store))
-        and not (project.corpus_dir / "map.json").exists()
+        corpus_inputs_present and not (project.corpus_dir / "map.json").exists()
     )
     store.close()
     render_reading_list(project)
@@ -1092,12 +1100,16 @@ def refresh(
         say(f"{cid} is now in your library as {after[cid]}")
     snapshot = compute(project)
     corpus_deferred = False
-    # Per §3.3: defer only a model-only corpus map whose feeding subset
-    # (cards/notes) was not rebuilt in this pass. Rebuilt inputs build
-    # the map even when post-pass reasons are empty (mirrors the plan's
-    # synthetic path); an absent map always builds.
+    # Defer the corpus map only when its sole reason is the summarising
+    # model change and no cards/notes were rebuilt in this pass; rebuilt
+    # inputs build it even when post-pass reasons are empty, and an
+    # absent map (with card inputs) always builds.
     rebuilt_inputs = bool(stale or built_notes)
-    if snapshot.corpus_map_stale or rebuilt_inputs or corpus_missing:
+    if (
+        snapshot.corpus_map_stale
+        or (rebuilt_inputs and corpus_inputs_present)
+        or corpus_missing
+    ):
         if (
             defer
             and not rebuilt_inputs
@@ -1126,7 +1138,8 @@ def refresh(
         deferred_parts.append(f"{len(deferred_chapter_details)} chapter note(s)")
     if deferred_digests:
         deferred_parts.append(
-            f"{deferred_digests} digests (at most 20 written per run)"
+            f"{deferred_digests} digests "
+            f"(at most {DEFAULT_MAX_DIGESTS} written per run)"
         )
     if corpus_deferred:
         deferred_parts.append("the corpus map")
@@ -1202,8 +1215,11 @@ def history_sync(
 @history_app.command("digest")
 def history_digest(
     max_digests: Annotated[
-        int, typer.Option("--max", help="At most this many digests (default 20)")
-    ] = 20,
+        int,
+        typer.Option(
+            "--max", help=f"At most this many digests (default {DEFAULT_MAX_DIGESTS})"
+        ),
+    ] = DEFAULT_MAX_DIGESTS,
     quiet_minutes: Annotated[
         int | None,
         typer.Option(

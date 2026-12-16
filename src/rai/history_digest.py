@@ -38,6 +38,7 @@ log = logging.getLogger("rai.history_digest")
 
 MAX_DIGEST_CHARS = 120_000
 QUIET = timedelta(minutes=15)
+DEFAULT_MAX_DIGESTS = 20
 MIN_WRITER_TURNS = 2
 MIN_WRITER_CHARS = 200
 
@@ -481,7 +482,7 @@ def try_lock(project: Project) -> Iterator[bool]:
 def run_background(
     project: Project,
     *,
-    max_digests: int = 20,
+    max_digests: int = DEFAULT_MAX_DIGESTS,
     quiet: timedelta = QUIET,
     defer_model_only: bool = False,
 ) -> dict[str, Any]:

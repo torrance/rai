@@ -27,6 +27,7 @@ from .corpus_map import (
     corpus_map_stale_reasons,
     map_hashes,
 )
+from .history_digest import DEFAULT_MAX_DIGESTS
 from .manuscript import (
     CHAPTER_NOTE_MODEL_CHANGED_REASON,
     MANUSCRIPT_MAP_MODEL_CHANGED_REASON,
@@ -63,6 +64,7 @@ class RefreshPlan:
     deferred_manuscript_map: bool = False
     digest_waiting: int = 0
     digest_deferred: int = 0
+    digest_cap: int = DEFAULT_MAX_DIGESTS
 
     @property
     def nothing_to_do(self) -> bool:
@@ -159,9 +161,9 @@ def compute_refresh_plan(
         corpus_reasons = corpus_map_stale_reasons(project, store)
         # An absent corpus map rebuilds even if a surviving build record
         # makes its reasons exactly [model changed] (mirrors manuscript).
+        corpus_inputs_present = bool(map_hashes(project, store))
         corpus_absent = (
-            bool(map_hashes(project, store))
-            and not (project.corpus_dir / "map.json").exists()
+            corpus_inputs_present and not (project.corpus_dir / "map.json").exists()
         )
         if corpus_absent:
             plan.corpus_map = ["no corpus map yet"]
@@ -173,17 +175,33 @@ def compute_refresh_plan(
             plan.deferred_corpus_map = True
         else:
             plan.corpus_map = corpus_reasons or (
-                ["its cards or project notes will be rebuilt"] if rebuilt_inputs else []
+                ["its cards or project notes will be rebuilt"]
+                if rebuilt_inputs and corpus_inputs_present
+                else []
             )
         manuscript_reasons = manuscript_map_stale_reasons(project, store)
+        drafts = draft_files(project)
         absent_manuscript_map = (
-            bool(draft_files(project))
-            and not (project.manuscript_dir / "map.json").exists()
+            bool(drafts) and not (project.manuscript_dir / "map.json").exists()
         )
         if absent_manuscript_map:
             plan.manuscript_map = ["no manuscript map yet"]
+        elif not drafts:
+            if (
+                changed_only
+                and (project.manuscript_dir / "map.json").exists()
+                and manuscript_reasons == [MANUSCRIPT_MAP_MODEL_CHANGED_REASON]
+            ):
+                # Existing orphaned map, model-only stale: the builder
+                # defers it; mirror that here.
+                plan.deferred_manuscript_map = True
+            else:
+                # No drafts and no existing map: build_manuscript only
+                # cleans up a stale record/files — no model call.
+                plan.manuscript_map = []
         elif (
             changed_only
+            and (project.manuscript_dir / "map.json").exists()
             and manuscript_reasons == [MANUSCRIPT_MAP_MODEL_CHANGED_REASON]
             and not plan.chapters
         ):
@@ -236,27 +254,46 @@ def format_refresh_plan(plan: RefreshPlan, changed_only: bool = False) -> str:
                 if plan.digest_deferred
                 else ""
             )
-            + " (at most 20 written per run; digest calls are not in the "
-            "model-call estimate)."
+            + f" (at most {plan.digest_cap} written per run; digest calls are "
+            "not in the model-call estimate)."
         )
     if not has_targets:
         # No cards/notes/chapters/maps to rebuild now: say so plainly
         # instead of a rebuild header over an empty list.
         lines = []
+        digest_changed = max(0, plan.digest_waiting - plan.digest_deferred)
         if deferred_parts:
+            parts = list(deferred_parts)
+            if plan.digest_deferred and not digest_changed:
+                # No changed waiting line will show them, so name them here.
+                parts.append(
+                    f"{plan.digest_deferred} digests (at most {plan.digest_cap} "
+                    "written per run; digest calls are not in the model-call "
+                    "estimate)"
+                )
             lines.append(
                 "Nothing to rebuild now; deferred (stale only because the "
                 "model changed): "
-                + ", ".join(deferred_parts)
+                + ", ".join(parts)
                 + ". Run `rai refresh --all-stale` to rebuild them."
+            )
+            if digest_line and digest_changed:
+                lines.append(digest_line)
+        elif plan.digest_deferred and not digest_changed:
+            lines.append(
+                "Nothing to rebuild now; deferred (stale only because the "
+                f"model changed): {plan.digest_deferred} digests (at most "
+                f"{plan.digest_cap} written per run; digest calls are not in "
+                "the model-call estimate). "
+                "Run `rai refresh --all-stale` to rewrite them."
             )
         elif plan.digest_waiting:
             lines.append(
                 "Nothing to rebuild now except history digests "
                 "(no cards, notes or maps would be rebuilt):"
             )
-        if digest_line:
-            lines.append(digest_line)
+            if digest_line:
+                lines.append(digest_line)
         return "\n".join(lines)
     if changed_only:
         header = (

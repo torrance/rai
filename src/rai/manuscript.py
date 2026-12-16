@@ -515,6 +515,7 @@ def build_manuscript(
         deferring
         and not done
         and not map_missing
+        and (project.manuscript_dir / "map.json").exists()
         and map_reasons == [MANUSCRIPT_MAP_MODEL_CHANGED_REASON]
     )
     if (done or map_stale or map_missing) and not defer_map:

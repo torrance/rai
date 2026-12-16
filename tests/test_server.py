@@ -304,6 +304,47 @@ def test_refresh_chapter_rejects_paths_outside_drafts(project):
         assert "not a draft file" in str(result)
 
 
+def test_refresh_chapter_rebuilds_a_model_only_chapter(project, monkeypatch):
+    import rai.manuscript as manuscript_module
+    from rai.manuscript import build_manuscript
+    from rai.store import Store
+
+    calls: list[dict] = []
+
+    def fake_chat(project, system, user, schema, *args, **kwargs):
+        calls.append(schema)
+        if "argument_line" in schema["properties"]:
+            return {
+                "argument_line": "line",
+                "files": [{"file": "drafts/intro.md", "summary": "s"}],
+                "glossary": [],
+                "promises": [],
+                "overlaps": [],
+            }
+        return {
+            "argument": [{"step": "s", "paras": "1"}],
+            "claims": [],
+            "terms": [],
+            "threads": [],
+        }
+
+    monkeypatch.setattr(manuscript_module, "chat_json", fake_chat)
+    (project.drafts_dir / "intro.md").write_text("# Intro\n\nText.\n")
+    build_manuscript(project, say=lambda _: None)
+    calls.clear()
+    project.models.summarising = "opencode-go/other-summary-model"
+
+    server = make_server(project)
+    result = call(server, "refresh_chapter", path="drafts/intro.md")
+    assert "Rebuilt 1 chapter note(s)" in result.content[0].text
+    assert calls  # chapter (+ map) rebuilt despite model-only staleness
+    store = Store(project)
+    try:
+        assert manuscript_module.stale_chapters(project, store) == []
+    finally:
+        store.close()
+
+
 def test_search_passages_reports_unknown_sources(project):
     server = make_server(project)
     env = payload(call(server, "search_passages", query="x", sources=["missing"]))

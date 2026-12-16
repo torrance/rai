@@ -1191,13 +1191,8 @@ def stale_card_details(project: Project, store: Store) -> list[tuple[Any, list[s
     return out
 
 
-def stale_sources(
-    project: Project, store: Store, *, defer_model_only: bool = False
-) -> list[Any]:
-    details = stale_card_details(project, store)
-    if defer_model_only:
-        details, _deferred = partition_model_only(details, CARD_MODEL_CHANGED_REASON)
-    return [source for source, _ in details]
+def stale_sources(project: Project, store: Store) -> list[Any]:
+    return [source for source, _ in stale_card_details(project, store)]
 
 
 def stale_project_note_details(
@@ -1243,15 +1238,8 @@ def stale_project_note_details(
     return out
 
 
-def stale_project_notes(
-    project: Project, store: Store, *, defer_model_only: bool = False
-) -> list[Any]:
-    details = stale_project_note_details(project, store)
-    if defer_model_only:
-        details, _deferred = partition_model_only(
-            details, PROJECT_NOTE_MODEL_CHANGED_REASON
-        )
-    return [source for source, _ in details]
+def stale_project_notes(project: Project, store: Store) -> list[Any]:
+    return [source for source, _ in stale_project_note_details(project, store)]
 
 
 def card_diff(project: Project, cite_key: str) -> str:

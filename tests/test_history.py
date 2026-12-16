@@ -1448,6 +1448,12 @@ def test_only_quiet_sessions_need_a_digest(project, monkeypatch):
     history_digest.digest_session(project, "S1")
     assert history_digest.digest_candidates(project) == []
 
+    # Genuinely behind AND model-changed: behind wins (not deferrable).
+    stored = json.loads(digest_file.read_text(encoding="utf-8"))
+    stored["model"] = "opencode-go/some-other-model"
+    digest_file.write_text(json.dumps(stored), encoding="utf-8")
+    assert history_digest.digest_candidates(project)[0]["model_stale"] is True
+
     _append_jsonl(
         turn_path(project, "S1"),
         [

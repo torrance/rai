@@ -224,12 +224,16 @@ def test_card_drops_bad_locations_and_quotes(project, scripted):
     assert "card model changed" in compute(project).stale_reasons["card:writer2024"]
     # ...but deferral partitions it out: nothing rebuilds, and the deferred
     # lists are exactly the model-only entries.
-    assert cards.stale_sources(project, store, defer_model_only=True) == []
-    assert cards.stale_project_notes(project, store, defer_model_only=True) == []
     _rebuild, deferred = cards.partition_model_only(
         cards.stale_card_details(project, store), cards.CARD_MODEL_CHANGED_REASON
     )
-    assert [s["cite_key"] for s, _ in deferred] == ["writer2024"] and _rebuild == []
+    assert _rebuild == []
+    assert [s["cite_key"] for s, _ in deferred] == ["writer2024"]
+    _r, _d = cards.partition_model_only(
+        cards.stale_project_note_details(project, store),
+        cards.PROJECT_NOTE_MODEL_CHANGED_REASON,
+    )
+    assert _r == []
 
     meta, _ = cards.read_frontmatter(cards.card_path(project, "writer2024"))
     assert int(meta["checks"].split()[0]) > 0
@@ -1306,7 +1310,7 @@ def test_manuscript_deferral_skips_model_only_chapters(project, scripted):
     project.models.summarising = "opencode-go/third-summary-model"
     (project.drafts_dir / "intro.md").write_text(
         "# Intro\n\nMost riders depend on one platform "
-        "[@writer2024, para 2].\n\nMore, changed.\n"
+        "[@writer2024, para 3].\n\nMore, changed.\n"
     )
     STAGES.clear()
     assert (
@@ -1318,6 +1322,12 @@ def test_manuscript_deferral_skips_model_only_chapters(project, scripted):
         == 1
     )
     assert map_model() == "opencode-go/third-summary-model"
+    # Claims and the citation index followed the edited draft.
+    assert cs.claims_for()[0]["id"] == "intro-c01"
+    assert cs.claims_for()[0]["cited"] == "@writer2024, para 3"
+    assert json.loads(
+        (project.state_dir / "citations.json").read_text(encoding="utf-8")
+    )["writer2024"] == {"drafts/intro.md": 1}
 
     # A missing map rebuilds under deferral even though its surviving
     # build record makes its reasons exactly [map model changed].
@@ -1386,6 +1396,62 @@ def test_manuscript_map_with_no_chapters_is_stale(project):
     manuscript.build_manuscript(project, say=lambda _: None)
     assert not map_path.exists()
     assert not json_path.exists()
+
+    # Orphan record + absent map + model-only reasons: still not deferred
+    # (the cleanup build runs even with no drafts and deferral on). The
+    # record uses current input hashes/prompt, so its only stale reason
+    # after the model switch is the model — the old deferral would skip it.
+    from rai.llm import artefact_prompt_version
+    from rai.refresh_plan import compute_refresh_plan
+
+    cards.write_json(json_path, {"argument_line": "stale"})
+    store = Store(project)
+    store.record_note(
+        project.rel(json_path),
+        "book_map",
+        {"project.md": cards.text_hash(project.project_text.strip())},
+        "opencode-go/old-summary-model",
+        artefact_prompt_version("book_map"),
+    )
+    store.close()
+    project.models.summarising = "opencode-go/other-summary-model"
+    json_path.unlink()
+    store = Store(project)
+    try:
+        assert manuscript.manuscript_map_stale_reasons(project, store) == [
+            manuscript.MANUSCRIPT_MAP_MODEL_CHANGED_REASON
+        ]
+        from rai.cli import _deferred_manuscript
+
+        assert _deferred_manuscript(project, store)[1] is False
+        plan = compute_refresh_plan(project, changed_only=True)
+        assert plan.manuscript_map == [] and not plan.deferred_manuscript_map
+    finally:
+        store.close()
+    manuscript.build_manuscript(project, say=lambda _: None, defer_model_only=True)
+    assert not json_path.exists()
+    store = Store(project)
+    try:
+        assert store.note(project.rel(json_path)) is None
+    finally:
+        store.close()
+
+    # Existing orphaned map (file present) + model-only reasons: deferred
+    # by both the builder and the plan, mirroring each other.
+    cards.write_json(json_path, {"argument_line": "stale"})
+    store = Store(project)
+    store.record_note(
+        project.rel(json_path),
+        "book_map",
+        {"project.md": cards.text_hash(project.project_text.strip())},
+        "opencode-go/old-summary-model",
+        artefact_prompt_version("book_map"),
+    )
+    store.close()
+    plan = compute_refresh_plan(project, changed_only=True)
+    assert plan.manuscript_map == [] and plan.deferred_manuscript_map is True
+    manuscript.build_manuscript(project, say=lambda _: None, defer_model_only=True)
+    assert json_path.exists()
 
 
 # Stable open-question ids -------------------------------------------------------
@@ -1584,7 +1650,11 @@ def test_refresh_defers_model_only_stale_until_all_stale(built):
     out = runner.invoke(app, ["--project", root, "refresh"])
     assert out.exit_code == 0, out.output
     assert "reading" in STAGES and "summarising" in STAGES
-    assert cards.stale_sources(project, built.store, defer_model_only=True) == []
+    _r, _d = cards.partition_model_only(
+        cards.stale_card_details(project, built.store),
+        cards.CARD_MODEL_CHANGED_REASON,
+    )
+    assert _r == []
     assert [s["cite_key"] for s in cards.stale_sources(project, built.store)] == [
         "writer2024"
     ]
@@ -1648,7 +1718,23 @@ def test_cards_notes_only_defers_model_only_notes(built):
     )
     assert out.exit_code == 0, out.output
     assert STAGES == ["summarising"]
-    assert cards.stale_project_notes(project, built.store, defer_model_only=True) == []
+    _r, _d = cards.partition_model_only(
+        cards.stale_project_note_details(project, built.store),
+        cards.PROJECT_NOTE_MODEL_CHANGED_REASON,
+    )
+    assert _r == []
+
+    # Changed-content notes still build under the plain (deferring) mode.
+    project.project_md.write_text(
+        "# T\n\n## Open questions\n- Is it flexible?\n- Another question?\n"
+    )
+    STAGES.clear()
+    out = CliRunner().invoke(
+        app,
+        ["--project", str(project.root), "cards", "--notes-only"],
+    )
+    assert out.exit_code == 0, out.output
+    assert STAGES == ["summarising"]
 
 
 def test_cards_plain_defers_and_all_clears(built):
@@ -1657,6 +1743,13 @@ def test_cards_plain_defers_and_all_clears(built):
     from rai.cli import app
 
     project = built.project
+    # A second carded source, so trailing-note deferral is observable.
+    (project.sources_local_dir / "second.md").write_text(SAMPLE)
+    (project.sources_local_dir / "second.md.yaml").write_text("cite_key: second2024\n")
+    ingest_local(project, say=lambda _: None)
+    cards.build_card(
+        project, built.store, built.store.source("second2024"), say=lambda _: None
+    )
     project.models.reading = "opencode-go/other-read-model"
     project.models.summarising = "opencode-go/other-summary-model"
     toml_path = project.root / "rai.toml"
@@ -1670,12 +1763,129 @@ def test_cards_plain_defers_and_all_clears(built):
     assert out.exit_code == 0, out.output
     assert STAGES == []
     assert "Deferred (stale only because the model changed)" in out.output
-    assert "rai cards --all" in out.output
+    assert "2 card(s)" in out.output and "rai cards --all" in out.output
+
+    # An explicit key builds that card; the other source's trailing note defers.
+    STAGES.clear()
+    out = CliRunner().invoke(
+        app, ["--project", str(project.root), "cards", "writer2024"]
+    )
+    assert out.exit_code == 0, out.output
+    assert "reading" in STAGES
+    assert "1 project note(s)" in out.output
+    assert "--notes-only --all" in out.output
+    _r, deferred_notes = cards.partition_model_only(
+        cards.stale_project_note_details(project, built.store),
+        cards.PROJECT_NOTE_MODEL_CHANGED_REASON,
+    )
+    assert [s["cite_key"] for s, _ in deferred_notes] == ["second2024"]
 
     out = CliRunner().invoke(app, ["--project", str(project.root), "cards", "--all"])
     assert out.exit_code == 0, out.output
     assert "reading" in STAGES
     assert cards.stale_sources(project, built.store) == []
+
+
+def test_refresh_rebuilds_notes_and_corpus_when_questions_change_while_cards_deferred(
+    built,
+):
+    from typer.testing import CliRunner
+
+    from rai.cli import app
+
+    project = built.project
+    project.models.summarising = "opencode-go/other-summary-model"
+    toml_path = project.root / "rai.toml"
+    toml_path.write_text(
+        toml_path.read_text()
+        + '\n[models]\nsummarising = "opencode-go/other-summary-model"\n',
+        encoding="utf-8",
+    )
+    project.project_md.write_text(
+        "# T\n\n## Open questions\n- Is it flexible?\n- New question?\n"
+    )
+    STAGES.clear()
+    out = CliRunner().invoke(
+        app, ["--project", str(project.root), "refresh", "--no-ingest"]
+    )
+    assert out.exit_code == 0, out.output
+    # Note + corpus map rebuild (summarising only); the card itself defers.
+    assert STAGES and set(STAGES) == {"summarising"}
+    _r, _d = cards.partition_model_only(
+        cards.stale_project_note_details(project, built.store),
+        cards.PROJECT_NOTE_MODEL_CHANGED_REASON,
+    )
+    assert _r == []
+    _r, _d = cards.partition_model_only(
+        cards.stale_card_details(project, built.store),
+        cards.CARD_MODEL_CHANGED_REASON,
+    )
+    assert [s["cite_key"] for s, _ in _d] == ["writer2024"]
+    store = Store(project)
+    try:
+        assert store.note(project.rel(project.corpus_dir / "map.json"))["model"] == (
+            "opencode-go/other-summary-model"
+        )
+    finally:
+        store.close()
+
+
+def test_refresh_gate_builds_corpus_map_when_inputs_rebuilt(built):
+    from typer.testing import CliRunner
+
+    from rai.cli import app
+
+    project = built.project
+    project.models.summarising = "opencode-go/other-summary-model"
+    toml_path = project.root / "rai.toml"
+    toml_path.write_text(
+        toml_path.read_text()
+        + '\n[models]\nsummarising = "opencode-go/other-summary-model"\n',
+        encoding="utf-8",
+    )
+    # Prompt-stale card (non-model) whose rebuild is combine-only; the
+    # corpus map's own reason is model-only before the pass.
+    _edit(built, "card_combine")
+    out = CliRunner().invoke(
+        app, ["--project", str(project.root), "refresh", "--dry-run"]
+    )
+    assert out.exit_code == 0, out.output
+    assert "Corpus map: yes" in out.output
+
+    STAGES.clear()
+    out = CliRunner().invoke(
+        app, ["--project", str(project.root), "refresh", "--no-ingest"]
+    )
+    assert out.exit_code == 0, out.output
+    assert "reading" not in STAGES
+    store = Store(project)
+    try:
+        assert store.note(project.rel(project.corpus_dir / "map.json"))["model"] == (
+            "opencode-go/other-summary-model"
+        )
+    finally:
+        store.close()
+
+
+def test_refresh_dry_run_counts_digests(built, monkeypatch):
+    from typer.testing import CliRunner
+
+    import rai.history_digest
+    from rai.cli import app
+
+    monkeypatch.setattr(
+        rai.history_digest,
+        "digest_candidates",
+        lambda project, quiet=None: [
+            {"session": "S1", "model_stale": False},
+            {"session": "S2", "model_stale": True},
+        ],
+    )
+    out = CliRunner().invoke(
+        app, ["--project", str(built.project.root), "refresh", "--dry-run"]
+    )
+    assert out.exit_code == 0, out.output
+    assert "Digests waiting: 2 (1 stale only because the model changed" in out.output
 
 
 def test_manuscript_cli_defers_bulk_but_not_explicit_file(project, scripted):
@@ -1734,13 +1944,19 @@ def test_format_refresh_plan_truth_table():
         RefreshPlan(digest_waiting=3, digest_deferred=3), changed_only=True
     )
     assert digest_deferred_only.startswith(
-        "Nothing to rebuild now except history digests"
+        "Nothing to rebuild now; deferred (stale only because the model changed)"
     )
-    assert "Digests waiting: 3 (3 stale only because the model changed" in (
-        digest_deferred_only
-    )
+    assert "3 digests (at most 20 written per run" in digest_deferred_only
     assert "rai refresh --all-stale" in digest_deferred_only
     assert "estimate below" not in digest_deferred_only
+    assert "Digests waiting" not in digest_deferred_only
+    mixed_deferred = format_refresh_plan(
+        RefreshPlan(deferred_cards=2, digest_waiting=2, digest_deferred=2),
+        changed_only=True,
+    )
+    assert mixed_deferred.startswith("Nothing to rebuild now; deferred")
+    assert "2 cards" in mixed_deferred and "2 digests (at most 20" in mixed_deferred
+    assert "Digests waiting" not in mixed_deferred
     full = format_refresh_plan(
         RefreshPlan(cards=[CardCost("k", ["card model changed"], 1, 0)])
     )
