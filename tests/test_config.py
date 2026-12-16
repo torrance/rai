@@ -232,6 +232,7 @@ def test_project_template_gitignores_local_env(project):
         ('[models]\nreading = "anthropic/x"\n', "unknown provider 'anthropic'"),
         ('[agents]\npeer = "local"\n', "must be provider/model"),
         ('[models]\nembedding = "opencode-go/e"\n', "must use ollama"),
+        ('[models]\nembedding = "commandcode/e"\n', "must use ollama"),
         ('[models]\nreading = "opencode-go/m#high"\n', "can't have a #variant"),
         ('[models]\nembedding = "ollama/e#low"\n', "can't have a #variant"),
         ('[agents]\ncritic = "opencode-go/m#"\n', "empty #variant"),
@@ -512,6 +513,40 @@ def test_doctor_reports_a_missing_opencode_key_once(project, fake_http):
     out = cli(project, "doctor").output
     assert out.count("OpenCode Go key set") == 1
     assert "OpenCode Go model list" not in out
+
+
+def test_doctor_reports_a_missing_commandcode_key_once(project, fake_http):
+    add_to_rai_toml(
+        project, '[models]\nreading = "commandcode/deepseek/deepseek-v4.1-flash"\n'
+    )
+    out = cli(project, "doctor").output
+    assert out.count("Command Code key set") == 1
+    assert "COMMANDCODE_API_KEY or CMD_API_KEY" in out
+    assert "Command Code model list" not in out
+
+
+def test_doctor_only_lists_commandcode_chat_models(project, monkeypatch, fake_http):
+    fake_http["/api/tags"] = {"models": [{"name": "qwen3-embedding:0.6b"}]}
+    fake_http["https://api.commandcode.ai/provider/v1/models"] = {
+        "data": [
+            {
+                "id": "deepseek/deepseek-v4.1-flash",
+                "supported_endpoints": ["/chat/completions", "/messages"],
+            },
+            {"id": "claude-sonnet-4-6", "supported_endpoints": ["/messages"]},
+        ]
+    }
+    add_to_rai_toml(
+        project,
+        "[models]\n"
+        'reading = "commandcode/deepseek/deepseek-v4.1-flash"\n'
+        'summarising = "commandcode/claude-sonnet-4-6"\n',
+    )
+    monkeypatch.setenv("COMMANDCODE_API_KEY", "test-key")
+    out = cli(project, "doctor").output
+    assert "ok   reading model commandcode/deepseek/deepseek-v4.1-flash" in out
+    assert "FIX  summarising model commandcode/claude-sonnet-4-6" in out
+    assert "/chat/completions" in out
 
 
 def test_doctor_accepts_an_ollama_model_named_without_its_latest_tag(

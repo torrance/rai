@@ -30,6 +30,8 @@ from .config import (
 OPENCODE_API_KEY_ENVS = ("OPENCODE_API_KEY", "OPENCODE_GO_API_KEY")
 OPENCODE_BASE_URL = "https://opencode.ai/inference"
 OPENCODE_GO_BASE_URL = f"{OPENCODE_BASE_URL}/go"
+COMMANDCODE_BASE_URL = "https://api.commandcode.ai/provider/v1"
+COMMANDCODE_API_KEY_ENVS = ("COMMANDCODE_API_KEY", "CMD_API_KEY")
 
 MODEL_LIST_TIMEOUT = httpx.Timeout(connect=10, read=15, write=10, pool=10)
 
@@ -47,13 +49,15 @@ class ProviderError(RuntimeError):
     """A provider is unknown, unconfigured, unreachable or unusable."""
 
 
-def opencode_key() -> str:
-    """The shared OpenCode Go/Console API key, from either documented name."""
-    for name in OPENCODE_API_KEY_ENVS:
-        value = os.environ.get(name, "").strip()
-        if value:
-            return value
-    return ""
+def _model_items(data: Any, label: str) -> list[Any]:
+    """The item list of an OpenAI-shaped model-list body."""
+    if isinstance(data, list):
+        return data
+    if isinstance(data, dict):
+        items = data.get("data") or data.get("models") or []
+        if isinstance(items, list):
+            return items
+    raise ProviderError(f"{label} returned an unexpected model list.")
 
 
 class Provider:
@@ -75,6 +79,17 @@ class Provider:
     key_envs: tuple[str, ...] = ()
 
     def api_key(self, project: Project | None = None) -> str:
+        """The first set key in ``key_envs``; ``""`` if this provider needs none."""
+        for name in self.key_envs:
+            value = os.environ.get(name, "").strip()
+            if value:
+                return value
+        if self.key_envs:
+            names = " or ".join(self.key_envs)
+            raise ProviderError(
+                f"{names} is not set, but {self.label} is configured. "
+                f"Add it to {env_hint(project)}."
+            )
         return ""
 
     def endpoint_id(self, project: Project) -> str:
@@ -99,6 +114,11 @@ class Provider:
             response = httpx.get(url, headers=headers, timeout=MODEL_LIST_TIMEOUT)
             response.raise_for_status()
             data = response.json()
+        except httpx.HTTPStatusError as exc:
+            status = exc.response.status_code if exc.response is not None else "?"
+            detail = exc.response.text[:200].strip() if exc.response is not None else ""
+            suffix = f": {detail}" if detail else ""
+            raise ProviderError(f"could not read {url}: HTTP {status}{suffix}") from exc
         except (httpx.HTTPError, ValueError) as exc:
             raise ProviderError(f"could not read {url}: {exc}") from exc
         return self._parse_models(data, url)
@@ -135,16 +155,6 @@ class _OpenCodeProvider(Provider):
     supports_chat = True
     key_envs = OPENCODE_API_KEY_ENVS
 
-    def api_key(self, project: Project | None = None) -> str:
-        key = opencode_key()
-        if key:
-            return key
-        names = " or ".join(self.key_envs)
-        raise ProviderError(
-            f"{names} is not set, but {self.label} is configured. "
-            f"Add it to {env_hint(project)}."
-        )
-
     def chat_url(self, project: Project) -> str:
         return f"{self.base_url}/openai/v1/chat/completions"
 
@@ -160,15 +170,9 @@ class _OpenCodeProvider(Provider):
         }
 
     def _parse_models(self, data: Any, url: str) -> set[str]:
-        if isinstance(data, list):
-            items = data
-        elif isinstance(data, dict):
-            items = data.get("data") or data.get("models") or []
-        else:
-            raise ProviderError(f"{self.label} returned an unexpected model list.")
         return {
             str(item["id"])
-            for item in items
+            for item in _model_items(data, self.label)
             if isinstance(item, dict) and item.get("id")
         }
 
@@ -183,6 +187,59 @@ class OpenCodeConsoleProvider(_OpenCodeProvider):
     name = "opencode"
     label = "OpenCode Console"
     base_url = OPENCODE_BASE_URL
+
+
+class CommandCodeProvider(Provider):
+    """Command Code's subscription Provider API (chat models only).
+
+    Only the OpenAI-compatible subset is supported: models whose catalog
+    entry serves ``/chat/completions``. Claude models serve Anthropic's
+    ``/messages`` only and are filtered out of the model list, so
+    ``rai doctor`` flags them instead of false-greening them. Every
+    request carries ``x-cmd-zdr: 1``: Command Code routes it only to
+    zero-retention upstreams, and fails the request (422) rather than
+    falling back when none has capacity.
+    """
+
+    name = "commandcode"
+    label = "Command Code"
+    supports_chat = True
+    key_envs = COMMANDCODE_API_KEY_ENVS
+    base_url = COMMANDCODE_BASE_URL
+
+    def chat_url(self, project: Project) -> str:
+        return f"{self.base_url}/chat/completions"
+
+    def models_url(self, project: Project) -> str:
+        return f"{self.base_url}/models"
+
+    def headers(self, project: Project, stage: str) -> dict[str, str]:
+        return {
+            "Authorization": f"Bearer {self.api_key(project)}",
+            "User-Agent": "rai/0.1",
+            "x-cmd-zdr": "1",
+        }
+
+    def _parse_models(self, data: Any, url: str) -> set[str]:
+        models = set()
+        for item in _model_items(data, self.label):
+            if not isinstance(item, dict) or not item.get("id"):
+                continue
+            endpoints = item.get("supported_endpoints")
+            if isinstance(endpoints, list) and not any(
+                str(endpoint).endswith("/chat/completions") for endpoint in endpoints
+            ):
+                continue
+            models.add(str(item["id"]))
+        return models
+
+    def missing_model_hint(self, stage: str, ref: ModelRef, available: set[str]) -> str:
+        return (
+            "check the model ID and your plan's allowance; rai lists only "
+            "models serving /chat/completions (Claude models serve "
+            "/messages only and are not supported for rai's own stages), "
+            "and the list cannot show which models your plan includes"
+        )
 
 
 class OllamaProvider(Provider):
@@ -265,7 +322,12 @@ class OllamaProvider(Provider):
 
 PROVIDERS: dict[str, Provider] = {
     provider.name: provider
-    for provider in (OpenCodeGoProvider(), OpenCodeConsoleProvider(), OllamaProvider())
+    for provider in (
+        OpenCodeGoProvider(),
+        OpenCodeConsoleProvider(),
+        CommandCodeProvider(),
+        OllamaProvider(),
+    )
 }
 
 

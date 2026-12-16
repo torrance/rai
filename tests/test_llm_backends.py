@@ -12,7 +12,14 @@ import pytest
 
 from rai import embed, llm
 from rai.config import parse_ref
-from rai.providers import OPENCODE_BASE_URL, OPENCODE_GO_BASE_URL, opencode_key
+from rai.providers import (
+    COMMANDCODE_BASE_URL,
+    OPENCODE_BASE_URL,
+    OPENCODE_GO_BASE_URL,
+    CommandCodeProvider,
+    ProviderError,
+    provider_for,
+)
 
 
 class Response:
@@ -400,12 +407,19 @@ def test_map_model_calls_can_cancel_pending_on_error(project, monkeypatch):
     assert all(future.cancelled() for future in pools[0].futures[1:])
 
 
-def test_opencode_key_accepts_either_environment_name(monkeypatch):
+def test_provider_key_accepts_either_environment_name(monkeypatch):
+    provider = provider_for(parse_ref("opencode-go/model"))
     monkeypatch.delenv("OPENCODE_API_KEY", raising=False)
     monkeypatch.setenv("OPENCODE_GO_API_KEY", "fallback-key")
-    assert opencode_key() == "fallback-key"
+    assert provider.api_key() == "fallback-key"
     monkeypatch.setenv("OPENCODE_API_KEY", "primary-key")
-    assert opencode_key() == "primary-key"
+    assert provider.api_key() == "primary-key"
+    monkeypatch.delenv("OPENCODE_API_KEY", raising=False)
+    monkeypatch.delenv("OPENCODE_GO_API_KEY", raising=False)
+    with pytest.raises(ProviderError, match="OPENCODE_API_KEY or OPENCODE_GO_API_KEY"):
+        provider.api_key()
+    # A provider with no key envs needs no key.
+    assert provider_for(parse_ref("ollama/model")).api_key() == ""
 
 
 def test_stage_without_a_key_fails_clearly(project, monkeypatch):
@@ -467,6 +481,98 @@ def test_chat_posts_to_the_console_endpoint_with_the_same_key(project, monkeypat
     assert captured["url"] == f"{OPENCODE_BASE_URL}/openai/v1/chat/completions"
     assert captured["headers"]["Authorization"] == "Bearer test-key"
     assert captured["headers"]["x-opencode-session"].startswith("ses_rai_")
+
+
+def test_chat_posts_to_the_commandcode_endpoint_with_zdr(project, monkeypatch):
+    project.models.reading = "commandcode/deepseek/deepseek-v4.1-flash"
+    monkeypatch.setenv("COMMANDCODE_API_KEY", "test-key")
+    captured: dict = {}
+
+    class Client:
+        def __init__(self, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def post(self, url, json, headers):
+            captured.update(url=url, json=json, headers=headers)
+            return opencode_reply("ok")
+
+    monkeypatch.setattr("rai.llm.httpx.Client", Client)
+    assert llm.chat(project, "s", "u", stage="reading") == "ok"
+    assert captured["url"] == f"{COMMANDCODE_BASE_URL}/chat/completions"
+    assert captured["json"]["model"] == "deepseek/deepseek-v4.1-flash"
+    assert captured["headers"]["Authorization"] == "Bearer test-key"
+    assert captured["headers"]["x-cmd-zdr"] == "1"
+    assert "x-opencode-session" not in captured["headers"]
+
+
+def test_commandcode_key_accepts_the_cmd_alias(monkeypatch):
+    provider = provider_for(parse_ref("commandcode/deepseek/deepseek-v4.1-flash"))
+    monkeypatch.delenv("COMMANDCODE_API_KEY", raising=False)
+    monkeypatch.setenv("CMD_API_KEY", "alias-key")
+    assert provider.api_key() == "alias-key"
+    monkeypatch.delenv("CMD_API_KEY", raising=False)
+    with pytest.raises(ProviderError, match="COMMANDCODE_API_KEY or CMD_API_KEY"):
+        provider.api_key()
+
+
+def test_commandcode_key_never_uses_the_opencode_key(monkeypatch):
+    # The old _OpenCodeProvider.api_key read only OPENCODE_* vars; a
+    # Command Code provider must never fall back to them.
+    provider = provider_for(parse_ref("commandcode/deepseek/deepseek-v4.1-flash"))
+    monkeypatch.setenv("OPENCODE_API_KEY", "opencode-key")
+    monkeypatch.delenv("COMMANDCODE_API_KEY", raising=False)
+    monkeypatch.delenv("CMD_API_KEY", raising=False)
+    with pytest.raises(ProviderError, match="COMMANDCODE_API_KEY or CMD_API_KEY"):
+        provider.api_key()
+
+
+def test_commandcode_model_list_keeps_only_chat_completions_models():
+    provider = CommandCodeProvider()
+    data = {
+        "data": [
+            {
+                "id": "deepseek/deepseek-v4.1-flash",
+                "supported_endpoints": ["/chat/completions", "/messages"],
+            },
+            {"id": "claude-sonnet-4-6", "supported_endpoints": ["/messages"]},
+            {"id": "no-endpoints-listed"},
+            {"id": "empty-endpoints", "supported_endpoints": []},
+            {"no_id": True},
+        ]
+    }
+    assert provider._parse_models(data, "https://example.invalid/models") == {
+        "deepseek/deepseek-v4.1-flash",
+        "no-endpoints-listed",
+    }
+
+
+def test_list_models_reports_the_http_status_and_body(project, monkeypatch):
+    monkeypatch.setenv("COMMANDCODE_API_KEY", "test-key")
+    request = httpx.Request("GET", "https://api.commandcode.ai/provider/v1/models")
+    response = httpx.Response(
+        403, text='{"error": {"code": "upgrade_required"}}', request=request
+    )
+
+    captured: dict = {}
+
+    def get(url, **kwargs):
+        captured.update(url=url, headers=kwargs.get("headers"))
+        response.raise_for_status()
+        return response  # pragma: no cover - raise_for_status always raises
+
+    monkeypatch.setattr("rai.providers.httpx.get", get)
+    provider = provider_for(parse_ref("commandcode/some-model"))
+    with pytest.raises(ProviderError, match="HTTP 403.*upgrade_required"):
+        provider.list_models(project)
+    assert captured["url"] == f"{COMMANDCODE_BASE_URL}/models"
+    assert captured["headers"]["Authorization"] == "Bearer test-key"
+    assert captured["headers"]["x-cmd-zdr"] == "1"
 
 
 def test_chat_posts_to_ollama_without_authorization(project, monkeypatch):

@@ -79,7 +79,12 @@ def _hermetic_config(request, monkeypatch, tmp_path):
             monkeypatch.setattr("rai.config.default_project", test_defaults)
             monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg-config"))
             monkeypatch.delenv("RAI_OLLAMA_HOST", raising=False)
-            for name in ("OPENCODE_API_KEY", "OPENCODE_GO_API_KEY"):
+            for name in (
+                "OPENCODE_API_KEY",
+                "OPENCODE_GO_API_KEY",
+                "COMMANDCODE_API_KEY",
+                "CMD_API_KEY",
+            ):
                 monkeypatch.delenv(name, raising=False)
             # No fast test runs the real `opencode`, whatever is installed here;
             # a test that wants sessions fakes the binary.
