@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 import sqlite3
 from typing import Any
@@ -16,8 +17,11 @@ from .output import (
     MAX_TOOL_OUTPUT_BYTES,
     MAX_TOOL_OUTPUT_TOKENS,
     clip_tool_text,
+    next_call,
 )
 from .store import VEC_K_MAX, Store, authors_list, citation, loc_label
+
+log = logging.getLogger(__name__)
 
 RRF_K = 60
 CANDIDATES = 50
@@ -136,6 +140,8 @@ def search_with_status(
     limit: int = 8,
     sources: list[str] | tuple[str, ...] | None = None,
     per_source_limit: int = 0,
+    *,
+    offset: int = 0,
 ) -> tuple[list[dict[str, Any]], str, str]:
     """``search``, why it was degraded, and the warning to report ("" if none).
 
@@ -149,6 +155,7 @@ def search_with_status(
     )
     source_ids = _resolve_sources(store, sources)
     per_source_limit = max(0, per_source_limit)
+    offset = max(0, int(offset or 0))
     pool = max(CANDIDATES, limit * 10) if per_source_limit else CANDIDATES
     exact = bool(source_ids) or kind == "card" or per_source_limit > 0
     vector_pool = None if per_source_limit else pool
@@ -178,10 +185,17 @@ def search_with_status(
     ranked = sorted(scores, key=scores.get, reverse=True)
     results = []
     per_source: dict[int, int] = {}
+    accepted = 0
     for cid in ranked:
         chunk = store.conn.execute("SELECT * FROM chunks WHERE id=?", (cid,)).fetchone()
         source_id = chunk["source_id"]
         if per_source_limit and per_source.get(source_id, 0) >= per_source_limit:
+            continue
+        accepted += 1
+        if accepted <= offset:
+            # Skipped hits still count toward per_source_limit, in rank
+            # order, but build no snippet and look up no source.
+            per_source[source_id] = per_source.get(source_id, 0) + 1
             continue
         source = store.source(source_id)
         words = chunk["text"].split()
@@ -517,16 +531,25 @@ def widen(
 
 
 def format_blocks(
-    blocks: list[sqlite3.Row], max_tokens: int
-) -> tuple[str, list[sqlite3.Row], bool, str]:
+    blocks: list[sqlite3.Row],
+    max_tokens: int,
+    *,
+    max_bytes: int = MAX_TOOL_OUTPUT_BYTES,
+) -> tuple[str, list[sqlite3.Row], bool, int | None]:
+    """Render blocks to budget; return the first unshown block's seq.
+
+    A block that does not fit mid-page is deferred (it starts the next
+    page). A first block that alone exceeds the budget is clip-consumed
+    (its tail is lost) so paging always makes progress.
+    """
     out: list[str] = []
     shown: list[sqlite3.Row] = []
     used = 0
     used_bytes = 0
     truncated = False
-    resume_at = ""
+    next_seq: int | None = None
     last_marker = None
-    for b in blocks:
+    for index, b in enumerate(blocks):
         marker = loc_label([b])
         line = ("## " if b["kind"] == "heading" else "") + b["text"]
         if marker and marker != last_marker:
@@ -535,16 +558,31 @@ def format_blocks(
         line_bytes = len(line.encode("utf-8")) + (2 if out else 0)
         if (
             used + estimate_tokens(line) > max_tokens
-            or used_bytes + line_bytes > MAX_TOOL_OUTPUT_BYTES
+            or used_bytes + line_bytes > max_bytes
         ):
             truncated = True
-            resume_at = marker or f"seq:{b['seq']}"
+            if not shown:
+                budget = min(max_bytes, max(512, max_tokens * 4))
+                clipped, _omitted = clip_tool_text(
+                    line,
+                    limit_bytes=budget,
+                    hint="Ask for a narrower range.",
+                )
+                out.append(clipped)
+                shown.append(b)
+                next_seq = blocks[index + 1]["seq"] if index + 1 < len(blocks) else None
+            else:
+                next_seq = b["seq"]
             break
         used += estimate_tokens(line)
         used_bytes += line_bytes
         out.append(line)
         shown.append(b)
-    return "\n\n".join(out), shown, truncated, resume_at
+    return "\n\n".join(out), shown, truncated, next_seq
+
+
+def is_toc(loc: str) -> bool:
+    return (loc or "").strip().casefold() == "toc"
 
 
 def outline(
@@ -605,21 +643,6 @@ def outline(
         {key: heading[key] for key in ("level", "title", "location", "seq")}
         for heading in selected
     ]
-    if selected:
-        text = "\n".join(
-            f"{'  ' * (h['level'] - 1)}- {h['title']} ({h['location']})"
-            for h in selected
-        )
-    elif all_headings:
-        text = (
-            "The outline is too large to show. Ask for a specific chapter or "
-            "heading, or use read_location with a page/seq location."
-        )
-    else:
-        text = (
-            "No headings were extracted for this source. Use page, paragraph or "
-            "seq: locations instead."
-        )
     truncated = len(selected) < len(all_headings)
     result: dict[str, Any] = {
         "source_id": source["id"],
@@ -629,8 +652,20 @@ def outline(
         "headings": headings,
         "total_headings": len(all_headings),
         "truncated": truncated,
-        "text": text,
     }
+    # `headings` already carries every selected heading; a rendered `text`
+    # duplicate would only repeat it. Keep `text` only where it is the
+    # sole explanation (nothing selected / no headings at all).
+    if not selected and all_headings:
+        result["text"] = (
+            "The outline is too large to show. Ask for a specific chapter or "
+            "heading, or use read_location with a page/seq location."
+        )
+    elif not selected:
+        result["text"] = (
+            "No headings were extracted for this source. Use page, paragraph or "
+            "seq: locations instead."
+        )
 
     def add_resume() -> None:
         selected_seqs = {h["seq"] for h in result["headings"]}
@@ -644,9 +679,8 @@ def outline(
             "or use read_location with a page/seq location."
         )
         add_resume()
-    # The structured headings and the formatted text duplicate each other.
-    # Drop the text when the combined result would exceed the tool budget, and
-    # trim headings only as a last resort. Keep room for the ToolResult envelope.
+    # Keep room for the ToolResult envelope: drop the explanation text,
+    # then trim headings from the tail as a last resort.
     data_budget = MAX_TOOL_OUTPUT_BYTES - 2_000
     if len(json.dumps(result, ensure_ascii=False).encode("utf-8")) > data_budget:
         result.pop("text", None)
@@ -673,11 +707,13 @@ def read_location(
     loc: str,
     radius: int = 2,
     max_tokens: int = 8000,
+    *,
+    max_bytes: int = MAX_TOOL_OUTPUT_BYTES,
 ) -> dict[str, Any]:
     source = store.source(source_ref)
     if source is None:
         return {"error": f"No source matches {source_ref!r}."}
-    if (loc or "").strip().casefold() == "toc":
+    if is_toc(loc):
         return outline(
             store, source_ref, max_tokens=min(max_tokens, MAX_TOOL_OUTPUT_TOKENS)
         )
@@ -695,35 +731,46 @@ def read_location(
         if examples:
             hint += f" Some headings: {examples}."
         return {"error": hint}
-    first, last = widen(store, source["id"], *span, radius=radius)
+    # Resuming a seq: range at radius 0 must not widen: widen() expands a
+    # bare seq: to its whole PDF page, which would repeat the same text.
+    if radius == 0 and (loc or "").strip().startswith("seq:"):
+        first, last = span
+    else:
+        first, last = widen(store, source["id"], *span, radius=radius)
     blocks = store.blocks(source["id"], first, last)
     max_tokens = min(max_tokens, MAX_TOOL_OUTPUT_TOKENS)
-    text, shown, truncated, resume_at = format_blocks(blocks, max_tokens)
+    # Reserve room for citation/title/range/resume_at/next plus the
+    # ToolResult envelope, so no post-hoc clipping is ever needed (which
+    # would corrupt the cursor: next_seq is computed from shown blocks).
+    text_bytes = max_bytes - 3_500
+    text, shown, truncated, next_seq = format_blocks(
+        blocks, max_tokens, max_bytes=text_bytes
+    )
     result: dict[str, Any] = {
-        "citation": citation(source, loc_label(shown)),
+        "citation": citation(source, loc_label(shown))[:300],
         "source_id": source["id"],
-        "title": source["title"],
+        "title": str(source["title"] or "")[:200],
         "range": f"seq:{blocks[0]['seq']}-{shown[-1]['seq']}" if shown else "",
         "truncated": truncated,
         "text": text,
     }
-    if truncated:
-        result["next"] = "Ask for a narrower page or paragraph range."
-        if resume_at:
-            result["resume_at"] = resume_at
-    # format_blocks bounds the text alone; the citation, title and resume fields
-    # add a little more. Clip only if the whole result crosses the budget.
-    size = len(json.dumps(result, ensure_ascii=False).encode("utf-8"))
-    if size > MAX_TOOL_OUTPUT_BYTES:
-        overflow = size - MAX_TOOL_OUTPUT_BYTES + 500
-        budget = max(512, len(result["text"].encode("utf-8")) - overflow)
-        result["text"], _omitted = clip_tool_text(
-            result["text"],
-            limit_bytes=budget,
-            hint="Ask for a narrower page or paragraph range.",
+    if truncated and next_seq is not None:
+        resume_at = f"seq:{next_seq}-{blocks[-1]['seq']}"
+        result["resume_at"] = resume_at
+        result["next"] = next_call(
+            "read_location",
+            source=str(source["cite_key"] or source_ref),
+            location=resume_at,
+            radius=0,
+            max_tokens=max_tokens,
+            fallback=f"Call read_location with location={resume_at}, radius=0.",
         )
-        result["truncated"] = True
-        result["next"] = "Ask for a narrower page or paragraph range."
-        if resume_at:
-            result["resume_at"] = resume_at
+    size = len(json.dumps(result, ensure_ascii=False).encode("utf-8"))
+    if size > max_bytes:
+        log.warning(
+            "read_location result for %s is %s bytes, above %s budget",
+            source["cite_key"],
+            size,
+            max_bytes,
+        )
     return result

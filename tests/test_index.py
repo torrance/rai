@@ -235,8 +235,9 @@ def test_read_location_toc_returns_the_heading_outline(project):
     assert toc["range"] == "toc" and toc["cite_key"] == "b"
     assert [h["level"] for h in toc["headings"]] == [1, 2, 3]
     assert [h["location"] for h in toc["headings"]] == ["p. i", "p. 1", "p. 2"]
-    assert "  - Chapter 1 (p. 1)" in toc["text"]
+    assert "text" not in toc
     assert read_location(store, source_id, "TOC")["headings"] == toc["headings"]
+    assert read_location(store, source_id, "TOC ")["headings"] == toc["headings"]
     store.close()
 
 
@@ -529,9 +530,8 @@ def test_outline_is_bounded_and_reports_what_it_hid(project):
         data=toc,
     )
     assert tool_result_bytes(wrapped) <= MAX_TOOL_OUTPUT_BYTES
-    # The text would duplicate every heading; it is dropped when it would not fit.
-    if "text" in toc:
-        assert all(f"Chapter {h['seq']}" in toc["text"] for h in toc["headings"])
+    # The rendered text duplicate is omitted entirely when headings are shown.
+    assert "text" not in toc
     store.close()
 
 
@@ -579,9 +579,184 @@ def test_read_location_handles_a_first_block_bigger_than_the_budget(project):
     store.conn.commit()
     read = read_location(store, source_id, "seq:0", radius=0, max_tokens=1)
     assert read["truncated"] is True
-    assert read["text"] == ""
-    assert read["range"] == ""
-    assert read["resume_at"] == "para 1"
+    # First block is clip-consumed: partial text, no cursor past it (it was
+    # the last block, so there is nothing to resume).
+    assert read["text"].startswith("[para 1]")
+    assert "truncated" in read["text"]
+    assert len(read["text"].encode("utf-8")) <= 512
+    assert read["range"] == "seq:0-0"
+    assert "resume_at" not in read and "next" not in read
+    store.close()
+
+
+def _block_source(store, key, cite_key, rows, title="T"):
+    cur = store.conn.execute(
+        "INSERT INTO sources(key, title, cite_key) VALUES(?, ?, ?)",
+        (key, title, cite_key),
+    )
+    source_id = cur.lastrowid
+    store.conn.executemany(
+        "INSERT INTO blocks(source_id, seq, kind, text, para, page_index, page_label) "
+        "VALUES(?, ?, 'paragraph', ?, ?, ?, ?)",
+        [(source_id, *row) for row in rows],
+    )
+    store.conn.commit()
+    return source_id
+
+
+def test_read_location_pdf_resume_pages_partition_the_page(project):
+    store = Store(project)
+    rows = [(seq, f"Block {seq} " + "x" * 300, seq + 1, 0, "1") for seq in range(10)]
+    source_id = _block_source(store, "local:pdfpage", "pdfpage", rows)
+    pages = []
+    result = read_location(store, source_id, "p. 1", radius=0, max_tokens=100)
+    while True:
+        pages.append(result)
+        if not result["truncated"]:
+            break
+        assert result["resume_at"].startswith("seq:")
+        result = read_location(
+            store, source_id, result["resume_at"], radius=0, max_tokens=100
+        )
+        assert len(pages) <= 12
+    ranges = [tuple(map(int, p["range"][4:].split("-"))) for p in pages]
+    assert ranges[0][0] == 0 and ranges[-1][1] == 9
+    for (_, prev_end), (next_start, _) in zip(ranges, ranges[1:], strict=False):
+        assert next_start == prev_end + 1
+    joined = "".join(p["text"] for p in pages)
+    for seq in range(10):
+        assert joined.count(f"Block {seq} x") == 1
+    store.close()
+
+
+def test_read_location_oversized_mid_page_block_is_deferred(project):
+    store = Store(project)
+    rows = [
+        (0, "small zero", 1, None, None),
+        (1, "y" * 5_000, 2, None, None),
+        (2, "small two", 3, None, None),
+    ]
+    source_id = _block_source(store, "local:defer", "defer", rows)
+    first = read_location(store, source_id, "paras 1-3", radius=0, max_tokens=10)
+    assert "small zero" in first["text"] and "yyyy" not in first["text"]
+    assert first["resume_at"] == "seq:1-2"
+    # The deferred block now starts a page: it is clip-consumed there.
+    second = read_location(
+        store, source_id, first["resume_at"], radius=0, max_tokens=10
+    )
+    assert second["text"].startswith("[para 2]")
+    assert second["truncated"] is True
+    assert second["resume_at"] == "seq:2-2"
+    third = read_location(
+        store, source_id, second["resume_at"], radius=0, max_tokens=10
+    )
+    assert "small two" in third["text"] and third["truncated"] is False
+    # Deferred last block still produces a cursor.
+    only = read_location(store, source_id, "paras 1-2", radius=0, max_tokens=10)
+    assert only["resume_at"] == "seq:1-1"
+    store.close()
+
+
+def test_read_location_seq_radius_zero_skips_widen_radius_one_does_not(project):
+    store = Store(project)
+    rows = [
+        (seq, f"Block {seq}", seq + 1, 0 if seq < 5 else 1, "1" if seq < 5 else "2")
+        for seq in range(10)
+    ]
+    source_id = _block_source(store, "local:wid", "wid", rows)
+    narrow = read_location(store, source_id, "seq:0", radius=0, max_tokens=9000)
+    assert "Block 0" in narrow["text"] and "Block 1" not in narrow["text"]
+    wide = read_location(store, source_id, "seq:0", radius=1, max_tokens=6)
+    assert wide["truncated"] is True
+    assert wide["resume_at"].endswith("-9")
+    store.close()
+
+
+def test_read_location_maximal_cjk_title_and_citation_fit_max_bytes(project):
+    store = Store(project)
+    source_id = _block_source(
+        store,
+        "local:cjk",
+        "k" * 400,
+        [(0, "x" * 30_000, 1, None, None)],
+        title="題" * 500,
+    )
+    result = read_location(
+        store, source_id, "seq:0", radius=0, max_tokens=9000, max_bytes=20_000
+    )
+    assert len(result["title"]) == 200
+    assert len(result["citation"]) == 300
+    assert result["truncated"] is True
+    assert "resume_at" not in result
+    assert len(json.dumps(result, ensure_ascii=False).encode("utf-8")) <= 20_000
+    wrapped = ToolResult(
+        provenance=primary_excerpt_provenance(source_key="local:cjk"), data=result
+    )
+    assert tool_result_bytes(wrapped) <= 20_000
+    store.close()
+
+
+def test_search_offset_pages_partition_ranked_results(project, fake_ollama):
+    filler = "\n\n".join(
+        f"Paragraph {n} about quokkas. " + "quokka marsupial island " * 120
+        for n in range(30)
+    )
+    (project.sources_local_dir / "quokka.md").write_text(filler)
+    (project.sources_local_dir / "quokka.md.yaml").write_text(
+        "title: Quokkas\nauthors: [A. Writer]\nyear: 2024\ncite_key: quokka2024\n"
+    )
+    ingest_local(project, say=lambda _: None)
+    store = Store(project)
+    full, _, _ = search_with_status(store, "quokka", limit=10)
+    assert len(full) >= 6
+    page1, _, _ = search_with_status(store, "quokka", limit=5)
+    page2, _, _ = search_with_status(store, "quokka", limit=5, offset=5)
+
+    def keys(hits):
+        return [(h["cite_key"], h["location"]) for h in hits]
+
+    assert keys(page1) == keys(full[:5])
+    assert keys(page2) == keys(full[5:10])
+    # Sweep mode: consecutive pages at the same limit partition one sweep
+    # call (two sources interleaved by per_source_limit=1).
+    (project.sources_local_dir / "quokka2.md").write_text(filler)
+    (project.sources_local_dir / "quokka2.md.yaml").write_text(
+        "title: More Quokkas\nauthors: [B. Writer]\nyear: 2025\ncite_key: quokka2025\n"
+    )
+    ingest_local(project, say=lambda _: None)
+    store.close()
+    store = Store(project)
+    sweep_all, _, _ = search_with_status(
+        store, "quokka", limit=4, per_source_limit=1, offset=0
+    )
+    sweep1, _, _ = search_with_status(
+        store, "quokka", limit=2, per_source_limit=1, offset=0
+    )
+    sweep2, _, _ = search_with_status(
+        store, "quokka", limit=2, per_source_limit=1, offset=2
+    )
+    assert keys(sweep1 + sweep2) == keys(sweep_all)
+    assert not (set(keys(sweep1)) & set(keys(sweep2)))
+    store.close()
+
+
+def test_read_location_oversized_first_heading_block_is_clipped(project):
+    store = Store(project)
+    cur = store.conn.execute(
+        "INSERT INTO sources(key, title, cite_key) VALUES('local:bigh', 'H', 'bigh')"
+    )
+    source_id = cur.lastrowid
+    store.conn.execute(
+        "INSERT INTO blocks(source_id, seq, kind, text, anchor) "
+        "VALUES(?, 0, 'heading', ?, 'Big Heading')",
+        (source_id, "H" * 100_000),
+    )
+    store.conn.commit()
+    read = read_location(store, source_id, "seq:0", radius=0, max_tokens=1)
+    assert read["truncated"] is True
+    assert read["text"].startswith("[section 'Big Heading'] ## HHH")
+    assert len(read["text"].encode("utf-8")) <= 512
+    assert "resume_at" not in read and "next" not in read
     store.close()
 
 
