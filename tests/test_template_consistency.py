@@ -548,6 +548,30 @@ def test_agents_get_history_tools_and_memory_rules(project):
     assert retired in result.retired_kept and path.exists()
 
 
+def test_context_hygiene_section_is_present_bounded_and_pointed_to():
+    agents = (TEMPLATE_DIR / "AGENTS.md").read_text()
+    before = agents.index("## Before you write")
+    hygiene = agents.index("## Context hygiene")
+    provenance = agents.index("## Provenance and epistemic boundaries")
+    assert before < hygiene < provenance
+    section = agents[hygiene:provenance]
+    assert len(section.split()) <= 180
+    assert "resent on every later model call" in flat(section)
+    critic = flat((AGENTS / "critic.md").read_text()).lower()
+    assert "see context hygiene in the house rules" in critic
+    peer = flat((AGENTS / "peer.md").read_text()).lower()
+    assert "context hygiene in the house rules governs how much to load" in peer
+
+
+def test_check_claims_body_has_the_bounded_unsupported_rule():
+    body = (COMMANDS / "check-claims.md").read_text()
+    assert frontmatter(COMMANDS / "check-claims.md")["agent"] == "peer"
+    text = flat(body).lower()
+    assert "first three pages" in text
+    assert "leave the claim unchecked" in text
+    assert "verify_quote" in text
+
+
 def test_the_old_craft_guidance_is_back():
     peer = flat((AGENTS / "peer.md").read_text())
     for phrase in (

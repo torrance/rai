@@ -60,8 +60,9 @@ INSTRUCTIONS = """\
 rai gives you this project's library, the writer's records, and the full history of
 earlier conversations. Structured results carry provenance: origin, epistemic_status
 and voice.
-- OpenCode cuts tool results near 50k bytes. When a result says it was truncated,
-  ask for a narrower page, section, chapter or turn.
+- rai pages large read results (about 20 KB per page) and gives an exact `next`
+  call. Results are resent on every later call, so keep reads narrow and
+  follow `next` only if you need it.
 - Maps point, sources prove. Cards, maps, digests and summaries are a model's
   reading or summary, not the writer's own map or knowledge. They are
   orientation only.
@@ -247,11 +248,12 @@ def make_server(project: Project) -> FastMCP:
 
         kind="text" (default) searches passages; kind="card" searches source
         cards, which is the quick way to find which sources are about a topic.
-        limit caps results (at most 20). sources restricts the search to those
-        cite keys or numeric source ids (omit for the whole library); an unknown
-        key returns an error inside data. per_source_limit caps hits per source
-        (0 = no cap); use 2 for a library-wide sweep so one long book does not
-        fill the results.
+        `limit` at most 10; `offset` pages the ranked results; fewer hits than
+        `limit` means the ranked results are exhausted. sources restricts the
+        search to those cite keys or numeric source ids (omit for the whole
+        library); an unknown key returns an error inside data. per_source_limit
+        caps hits per source (0 = no cap); use 2 for a library-wide sweep so
+        one long book does not fill the results.
 
         Snippets are cut to about 150 words; call read_location or deep_read
         around hits before summarising or quoting. Wrapped in a ToolResult
@@ -361,7 +363,9 @@ def make_server(project: Project) -> FastMCP:
         results, e.g. "p. 79", "pp. 79-81", "ch. 4 para 12", "paras 3-7",
         "seq:120", or a heading's words. Use location="toc" for the source's
         full heading outline with locations. radius widens by pages (PDF) or
-        paragraphs. Wrapped in a ToolResult envelope.
+        paragraphs. `max_tokens` defaults to 2500, at most 4000; a truncated
+        result gives `resume_at` and a `next` call; `toc` returns up to 4000
+        tokens of headings. Wrapped in a ToolResult envelope.
         """
         s = store()
         try:
@@ -505,7 +509,8 @@ def make_server(project: Project) -> FastMCP:
     def read_card(cite_key: str, part: str = "both", char_offset: int = 0) -> str:
         """A source's general card and/or project note. part: general|project|both.
 
-        Long cards are paged: follow the footer's exact call to continue.
+        `char_offset` pages the text; follow the footer's call only if you
+        need the rest.
         """
         s = store()
         try:
@@ -602,7 +607,8 @@ def make_server(project: Project) -> FastMCP:
         dismissed or possible_match, and candidate=C9 for one full record) |
         annotations (source= filters by cite key) | pairings (library sources
         cited together in claims or reports). limit= caps sources and candidates
-        and says how many were left out.
+        and says how many were left out. `char_offset` pages the text; follow
+        the footer's call only if you need the rest.
 
         corpus_map, manuscript_map and chapter_note are written by a model. They
         are orientation, not the writer's words or knowledge. Do not attribute
@@ -638,7 +644,7 @@ def make_server(project: Project) -> FastMCP:
         "pending" means no digest covers its turns yet. Use this for questions like
         "when did we ..." or "what did we do last week", then read_history to read one.
 
-        since, until: dates as YYYY-MM-DD, inclusive. limit: default 20, at most 100.
+        since, until: dates as YYYY-MM-DD, inclusive. limit: default 20, at most 50.
         """
         from .history_index import list_sessions as history_list_sessions
 
@@ -705,7 +711,7 @@ def make_server(project: Project) -> FastMCP:
           "peer", "critic" or "tool".
         since, until: dates as YYYY-MM-DD, inclusive.
         session: one session only, e.g. "S14".
-        limit: at most 20 (default 8).
+        limit: at most 10 (default 8).
         """
         from .history_index import search_history as history_search
 
@@ -742,7 +748,7 @@ def make_server(project: Project) -> FastMCP:
         and tool turns are bounded records.
 
         session: e.g. "S14" (from list_sessions or a search hit).
-        from_turn, to_turn: inclusive turn numbers; at most 40 turns per call.
+        from_turn, to_turn: inclusive turn numbers; at most 20 turns per call.
         Omit both to get the session's digest (a model's summary), its first 20 turns,
         total_turns and last_turn; to read the end of a session, pass
         from_turn=last_turn-9.
@@ -1057,8 +1063,9 @@ def make_server(project: Project) -> FastMCP:
     ) -> dict[str, Any]:
         """Read one section of a long candidate by (part of) its heading.
 
-        A section too large to return whole is clipped, with truncated and a
-        next step; ask for a narrower heading.
+        A section too large for one page is paged by blocks: `offset` pages
+        the section, and a truncated page gives `next_offset` and an exact
+        `next` call.
         """
         res = cand.read_candidate_section(
             project,

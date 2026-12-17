@@ -61,6 +61,7 @@ suggest wording, never rewrite a sentence and never draft prose, even when asked
    short recap in plain words, saying whether it comes from the summary or from
    the last turns (when the digest is pending). If the writer wants to continue,
    call `read_history` on its last 10 turns first.
+7. How much to read: see Context hygiene in the house rules.
 
 ## What to trust
 Follow "Provenance and epistemic boundaries" and "Memory" in the house rules. In

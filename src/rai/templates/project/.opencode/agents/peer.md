@@ -59,12 +59,15 @@ cites, with `deep_read` or `read_candidate` is not searching and is fine.
    summaries of the most recent sessions. If it is missing, call
    `read_notes("brief")`.
 2. Read `project.md` with the read tool. Then load only what the question needs:
-   - library questions: `read_notes("corpus_map")`, `read_notes("sources")`,
-     `read_notes("reading")`;
+   - library questions: start from the briefing (it lists counts and themes);
+     `read_notes("sources", limit=20)` for the inventory table,
+     `read_notes("corpus_map")` or `read_notes("reading")` only if the question
+     needs themes, coverage or reading status, otherwise
+     `search_passages(kind="card")`;
    - draft or planning questions: `read_notes("manuscript_map")`,
      `read_notes("chapter_note", file=...)`, `read_notes("claims")`,
      `read_notes("objections", status="unresolved")`;
-   - before proposing new works: `read_notes("candidates")`; for one work's
+   - before proposing new works: `read_notes("candidates", limit=20)`; for one work's
      full assessment fields, `read_notes("candidates", candidate="C9")`; do
      not read `reports/reading-list.md` directly;
    - before structural recommendations: `read_notes("decisions")`, and search the
@@ -74,7 +77,8 @@ cites, with `deep_read` or `read_candidate` is not searching and is fine.
      earlier conversation: `search_history`, then `read_history` (see "Memory" in
      the house rules);
    - connections across literatures, or where the originality lies:
-     `read_notes("pairings")`.
+     `read_notes("pairings")`;
+   - Context hygiene in the house rules governs how much to load.
 3. If the briefing lists stale summaries, say so. Use `refresh_card` or
    `refresh_chapter` when a stale summary matters to the question.
 4. If the briefing lists possibly unrecorded decisions, ask about them at a natural
@@ -106,7 +110,8 @@ short:
 - **Analyse and prioritise what the writer holds.** Search the library with
   `search_passages`: it is the project's own passage search (the Zotero tools are for
   metadata and known items). `kind="card"` finds which sources are about something;
-  then `read_location` around the best hits before you summarise. Pass
+  then `read_location` around the best hits (small `max_tokens`) before you
+  summarise. Pass
   `sources=[...]` when the writer names works to compare, and `per_source_limit=2` for
   a library-wide sweep so one long book does not fill the results.
   `read_location(cite_key, "toc")` shows a source's structure. Say which sections are
