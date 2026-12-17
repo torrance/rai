@@ -25,6 +25,7 @@ from .manuscript import DRAFT_SUFFIXES, build_manuscript
 from .memory import CommitmentsStore, draft_rel, normalise_scope
 from .output import (
     AGENT_MAX_BYTES,
+    AGENT_MAX_TOKENS,
     MAX_TOOL_OUTPUT_BYTES,
     next_call,
     page_text,
@@ -45,8 +46,8 @@ from .provenance import (
     writer_prose_provenance,
     writer_record_provenance,
 )
+from .search import is_toc, search_with_status
 from .search import read_location as _read_location
-from .search import search_with_status
 from .store import (
     Store,
     is_metadata_only,
@@ -128,7 +129,7 @@ def _bounded_json_result(
         return len(json.dumps(value, ensure_ascii=False).encode("utf-8"))
 
     # Leave room for the warnings that the wrapper adds after trimming.
-    budget = MAX_TOOL_OUTPUT_BYTES - 500
+    budget = AGENT_MAX_BYTES - 500
     if size(result) <= budget:
         return result, []
     first_turn_number: int | None = None
@@ -235,6 +236,7 @@ def make_server(project: Project) -> FastMCP:
         limit: int = 8,
         sources: list[str] | None = None,
         per_source_limit: int = 0,
+        offset: int = 0,
     ) -> dict[str, Any]:
         """Semantic + keyword search over the project's ingested library.
 
@@ -260,15 +262,18 @@ def make_server(project: Project) -> FastMCP:
             if kind == "card"
             else primary_excerpt_provenance(verified=False)
         )
+        eff_limit = max(1, min(limit, 10))
+        eff_offset = max(0, min(offset, 200))
         s = store()
         try:
             hits, degraded, warning = search_with_status(
                 s,
                 query,
                 kind=kind,
-                limit=min(limit, 20),
+                limit=eff_limit,
                 sources=sources,
                 per_source_limit=per_source_limit,
+                offset=eff_offset,
             )
             roles = {
                 r["cite_key"]: str(r["role"] or "")
@@ -277,6 +282,7 @@ def make_server(project: Project) -> FastMCP:
             # Whose words each hit holds. One response can mix a book and the
             # writer's own notes, so the label belongs to the hit.
             for hit in hits:
+                hit["snippet"] = str(hit.get("snippet") or "")[:2_000]
                 if kind != "card":
                     marks = s.conn.execute(
                         "SELECT comment FROM writer_annotations WHERE source_id=? "
@@ -291,7 +297,9 @@ def make_server(project: Project) -> FastMCP:
                         hit["writer_annotated"] = True
                         comments = [m["comment"] for m in marks if m["comment"]]
                         if comments:
-                            hit["writer_comments"] = comments[:3]
+                            hit["writer_comments"] = [str(c)[:500] for c in comments][
+                                :3
+                            ]
                 if kind == "card":
                     hit["voice"], hit["origin"] = "pipeline_model", "pipeline_summary"
                 elif roles.get(hit.get("cite_key")) == "writer_notes":
@@ -322,6 +330,21 @@ def make_server(project: Project) -> FastMCP:
                 warnings.extend(
                     read_unavailable_message(key) for key in dict.fromkeys(named)
                 )
+            next_offset = eff_offset + eff_limit
+            if len(hits) == eff_limit and next_offset <= 200:
+                warnings.append(
+                    "More hits may exist: "
+                    + next_call(
+                        "search_passages",
+                        query=query,
+                        kind=kind,
+                        limit=eff_limit,
+                        offset=next_offset,
+                        sources=sources or None,
+                        per_source_limit=per_source_limit or None,
+                        fallback=f"repeat your call with offset={next_offset}",
+                    )
+                )
             return _wrap_result(prov, hits, warnings=warnings or None)
         except (ValueError, RuntimeError) as exc:
             return _wrap_result(prov, [{"error": str(exc)}], warnings=[str(exc)])
@@ -330,7 +353,7 @@ def make_server(project: Project) -> FastMCP:
 
     @mcp.tool()
     def read_location(
-        source: str, location: str, radius: int = 2, max_tokens: int = 8000
+        source: str, location: str, radius: int = 2, max_tokens: int = 2500
     ) -> dict[str, Any]:
         """Read the exact text around a location in a source.
 
@@ -351,7 +374,14 @@ def make_server(project: Project) -> FastMCP:
                     {"error": err},
                     warnings=[err],
                 )
-            res = _read_location(s, source, location, radius, max_tokens)
+            eff_tokens = (
+                AGENT_MAX_TOKENS
+                if is_toc(location)
+                else max(1, min(max_tokens, AGENT_MAX_TOKENS))
+            )
+            res = _read_location(
+                s, source, location, radius, eff_tokens, max_bytes=AGENT_MAX_BYTES
+            )
             err = res.get("error") if isinstance(res, dict) else None
             return _wrap_result(
                 writer_prose_provenance()
@@ -612,7 +642,9 @@ def make_server(project: Project) -> FastMCP:
         """
         from .history_index import list_sessions as history_list_sessions
 
-        result = history_list_sessions(project, since=since, until=until, limit=limit)
+        result = history_list_sessions(
+            project, since=since, until=until, limit=max(1, min(limit, 50))
+        )
         warning = str(result.get("warning") or "")
         result, warnings = _bounded_json_result(
             result,
@@ -620,6 +652,8 @@ def make_server(project: Project) -> FastMCP:
             "Ask for a smaller limit or a narrower date range.",
             provenance=digest_provenance(),
         )
+        if (result.get("total") or 0) > len(result.get("sessions") or []):
+            result["truncated"] = True
         return _wrap_result(
             digest_provenance(),
             result,
@@ -683,7 +717,7 @@ def make_server(project: Project) -> FastMCP:
             since=since,
             until=until,
             session=session,
-            limit=limit,
+            limit=max(1, min(limit, 10)),
         )
         result, bound_warnings = _bounded_json_result(
             result,
@@ -733,6 +767,7 @@ def make_server(project: Project) -> FastMCP:
             from_turn=from_turn,
             to_turn=to_turn,
             include_tool_output=include_tool_output,
+            max_turns=20,
         )
         result["requested_from_turn"] = from_turn
         result["requested_to_turn"] = to_turn
@@ -744,6 +779,17 @@ def make_server(project: Project) -> FastMCP:
         )
         if result.get("truncated") and not result.get("next_from_turn"):
             result["next_from_turn"] = max(1, from_turn or 1)
+        next_from = result.get("next_from_turn")
+        if next_from is not None:
+            last_turn = int(result.get("last_turn") or next_from)
+            result["next"] = next_call(
+                "read_history",
+                session=session,
+                from_turn=int(next_from),
+                to_turn=min(int(next_from) + 19, last_turn),
+                include_tool_output=include_tool_output or None,
+                fallback=f"repeat your call with from_turn={int(next_from)}",
+            )
         warnings = [
             str(value)
             for value in (result.get("warning"), result.get("error"))
@@ -993,17 +1039,35 @@ def make_server(project: Project) -> FastMCP:
         Don't offer dismissed works; mention shortlisted and maybe-pile works as
         already on the list.
         """
-        res = cand.read_candidate(project, doi_or_url, max_tokens or None)
+        eff_tokens = max(
+            1,
+            min(
+                max_tokens or project.limits.candidate_max_tokens,
+                AGENT_MAX_TOKENS,
+            ),
+        )
+        res = cand.read_candidate(
+            project, doi_or_url, eff_tokens, max_bytes=AGENT_MAX_BYTES
+        )
         return _wrap_result(candidate_provenance(), res)
 
     @mcp.tool()
-    def read_candidate_section(candidate_id: str, heading: str) -> dict[str, Any]:
+    def read_candidate_section(
+        candidate_id: str, heading: str, offset: int = 0
+    ) -> dict[str, Any]:
         """Read one section of a long candidate by (part of) its heading.
 
         A section too large to return whole is clipped, with truncated and a
         next step; ask for a narrower heading.
         """
-        res = cand.read_candidate_section(project, candidate_id, heading)
+        res = cand.read_candidate_section(
+            project,
+            candidate_id,
+            heading,
+            max_tokens=AGENT_MAX_TOKENS,
+            offset=offset,
+            max_bytes=AGENT_MAX_BYTES,
+        )
         err = res.get("error") if isinstance(res, dict) else None
         return _wrap_result(
             candidate_provenance(),

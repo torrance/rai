@@ -6,7 +6,12 @@ import anyio
 import pytest
 
 import rai.server as server_module
-from rai.output import AGENT_MAX_BYTES, MAX_TOOL_OUTPUT_BYTES, tool_result_bytes
+from rai.output import (
+    AGENT_MAX_BYTES,
+    AGENT_MAX_TOKENS,
+    MAX_TOOL_OUTPUT_BYTES,
+    tool_result_bytes,
+)
 from rai.provenance import ToolResult, history_provenance
 from rai.server import INSTRUCTIONS, _bounded_json_result, make_server
 
@@ -1131,3 +1136,214 @@ def test_search_passages_has_no_warning_when_embedding_works(project, fake_ollam
     env = payload(call(make_server(project), "search_passages", query="flexibility"))
     assert env["data"] and not env.get("warnings")
     assert "degraded" not in env["data"][0]
+
+
+def test_search_passages_offset_pages_and_warns(project, fake_ollama):
+    from rai.ingest import ingest_local
+
+    filler = "\n\n".join(
+        f"Paragraph {n} about quokkas. " + "quokka marsupial island " * 200
+        for n in range(60)
+    )
+    (project.sources_local_dir / "quokka.md").write_text(filler)
+    (project.sources_local_dir / "quokka.md.yaml").write_text(
+        "title: Quokkas\nauthors: [A. Writer]\nyear: 2024\ncite_key: quokka2024\n"
+    )
+    ingest_local(project, say=lambda _: None)
+    server = make_server(project)
+    page1 = payload(call(server, "search_passages", query="quokka", limit=10))
+    assert len(page1["data"]) == 10
+    assert any(
+        "More hits may exist" in w and "offset=10" in w
+        for w in page1.get("warnings") or []
+    )
+    page2 = payload(
+        call(server, "search_passages", query="quokka", limit=10, offset=10)
+    )
+
+    def keys(hits):
+        return [(h["cite_key"], h["location"]) for h in hits]
+
+    from rai.search import search_with_status as domain_search
+    from rai.store import Store
+
+    store = Store(project)
+    full, _, _ = domain_search(store, "quokka", limit=20)
+    store.close()
+    assert keys(page1["data"] + page2["data"]) == keys(full[:20])
+    assert not (set(keys(page1["data"])) & set(keys(page2["data"])))
+    empty = payload(
+        call(server, "search_passages", query="quokka", limit=10, offset=100)
+    )
+    assert empty["data"] == []
+    assert not any("More hits" in w for w in empty.get("warnings") or [])
+
+
+def test_search_passages_clips_oversized_snippets(project, monkeypatch):
+    hit = {
+        "citation": "[@x, p. 1]",
+        "source_id": 999_999,
+        "cite_key": "x",
+        "title": "T",
+        "authors": [],
+        "year": "",
+        "location": "p. 1",
+        "first_block": 0,
+        "last_block": 0,
+        "heading_path": "",
+        "snippet": "x" * 3_000,
+    }
+    monkeypatch.setattr(
+        server_module, "search_with_status", lambda *a, **k: ([hit], "", "")
+    )
+    env = payload(call(make_server(project), "search_passages", query="q"))
+    assert len(env["data"][0]["snippet"]) == 2_000
+
+
+def test_search_passages_no_warning_beyond_offset_clamp(project, monkeypatch):
+    base_hit = {
+        "citation": "[@x, p. 1]",
+        "source_id": 999_999,
+        "cite_key": "x",
+        "title": "T",
+        "authors": [],
+        "year": "",
+        "location": "p. 1",
+        "first_block": 0,
+        "last_block": 0,
+        "heading_path": "",
+        "snippet": "x",
+    }
+    seen = {}
+
+    def fake_search(*args, **kwargs):
+        seen.update(kwargs)
+        return ([dict(base_hit) for _ in range(10)], "", "")
+
+    monkeypatch.setattr(server_module, "search_with_status", fake_search)
+    server = make_server(project)
+    at_boundary = payload(
+        call(server, "search_passages", query="q", limit=10, offset=190)
+    )
+    assert any("offset=200" in w for w in at_boundary.get("warnings") or [])
+    past = payload(call(server, "search_passages", query="q", limit=10, offset=195))
+    assert not any("More hits" in w for w in past.get("warnings") or [])
+    clamped = payload(call(server, "search_passages", query="q", limit=10, offset=250))
+    assert seen["offset"] == 200
+    assert not any("More hits" in w for w in clamped.get("warnings") or [])
+
+
+def test_read_location_defaults_and_toc_tokens(project, monkeypatch):
+    server = make_server(project)
+    tool = next(t for t in anyio.run(server.list_tools) if t.name == "read_location")
+    assert tool.input_schema["properties"]["max_tokens"]["default"] == 2500
+    seen = {}
+
+    def fake_read(store_, source, location, radius, tokens, **kwargs):
+        seen.update(tokens=tokens, kwargs=kwargs)
+        return {"text": "x", "truncated": False}
+
+    monkeypatch.setattr(server_module, "_read_location", fake_read)
+    payload(call(server, "read_location", source="x", location="toc", max_tokens=10))
+    assert seen["tokens"] == AGENT_MAX_TOKENS
+    assert seen["kwargs"]["max_bytes"] == AGENT_MAX_BYTES
+    payload(
+        call(server, "read_location", source="x", location="p. 1", max_tokens=99999)
+    )
+    assert seen["tokens"] == AGENT_MAX_TOKENS
+    payload(call(server, "read_location", source="x", location="p. 1", max_tokens=0))
+    assert seen["tokens"] == 1
+
+
+def test_read_candidate_wrappers_clamp_to_agent_tokens(project, monkeypatch):
+    seen = {}
+
+    def fake_candidate(proj, ref, tokens=None, **kwargs):
+        seen.update(tokens=tokens, kwargs=kwargs)
+        return {"candidate_id": "C1"}
+
+    monkeypatch.setattr(server_module.cand, "read_candidate", fake_candidate)
+    payload(
+        call(
+            make_server(project),
+            "read_candidate",
+            doi_or_url="10.1/x",
+            max_tokens=99999,
+        )
+    )
+    assert seen["tokens"] == AGENT_MAX_TOKENS
+    assert seen["kwargs"]["max_bytes"] == AGENT_MAX_BYTES
+
+    def fake_section(proj, cid, heading, **kwargs):
+        seen.update(kwargs)
+        return {"text": "hi"}
+
+    monkeypatch.setattr(server_module.cand, "read_candidate_section", fake_section)
+    payload(
+        call(
+            make_server(project),
+            "read_candidate_section",
+            candidate_id="C1",
+            heading="Alpha",
+            offset=5,
+        )
+    )
+    assert seen["max_tokens"] == AGENT_MAX_TOKENS
+    assert seen["offset"] == 5
+    assert seen["max_bytes"] == AGENT_MAX_BYTES
+
+
+def test_read_history_server_next_and_max_turns(project, monkeypatch):
+    from rai import history_index
+
+    seen = {}
+
+    def fake_read(proj, session_, **kwargs):
+        seen.update(kwargs)
+        return {
+            "turns": [{"ref": f"S1 T{n}", "text": "hi"} for n in range(1, 21)],
+            "total_turns": 45,
+            "last_turn": 45,
+            "truncated": True,
+            "next_from_turn": 21,
+        }
+
+    monkeypatch.setattr(history_index, "read_history", fake_read)
+    env = payload(call(make_server(project), "read_history", session="S1"))
+    assert seen["max_turns"] == 20
+    assert env["data"]["next"] == (
+        "read_history(session='S1', from_turn=21, to_turn=40)"
+    )
+
+
+def test_list_sessions_clamps_and_marks_truncated(project, monkeypatch):
+    from rai import history_index
+
+    seen = {}
+
+    def fake_list(proj, **kwargs):
+        seen.update(kwargs)
+        return {
+            "sessions": [{"session": f"S{n}", "title": "t"} for n in range(50)],
+            "total": 100,
+        }
+
+    monkeypatch.setattr(history_index, "list_sessions", fake_list)
+    env = payload(call(make_server(project), "list_sessions", limit=100))
+    assert seen["limit"] == 50
+    assert env["data"]["truncated"] is True
+    assert len(env["data"]["sessions"]) == 50
+
+
+def test_search_history_clamps_limit(project, monkeypatch):
+    from rai import history_index
+
+    seen = {}
+
+    def fake_search(proj, query, **kwargs):
+        seen.update(kwargs)
+        return {"hits": [], "sessions": [], "warnings": []}
+
+    monkeypatch.setattr(history_index, "search_history", fake_search)
+    payload(call(make_server(project), "search_history", query="x", limit=99))
+    assert seen["limit"] == 10
