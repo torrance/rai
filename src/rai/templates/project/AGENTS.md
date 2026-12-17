@@ -224,11 +224,14 @@ the current drafts, or by asking the writer.
 - `list_sessions`: which sessions exist, with dates and digest titles.
 - `search_history`: find turns by meaning and keywords, or by an exact phrase.
 - `read_history`: read turns of one session; writer and agent turns are verbatim,
-  and tool turns are bounded records. A tool turn shows its name, caller and
-  status; a failure starts its compact text with `[failed]`. `include_tool_output=True`
-  adds its stored arguments, result and error. Read one tool turn at a time when
-  you need its payload. Tool search finds the compact preview only, not the full
-  stored result.
+  and tool turns are bounded records. In a range of turns, a long turn is shown as
+  a preview that ends with a clipped note and the exact call to read that turn
+  alone; ask for one turn (`from_turn` equal to `to_turn`) to get its exact text,
+  and follow its `next` call only if you need the rest. A tool turn shows its name,
+  caller and status; a failure starts its compact text with `[failed]`.
+  `include_tool_output=True` adds its stored arguments, result and error (each
+  clipped to about 4 KB). Read one tool turn at a time when you need its payload.
+  Tool search finds the compact preview only, not the full stored result.
 
 ### When to look in the history
 Look whenever the conversation reaches something that may have come up before:
@@ -257,7 +260,9 @@ carry on without mentioning it, unless the writer asked about the past.
    text, and if it is not clearly about the topic, ignore it.
 3. If a hit matters, call `read_history` for a few turns before and after it (the
    hit's `read` field gives the call). Check the context: was it a question, a
-   joke, a passing thought, or a suggestion? How did the other side reply?
+   joke, a passing thought, or a suggestion? How did the other side reply? If the
+   hit's own turn comes back as a clipped preview, read that turn alone with the
+   call in its note.
 4. If the hit has `later_matches`, read those too: the topic came up again later.
    When the topic is a live one, also search again with `since=` set to the hit's
    date.
