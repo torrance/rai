@@ -1316,19 +1316,14 @@ def test_read_history_server_next_and_max_turns(project, monkeypatch):
     )
 
 
-def test_read_history_skips_lone_oversized_turn(project, monkeypatch):
+def test_read_history_lone_oversized_turn_pages_instead_of_skipping(
+    project, monkeypatch
+):
     from rai import history_index
 
     def fake_read(proj, session_, **kwargs):
-        start = kwargs.get("from_turn") or 1
-        if start <= 7:
-            return {
-                "turns": [{"ref": "S1 T7", "text": "x" * 30_000}],
-                "total_turns": 9,
-                "last_turn": 9,
-            }
         return {
-            "turns": [{"ref": "S1 T8", "text": "after"}],
+            "turns": [{"ref": "S1 T7", "text": "x" * 30_000}],
             "total_turns": 9,
             "last_turn": 9,
         }
@@ -1336,18 +1331,55 @@ def test_read_history_skips_lone_oversized_turn(project, monkeypatch):
     monkeypatch.setattr(history_index, "read_history", fake_read)
     server = make_server(project)
     env = payload(call(server, "read_history", session="S1", from_turn=7, to_turn=7))
-    assert env["data"]["turns"] == []
-    assert env["data"]["next_from_turn"] == 8
-    assert any(
-        "Turn 7 alone exceeds the tool budget and was skipped" in w
-        for w in env.get("warnings") or []
-    )
-    assert "from_turn=8" in env["data"]["next"]
-    # Following the cursor makes progress instead of looping on T7.
+    data = env["data"]
+    assert data["turns"][0]["text"]
+    assert data["turns"][0]["text_truncated"] is True
+    assert data["next_char_offset"] > 0
+    assert f"char_offset={data['next_char_offset']}" in data["next"]
+    assert not any("was skipped" in w for w in env.get("warnings") or [])
+    # Following the char cursor pages the rest of the turn exactly.
     following = payload(
-        call(server, "read_history", session="S1", from_turn=8, to_turn=8)
+        call(
+            server,
+            "read_history",
+            session="S1",
+            from_turn=7,
+            to_turn=7,
+            char_offset=data["next_char_offset"],
+        )
     )
-    assert following["data"]["turns"][0]["ref"] == "S1 T8"
+    joined = data["turns"][0]["text"] + following["data"]["turns"][0]["text"]
+    assert joined == "x" * 30_000
+    assert "next_char_offset" not in following["data"]
+
+
+def test_read_history_escape_dense_single_turn_pages_exactly(project, monkeypatch):
+    from rai import history_index
+
+    original = 'a"b\n' * 6_000
+
+    def fake_read(proj, session_, **kwargs):
+        return {
+            "turns": [{"ref": "S1 T7", "text": original}],
+            "total_turns": 9,
+            "last_turn": 9,
+        }
+
+    monkeypatch.setattr(history_index, "read_history", fake_read)
+    server = make_server(project)
+    pages, offset = [], 0
+    for _ in range(20):
+        args = {"session": "S1", "from_turn": 7, "to_turn": 7}
+        if offset:
+            args["char_offset"] = offset
+        env = payload(call(server, "read_history", **args))
+        assert tool_result_bytes(ToolResult(**env)) <= AGENT_MAX_BYTES
+        pages.append(env["data"]["turns"][0]["text"])
+        if "next_char_offset" not in env["data"]:
+            break
+        offset = env["data"]["next_char_offset"]
+    assert len(pages) > 1
+    assert "".join(pages) == original
 
 
 def test_read_history_domain_empty_page_keeps_its_cursor(project, monkeypatch):
@@ -1400,3 +1432,144 @@ def test_search_history_clamps_limit(project, monkeypatch):
     monkeypatch.setattr(history_index, "search_history", fake_search)
     payload(call(make_server(project), "search_history", query="x", limit=99))
     assert seen["limit"] == 10
+
+
+def _seed_long_turn_session(project, monkeypatch):
+    """45 turns; T3 (writer) and T30 (peer) are far larger than one page."""
+    from datetime import UTC, datetime
+
+    from rai.history import ingest_sessions
+
+    from .test_history import export, fake_open_code, ms, peer, session, text, user
+
+    created = datetime(2026, 1, 1, 9, tzinfo=UTC)
+    messages = []
+    for n in range(1, 46):
+        t = ms(created) + n * 1000
+        if n == 3:
+            body = "\n".join(f"writer line {i} " + "w" * 60 for i in range(500))
+            messages.append(user(body, t))
+        elif n == 30:
+            body = "\n".join(f"peer line {i} " + "p" * 60 for i in range(800))
+            messages.append(peer(text(body), t=t))
+        else:
+            messages.append(user(f"Short thought {n}.", t))
+    fake_open_code(
+        monkeypatch,
+        [session("ses_a", created, created)],
+        {"ses_a": export(*messages, sid="ses_a")},
+    )
+    ingest_sessions(project)
+
+
+def test_read_history_long_turns_are_previews_in_ranges(project, monkeypatch):
+    _seed_long_turn_session(project, monkeypatch)
+    server = make_server(project)
+    seen, start = [], 1
+    for _ in range(10):
+        env = payload(
+            call(
+                server,
+                "read_history",
+                session="S1",
+                from_turn=start,
+                to_turn=start + 19,
+            )
+        )
+        data = env["data"]
+        assert data["turns"], "a page must never come back empty"
+        assert tool_result_bytes(ToolResult(**env)) <= AGENT_MAX_BYTES
+        seen += [t["ref"] for t in data["turns"]]
+        for turn in data["turns"]:
+            if turn["ref"] in ("S1 T3", "S1 T30"):
+                assert turn["text_truncated"] is True
+                assert turn["text_chars"] > 20_000
+                assert "from_turn=" in turn["text"] and "to_turn=" in turn["text"]
+        if not data.get("next_from_turn"):
+            break
+        start = data["next_from_turn"]
+    assert seen == [f"S1 T{n}" for n in range(1, 46)]
+
+
+def test_read_history_single_turn_pages_exactly(project, monkeypatch):
+    _seed_long_turn_session(project, monkeypatch)
+    from rai.history import read_turns
+
+    original = next(t.text for t in read_turns(project, "S1") if t.turn == 30)
+    server = make_server(project)
+    pages, offset = [], 0
+    for _ in range(10):
+        args = {"session": "S1", "from_turn": 30, "to_turn": 30}
+        if offset:
+            args["char_offset"] = offset
+        env = payload(call(server, "read_history", **args))
+        data = env["data"]
+        assert tool_result_bytes(ToolResult(**env)) <= AGENT_MAX_BYTES
+        pages.append(data["turns"][0]["text"])
+        if "next_char_offset" not in data:
+            break
+        assert data["next"].startswith("read_history(session='S1', from_turn=30")
+        assert f"char_offset={data['next_char_offset']}" in data["next"]
+        offset = data["next_char_offset"]
+    assert len(pages) > 1
+    assert "".join(pages) == original
+
+
+def test_read_history_char_offset_needs_a_single_turn(project, monkeypatch):
+    _seed_long_turn_session(project, monkeypatch)
+    env = payload(
+        call(
+            make_server(project),
+            "read_history",
+            session="S1",
+            from_turn=1,
+            to_turn=5,
+            char_offset=10,
+        )
+    )
+    assert "char_offset applies only" in env["data"]["error"]
+
+
+def test_read_history_single_tool_turn_with_huge_payload_fits(project, monkeypatch):
+    from datetime import UTC, datetime
+
+    from rai.history import ingest_sessions
+
+    from .test_history import export, fake_open_code, ms, peer, session, tool, user
+
+    created = datetime(2026, 1, 1, 9, tzinfo=UTC)
+    big = "x" * 60_000
+    messages = [
+        user("Look this up.", ms(created) + 1000),
+        peer(
+            tool(
+                "rai_search_passages",
+                {"query": big},
+                big,
+                ms(created) + 2000,
+                error=big,
+            ),
+            t=ms(created) + 2000,
+        ),
+    ]
+    fake_open_code(
+        monkeypatch,
+        [session("ses_a", created, created)],
+        {"ses_a": export(*messages, sid="ses_a")},
+    )
+    ingest_sessions(project)
+    server = make_server(project)
+    env = payload(
+        call(
+            server,
+            "read_history",
+            session="S1",
+            from_turn=2,
+            to_turn=2,
+            include_tool_output=True,
+        )
+    )
+    assert env["data"]["turns"], "must not be empty"
+    assert tool_result_bytes(ToolResult(**env)) <= AGENT_MAX_BYTES
+    tool_view = env["data"]["turns"][0]["tool"]
+    assert tool_view["tool_output_truncated"] is True

@@ -27,8 +27,10 @@ from .output import (
     AGENT_MAX_BYTES,
     AGENT_MAX_TOKENS,
     MAX_TOOL_OUTPUT_BYTES,
+    clip_tool_text,
     next_call,
     page_text,
+    slice_page,
     tool_result_bytes,
 )
 from .provenance import (
@@ -113,6 +115,119 @@ def _wrap_result(
     return result.model_dump(mode="json")
 
 
+# read_history, agent view: a turn in a multi-turn range is a preview; read one
+# turn alone (from_turn == to_turn) for its exact text, paged by char_offset.
+HISTORY_PREVIEW_BYTES = 3_000
+HISTORY_PREVIEW_BYTES_WRITER = 8_000  # the writer's own words get more room
+HISTORY_TOOL_FIELD_BYTES = 4_000  # per stored tool args/result/error
+
+
+def _turn_number(ref: str) -> int | None:
+    match = re.search(r"\bT(\d+)\b", ref)
+    return int(match.group(1)) if match else None
+
+
+def _preview_turn(turn: dict[str, Any], session: str) -> None:
+    text = str(turn.get("text") or "")
+    limit = (
+        HISTORY_PREVIEW_BYTES_WRITER
+        if turn.get("speaker") == "writer"
+        else HISTORY_PREVIEW_BYTES
+    )
+    page, next_offset = slice_page(text, 0, limit)
+    if next_offset >= len(text):
+        return
+    n = _turn_number(str(turn.get("ref") or ""))
+    where = (
+        next_call(
+            "read_history",
+            session=session,
+            from_turn=n,
+            to_turn=n,
+            fallback="read this turn alone with from_turn equal to to_turn",
+        )
+        if n is not None
+        else "read this turn alone with from_turn equal to to_turn"
+    )
+    turn["text"] = (
+        f"{page}\n[clipped: {len(text) - len(page)} more characters; "
+        f"read this turn alone: {where}]"
+    )
+    turn["text_truncated"] = True
+    turn["text_chars"] = len(text)
+
+
+def _page_single_turn(
+    result: dict[str, Any],
+    turn: dict[str, Any],
+    session: str,
+    char_offset: int,
+    include_tool_output: bool,
+) -> None:
+    full = str(turn.get("text") or "")
+    others = {k: v for k, v in turn.items() if k != "text"}
+    budget = max(
+        1_000,
+        AGENT_MAX_BYTES - 4_000 - len(json.dumps(others, ensure_ascii=False).encode()),
+    )
+    page, next_offset = slice_page(full, char_offset, budget)
+    for _ in range(3):  # JSON escapes (\n, quotes) can enlarge the encoded page
+        over = len(json.dumps(page, ensure_ascii=False).encode()) - 2 - budget
+        if over <= 0 or len(page) <= 1:
+            break
+        budget -= over + 16
+        page, next_offset = slice_page(full, char_offset, max(1, budget))
+    turn["text"] = page
+    if char_offset > 0:
+        turn["text_start"] = min(char_offset, len(full))
+    if next_offset < len(full):
+        n = _turn_number(str(turn.get("ref") or ""))
+        turn["text_truncated"] = True
+        turn["text_chars"] = len(full)
+        result["next_char_offset"] = next_offset
+        result["next"] = next_call(
+            "read_history",
+            session=session,
+            from_turn=n,
+            to_turn=n,
+            include_tool_output=include_tool_output or None,
+            char_offset=next_offset,
+            fallback=f"repeat your call with char_offset={next_offset}",
+        )
+
+
+def _shape_history_turns(
+    result: dict[str, Any],
+    session: str,
+    *,
+    single: bool,
+    char_offset: int,
+    include_tool_output: bool,
+) -> None:
+    """Agent-only: bound each turn so that no page can come back empty."""
+    turns = result.get("turns") or []
+    for turn in turns:
+        tool = turn.get("tool")
+        if not isinstance(tool, dict):
+            continue
+        for key in ("args", "result", "error"):
+            value = tool.get(key)
+            if isinstance(value, str):
+                clipped, omitted = clip_tool_text(
+                    value,
+                    limit_bytes=HISTORY_TOOL_FIELD_BYTES,
+                    hint="Tool output clipped.",
+                )
+                if omitted:
+                    tool[key] = clipped
+                    tool["tool_output_truncated"] = True
+    if single and len(turns) == 1:
+        _page_single_turn(result, turns[0], session, char_offset, include_tool_output)
+    else:
+        for turn in turns:
+            _preview_turn(turn, session)
+
+
 def _bounded_json_result(
     result: dict[str, Any],
     list_keys: tuple[str, ...],
@@ -137,9 +252,7 @@ def _bounded_json_result(
     if "turns" in list_keys:
         turns = result.get("turns") or []
         if turns:
-            match = re.search(r"\bT(\d+)\b", str(turns[0].get("ref") or ""))
-            if match:
-                first_turn_number = int(match.group(1))
+            first_turn_number = _turn_number(str(turns[0].get("ref") or ""))
     for key in list_keys:
         items = list(result.get(key) or [])
         while items and size({**result, key: items}) > budget:
@@ -161,9 +274,9 @@ def _bounded_json_result(
     if "turns" in list_keys:
         turns = result.get("turns") or []
         if turns:
-            match = re.search(r"\bT(\d+)\b", str(turns[-1].get("ref") or ""))
-            if match:
-                result["next_from_turn"] = int(match.group(1)) + 1
+            last_shown = _turn_number(str(turns[-1].get("ref") or ""))
+            if last_shown is not None:
+                result["next_from_turn"] = last_shown + 1
         elif first_turn_number is not None:
             result["next_from_turn"] = first_turn_number
     return result, [f"Result truncated. {hint}"]
@@ -747,6 +860,7 @@ def make_server(project: Project) -> FastMCP:
         from_turn: int = 0,
         to_turn: int = 0,
         include_tool_output: bool = False,
+        char_offset: int = 0,
     ) -> dict[str, Any]:
         """Read turns of one earlier session; writer and agent turns are verbatim,
         and tool turns are bounded records.
@@ -756,14 +870,19 @@ def make_server(project: Project) -> FastMCP:
         Omit both to get the session's digest (a model's summary), its first 20 turns,
         total_turns and last_turn; to read the end of a session, pass
         from_turn=last_turn-9.
+        In a range, a long turn is shown as a preview that ends with a clipped note
+        and the exact call to read that turn alone. To read one turn in full, pass
+        from_turn equal to to_turn: its text is exact and, if it is longer than one
+        page, char_offset (from the result's next call) pages through it.
         If no digest covers the session, digest is null and digest_note gives the
         range for its last turns.
         include_tool_output: false (default) shows a tool turn as one line plus its
         name, caller, status and stored sizes. True adds the stored arguments,
-        result and error for that tool turn. To avoid multiplying payloads across
-        a range, details are included only when the selected turns have one tool
-        turn; with several, all tool turns stay compact and the result includes a
-        warning. Read one tool turn at a time when you need its payload.
+        result and error for that tool turn (each clipped to about 4 KB). To avoid
+        multiplying payloads across a range, details are included only when the
+        selected turns have one tool turn; with several, all tool turns stay compact
+        and the result includes a warning. Read one tool turn at a time when you
+        need its payload.
 
         Each turn gives its ref, date, time, speaker and said_by (see search_history).
         A turn the writer asked rai to forget shows as "[forgotten at the writer's
@@ -771,6 +890,15 @@ def make_server(project: Project) -> FastMCP:
         """
         from .history_index import read_history as history_read_history
 
+        single = from_turn > 0 and to_turn == from_turn
+        char_offset = max(0, char_offset)
+        if char_offset and not single:
+            err = "char_offset applies only when from_turn equals to_turn."
+            return _wrap_result(
+                history_provenance(),
+                {"turns": [], "error": err},
+                warnings=[err],
+            )
         result = history_read_history(
             project,
             session,
@@ -781,6 +909,13 @@ def make_server(project: Project) -> FastMCP:
         )
         result["requested_from_turn"] = from_turn
         result["requested_to_turn"] = to_turn
+        _shape_history_turns(
+            result,
+            session.strip().upper(),
+            single=single,
+            char_offset=char_offset,
+            include_tool_output=include_tool_output,
+        )
         had_turns = bool(result.get("turns"))
         result, bound_warnings = _bounded_json_result(
             result,
@@ -789,28 +924,31 @@ def make_server(project: Project) -> FastMCP:
             provenance=history_provenance(),
         )
         if result.get("truncated") and not result.get("turns") and had_turns:
-            # One turn alone exceeds the byte budget and was popped by
-            # _bounded: skip it (warning below), otherwise the cursor
-            # would point back at the same turn forever.
+            # Defensive: every turn is bounded above, so an empty page here
+            # means _bounded popped the sole shaped turn. Skip it (warning
+            # below) rather than loop on a cursor pointing back at it; this
+            # supersedes any char-offset next the shaping set.
             first = int(result.get("next_from_turn") or max(1, from_turn or 1))
+            result.pop("next_char_offset", None)
             result["next_from_turn"] = first + 1
             bound_warnings.append(
                 f"Turn {first} alone exceeds the tool budget and was skipped; "
                 "its full text is available via `rai history show`."
             )
-        elif result.get("truncated") and not result.get("next_from_turn"):
-            result["next_from_turn"] = max(1, from_turn or 1)
-        next_from = result.get("next_from_turn")
-        if next_from is not None:
-            last_turn = int(result.get("last_turn") or next_from)
-            result["next"] = next_call(
-                "read_history",
-                session=session,
-                from_turn=int(next_from),
-                to_turn=min(int(next_from) + 19, last_turn),
-                include_tool_output=include_tool_output or None,
-                fallback=f"repeat your call with from_turn={int(next_from)}",
-            )
+        if "next_char_offset" not in result:
+            if result.get("truncated") and not result.get("next_from_turn"):
+                result["next_from_turn"] = max(1, from_turn or 1)
+            next_from = result.get("next_from_turn")
+            if next_from is not None:
+                last_turn = int(result.get("last_turn") or next_from)
+                result["next"] = next_call(
+                    "read_history",
+                    session=session,
+                    from_turn=int(next_from),
+                    to_turn=min(int(next_from) + 19, last_turn),
+                    include_tool_output=include_tool_output or None,
+                    fallback=f"repeat your call with from_turn={int(next_from)}",
+                )
         warnings = [
             str(value)
             for value in (result.get("warning"), result.get("error"))
