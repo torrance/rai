@@ -33,6 +33,7 @@ from .output import (
     MAX_TOOL_OUTPUT_BYTES,
     MAX_TOOL_OUTPUT_TOKENS,
     clip_tool_text,
+    next_call,
 )
 from .provenance import ToolResult, candidate_provenance
 from .references import MATCH_SCORE, author_surnames, fold, title_score
@@ -830,19 +831,27 @@ def _text(
     max_tokens: int | None = None,
     *,
     max_bytes: int = MAX_TOOL_OUTPUT_BYTES - 4_000,
-) -> tuple[str, bool]:
+) -> tuple[str, bool, int]:
+    """Render blocks to budget; return (text, truncated, next_block_index).
+
+    ``next_block_index`` is relative to ``blocks``: the first block not
+    shown (a clip-consumed first block counts as shown), or ``len(blocks)``
+    when nothing was truncated. A block that does not fit mid-page is
+    deferred (no marker line); a first block that alone exceeds the
+    budget is clip-consumed so paging always makes progress.
+    """
     out, used, used_bytes = [], 0, 0
     last_page = None
-    truncated = False
-    for b in blocks:
+    for index, b in enumerate(blocks):
         line = b["text"]
         if b.get("page_label") and b["page_label"] != last_page:
             line = f"[p. {b['page_label']}] {line}"
             last_page = b["page_label"]
         line_bytes = len(line.encode("utf-8")) + (2 if out else 0)
-        used += estimate_tokens(line)
-        if (max_tokens and used > max_tokens) or used_bytes + line_bytes > max_bytes:
-            truncated = True
+        est = estimate_tokens(line)
+        if (
+            max_tokens and used + est > max_tokens
+        ) or used_bytes + line_bytes > max_bytes:
             if not out:
                 budget = max_bytes
                 if max_tokens:
@@ -853,12 +862,12 @@ def _text(
                     hint="Ask for a smaller section or a narrower heading.",
                 )
                 out.append(clipped)
-            else:
-                out.append("[... truncated]")
-            break
+                return "\n\n".join(out), True, index + 1
+            return "\n\n".join(out), True, index
+        used += est
         used_bytes += line_bytes
         out.append(line)
-    return "\n\n".join(out), truncated
+    return "\n\n".join(out), False, len(blocks)
 
 
 DECISION_PHRASES = {
@@ -934,9 +943,11 @@ def _candidate_access(
     return "no free copy found; may need library access", attempts
 
 
-def _bound_candidate_result(result: dict[str, Any]) -> dict[str, Any]:
+def _bound_candidate_result(
+    result: dict[str, Any], *, max_bytes: int
+) -> dict[str, Any]:
     """Keep a candidate view inside the tool budget, trimming whole sections."""
-    budget = MAX_TOOL_OUTPUT_BYTES - 2_000
+    budget = max_bytes - 2_000
 
     def size() -> int:
         return len(json.dumps(result, ensure_ascii=False).encode("utf-8"))
@@ -982,7 +993,8 @@ def _bound_candidate_result(result: dict[str, Any]) -> dict[str, Any]:
     )
     result.setdefault(
         "next",
-        "Ask for a section by heading to read a smaller part."
+        "Use read_candidate_section with a heading from the table of contents"
+        " to read a smaller part."
         if has_reading
         else "Ask for a C id, metadata, or a narrower heading.",
     )
@@ -990,7 +1002,11 @@ def _bound_candidate_result(result: dict[str, Any]) -> dict[str, Any]:
 
 
 def read_candidate(
-    project: Project, ref: str, max_tokens: int | None = None
+    project: Project,
+    ref: str,
+    max_tokens: int | None = None,
+    *,
+    max_bytes: int = MAX_TOOL_OUTPUT_BYTES,
 ) -> dict[str, Any]:
     max_tokens = max(
         1,
@@ -1035,11 +1051,12 @@ def read_candidate(
                 **header,
                 "read_depth": "abstract only",
                 "abstract": metadata.get("abstract", ""),
-            }
+            },
+            max_bytes=max_bytes,
         )
     total = sum(estimate_tokens(b["text"]) for b in blocks)
     if total <= max_tokens:
-        text, truncated = _text(blocks)
+        text, truncated, _next_block = _text(blocks, max_bytes=max_bytes - 4_000)
         result = {
             **header,
             "read_depth": "full text",
@@ -1048,8 +1065,11 @@ def read_candidate(
         }
         if truncated:
             result["truncated"] = True
-            result["next"] = "Ask for a section by heading to read a smaller part."
-        return _bound_candidate_result(result)
+            result["next"] = (
+                "Use read_candidate_section with a heading from the table of "
+                "contents to read a smaller part."
+            )
+        return _bound_candidate_result(result, max_bytes=max_bytes)
     sections = _sections(blocks)
     all_toc = [
         {
@@ -1059,11 +1079,17 @@ def read_candidate(
         for s in sections
     ]
     toc = all_toc[:MAX_PROFILE_SECTIONS]
-    intro, intro_truncated = _text(sections[0]["blocks"], max(1, max_tokens // 4))
-    conclusion, conclusion_truncated = (
-        _text(sections[-1]["blocks"], max(1, max_tokens // 4))
+    intro, intro_truncated, _intro_next = _text(
+        sections[0]["blocks"], max(1, max_tokens // 4), max_bytes=max_bytes - 4_000
+    )
+    conclusion, conclusion_truncated, _conclusion_next = (
+        _text(
+            sections[-1]["blocks"],
+            max(1, max_tokens // 4),
+            max_bytes=max_bytes - 4_000,
+        )
         if len(sections) > 1
-        else ("", False)
+        else ("", False, 0)
     )
     result = {
         **header,
@@ -1081,13 +1107,16 @@ def read_candidate(
         result["table_of_contents_truncated"] = True
         result["truncated"] = True
         result["next"] = (
-            "The table of contents was shortened; ask for a section by heading "
-            "or read_candidate_section with a narrower heading."
+            "The table of contents was shortened; use read_candidate_section "
+            "with a heading from the table of contents."
         )
     elif intro_truncated or conclusion_truncated:
         result["truncated"] = True
-        result["next"] = "Ask for a section by heading to read a smaller part."
-    return _bound_candidate_result(result)
+        result["next"] = (
+            "Use read_candidate_section with a heading from the table of "
+            "contents to read a smaller part."
+        )
+    return _bound_candidate_result(result, max_bytes=max_bytes)
 
 
 def _build_candidate(project: Project, ref: str, folder: Path, cid: str) -> dict:
@@ -1160,9 +1189,16 @@ def _build_candidate(project: Project, ref: str, folder: Path, cid: str) -> dict
 
 
 def read_candidate_section(
-    project: Project, cid: str, heading: str, max_tokens: int = 9000
+    project: Project,
+    cid: str,
+    heading: str = "",
+    max_tokens: int = 9000,
+    *,
+    offset: int = 0,
+    max_bytes: int = MAX_TOOL_OUTPUT_BYTES,
 ) -> dict[str, Any]:
     max_tokens = max(1, min(max_tokens, MAX_TOOL_OUTPUT_TOKENS))
+    offset = max(0, int(offset or 0))
     cache = project.candidates_dir / cid / "candidate.json"
     if not cache.exists():
         return {"error": f"No cached candidate {cid}. Call read_candidate first."}
@@ -1171,29 +1207,36 @@ def read_candidate_section(
     wanted = heading.strip().lower()
     for s in sections:
         if wanted in s["heading"].lower():
-            text, truncated = _text(s["blocks"], max_tokens)
+            text, truncated, blocks_shown = _text(
+                s["blocks"][offset:], max_tokens, max_bytes=max_bytes - 4_000
+            )
             result = {
                 "candidate_id": cid,
                 "heading": s["heading"],
                 "text": text,
             }
             if truncated:
+                next_offset = offset + blocks_shown
                 result["truncated"] = True
-                result["next"] = (
-                    "Ask for a narrower heading or read the candidate profile "
-                    "for the table of contents."
+                result["next_offset"] = next_offset
+                result["next"] = next_call(
+                    "read_candidate_section",
+                    candidate_id=cid,
+                    heading=s["heading"],
+                    offset=next_offset,
+                    fallback=f"repeat your call with offset={next_offset}",
                 )
-            return _bound_candidate_result(result)
-    headings = [s["heading"] for s in sections]
+            return _bound_candidate_result(result, max_bytes=max_bytes)
+    headings = [str(s["heading"])[:120] for s in sections]
     result = {
         "error": f"No section matching {heading!r}.",
-        "headings": headings[:MAX_PROFILE_SECTIONS],
+        "headings": headings[:40],
         "headings_total": len(headings),
     }
-    if len(headings) > MAX_PROFILE_SECTIONS:
+    if len(headings) > 40:
         result["truncated"] = True
         result["next"] = "Ask for a heading closer to the section you want."
-    return _bound_candidate_result(result)
+    return _bound_candidate_result(result, max_bytes=max_bytes)
 
 
 READING_LIST_FIELDS = (

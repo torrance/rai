@@ -255,9 +255,72 @@ def test_read_candidate_caps_a_large_toc_and_section(project):
     assert len(section["text"].encode("utf-8")) <= MAX_TOOL_OUTPUT_BYTES
     missing = candidates.read_candidate_section(project, cid, "No such heading")
     assert missing["truncated"] is True
+    assert len(missing["headings"]) == 40
+    assert missing["headings_total"] == 300
+    assert all(len(h) <= 120 for h in missing["headings"])
     assert len(json.dumps(missing, ensure_ascii=False).encode("utf-8")) <= (
         MAX_TOOL_OUTPUT_BYTES
     )
+
+
+def test_read_candidate_section_offset_round_trip(project):
+    ref = "10.1000/sectioned"
+    blocks = [
+        {"text": f"Block {n} " + "x" * 200, "heading_path": "Alpha"} for n in range(10)
+    ] + [
+        {"text": f"Beta block {n} " + "y" * 200, "heading_path": "Beta"}
+        for n in range(3)
+    ]
+    cid, _folder = _cache_candidate(
+        project,
+        ref,
+        {
+            "ref": ref,
+            "doi": ref,
+            "url": "",
+            "metadata": {"title": "Sections", "abstract": ""},
+            "blocks": blocks,
+        },
+    )
+    # First page via an empty heading (matches the first section) and a
+    # substring heading both land in Alpha.
+    for heading in ("", "lph"):
+        first = candidates.read_candidate_section(project, cid, heading, max_tokens=250)
+        assert first["heading"] == "Alpha"
+        assert first["truncated"] is True
+        assert first["next_offset"] > 0
+        assert "read_candidate_section(" in first["next"]
+        assert "heading='Alpha'" in first["next"]
+    pages = []
+    result = candidates.read_candidate_section(project, cid, "Alpha", max_tokens=250)
+    while result.get("truncated"):
+        pages.append(result["text"])
+        result = candidates.read_candidate_section(
+            project, cid, "Alpha", max_tokens=250, offset=result["next_offset"]
+        )
+        assert len(pages) <= 12
+    pages.append(result["text"])
+    assert "next_offset" not in result
+    joined = "\n".join(pages)
+    for n in range(10):
+        assert joined.count(f"Block {n} ") == 1
+    assert "[... truncated]" not in joined
+    # A smaller explicit max_bytes bounds the serialized result.
+    small = candidates.read_candidate_section(
+        project, cid, "Alpha", max_tokens=250, max_bytes=6_000
+    )
+    assert len(json.dumps(small, ensure_ascii=False).encode("utf-8")) <= 6_000
+    # Offset beyond the section is an empty, untruncated page.
+    beyond = candidates.read_candidate_section(
+        project, cid, "Alpha", max_tokens=250, offset=99
+    )
+    assert beyond["text"] == "" and "truncated" not in beyond
+    assert "next_offset" not in beyond
+    # Missing heading with few sections: full list, no truncation flag.
+    missing_small = candidates.read_candidate_section(project, cid, "Nope")
+    assert missing_small["headings"] == ["Alpha", "Beta"]
+    assert missing_small["headings_total"] == 2
+    assert "truncated" not in missing_small
 
 
 def test_read_candidate_clips_inside_a_single_multibyte_block(project):

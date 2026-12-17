@@ -902,6 +902,7 @@ def read_history(
     to_turn: int = 0,
     *,
     include_tool_output: bool = False,
+    max_turns: int | None = None,
 ) -> dict[str, Any]:
     """Read a session's digest and first turns, or a range of turns verbatim."""
     handle = session.strip().upper()
@@ -933,7 +934,8 @@ def read_history(
                 )
             else:
                 result["digest_note"] = "This session has no turns yet."
-        selected = turns[:20]
+        page = max_turns or 20
+        selected = turns[:page]
         payload_turn, payload_warning = _tool_payload_turn(
             selected, include_tool_output
         )
@@ -948,28 +950,46 @@ def read_history(
         ]
         result["total_turns"] = len(turns)
         result["last_turn"] = last
+        if len(turns) > page:
+            result["truncated"] = True
+            result["next_from_turn"] = turns[page].turn
         if payload_warning:
             result["warning"] = payload_warning
         return result
 
     start = max(1, int(from_turn or 1))
     end = int(to_turn or 0)
+    cap = max_turns or 40
     if end < start:
-        end = start + 39
+        end = start + cap - 1
     warnings: list[str] = []
-    if end - start + 1 > 40:
-        cut = start + 39
+    next_from_turn: int | None = None
+    if end - start + 1 > cap:
+        cut = start + cap - 1
         if cut < last:
             end = cut
-            next_end = min(cut + 40, last)
-            tool_flag = ", include_tool_output=True" if include_tool_output else ""
-            warnings.append(
-                f"Next: read_history(session='{handle}', from_turn={cut + 1}, "
-                f"to_turn={next_end}{tool_flag})"
-            )
+            next_from_turn = cut + 1
+            if max_turns is None:
+                next_end = min(cut + cap, last)
+                tool_flag = ", include_tool_output=True" if include_tool_output else ""
+                warnings.append(
+                    f"Next: read_history(session='{handle}', from_turn={cut + 1}, "
+                    f"to_turn={next_end}{tool_flag})"
+                )
         else:
             end = min(end, last)
     selected = [turn for turn in turns if start <= turn.turn <= end]
+    if (
+        next_from_turn is None
+        and end - start + 1 >= cap
+        and selected
+        and selected[-1].turn < last
+    ):
+        # A full page that ends before the session does: point at the
+        # first unshown turn so paging can continue past an exact-cap range.
+        following = [turn.turn for turn in turns if turn.turn > selected[-1].turn]
+        if following:
+            next_from_turn = following[0]
     payload_turn, payload_warning = _tool_payload_turn(selected, include_tool_output)
     if payload_warning:
         warnings.append(payload_warning)
@@ -986,6 +1006,9 @@ def read_history(
         "total_turns": len(turns),
         "last_turn": last,
     }
+    if next_from_turn is not None:
+        result["truncated"] = True
+        result["next_from_turn"] = next_from_turn
     if warnings:
         result["warning"] = " ".join(warnings)
     return result

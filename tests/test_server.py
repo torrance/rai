@@ -122,7 +122,8 @@ def test_read_candidate_section_no_match_fits_the_wrapped_budget(project, monkey
             "error": "No section matching " + "z" * 1_000,
             "headings": headings,
             "headings_total": len(headings),
-        }
+        },
+        max_bytes=MAX_TOOL_OUTPUT_BYTES,
     )
     monkeypatch.setattr(
         server_module.cand,

@@ -1194,6 +1194,70 @@ def test_read_history_caps_the_window(project, fake_ollama, monkeypatch):
     assert "from_turn=41" in result["warning"]
 
 
+def test_read_history_max_turns_pages_without_overlap(
+    project, fake_ollama, monkeypatch
+):
+    created = datetime(2026, 1, 1, 9, tzinfo=UTC)
+    messages = [
+        user(f"Thought number {number}.", ms(created) + number * 1000)
+        for number in range(1, 46)
+    ]
+    fake_open_code(
+        monkeypatch,
+        [session("ses_a", created, created)],
+        {"ses_a": export(*messages, sid="ses_a")},
+    )
+    ingest_sessions(project)
+    directory = project.state_dir / "history_digests"
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / "S1.json").write_text(
+        json.dumps({"covers_through_turn": 45, "digest": {"title": "All"}}),
+        encoding="utf-8",
+    )
+
+    def walk(first):
+        refs = []
+        result = first
+        while True:
+            refs.extend(turn["ref"] for turn in result["turns"])
+            if not result.get("next_from_turn"):
+                assert not result.get("truncated")
+                return refs
+            start = result["next_from_turn"]
+            result = read_history(
+                project,
+                "S1",
+                from_turn=start,
+                to_turn=min(start + 19, result["last_turn"]),
+                max_turns=20,
+            )
+            assert len(refs) <= 45
+
+    expected = [f"S1 T{n}" for n in range(1, 46)]
+    digest_first = read_history(project, "S1", max_turns=20)
+    assert digest_first["truncated"] is True
+    assert digest_first["next_from_turn"] == 21
+    assert walk(digest_first) == expected
+
+    explicit = read_history(project, "S1", from_turn=1, to_turn=45, max_turns=20)
+    assert explicit["truncated"] is True and explicit["next_from_turn"] == 21
+    assert "Next:" not in explicit.get("warning", "")
+    assert walk(explicit) == expected
+
+    # CLI-default form (no max_turns) keeps the prose Next: warning.
+    default = read_history(project, "S1", from_turn=1, to_turn=100)
+    assert "Next: read_history" in default["warning"]
+    assert default["next_from_turn"] == 41
+
+    # With a turn number missing mid-range, an exact-cap span yields fewer
+    # than cap turns; paging must still reach the tail exactly once.
+    path = turn_path(project, "S1")
+    lines = path.read_text(encoding="utf-8").splitlines()
+    path.write_text("\n".join(lines[:24] + lines[25:]) + "\n", encoding="utf-8")
+    expected_gap = [f"S1 T{n}" for n in range(1, 46) if n != 25]
+    assert walk(read_history(project, "S1", max_turns=20)) == expected_gap
+
+
 def test_sync_index_updates_timestamps_without_reembedding(
     project, fake_ollama, monkeypatch
 ):
