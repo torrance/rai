@@ -76,6 +76,33 @@ def next_call(tool: str, *, fallback: str, **kwargs: object) -> str:
     return call if len(call.encode("utf-8")) <= 1_000 else fallback
 
 
+def slice_page(text: str, char_offset: int, limit_bytes: int) -> tuple[str, int]:
+    """Longest lossless page of ``text[char_offset:]`` that fits ``limit_bytes``.
+
+    Returns ``(page, next_offset)``; ``next_offset == len(text)`` when the page
+    reaches the end. Never drops or strips characters, so consecutive pages
+    concatenate to the original. Prefers to end after a newline in the second
+    half of the page. If not even one character fits, takes one anyway
+    (progress beats the limit).
+    """
+    char_offset = max(0, char_offset)
+    rest = text[char_offset:]
+    if not rest:
+        return "", len(text)
+    if len(rest.encode("utf-8")) <= limit_bytes:
+        return rest, len(text)
+    if limit_bytes < len(rest[0].encode("utf-8")):
+        page = rest[:1]
+    else:
+        # Dropping an incomplete trailing sequence is lossless: that
+        # character starts the next page.
+        page = rest.encode("utf-8")[:limit_bytes].decode("utf-8", errors="ignore")
+        newline = page.rfind("\n")
+        if newline >= len(page) // 2:
+            page = page[: newline + 1]
+    return page, char_offset + len(page)
+
+
 def page_text(
     text: str,
     *,
@@ -85,50 +112,31 @@ def page_text(
 ) -> str:
     """Return one lossless page of ``text`` starting at ``char_offset``.
 
-    ``next_hint(next_offset)`` renders the follow-up call for the footer.
-    The reserve is sized at the maximal offset; if an actual hint is
-    longer than sampled, trailing page characters are trimmed until the
-    footer fits.
-    Pages concatenate to the original text exactly (footer excluded):
-    no stripping, no dropped characters. The footer's size is reserved
-    inside ``limit_bytes`` at its maximal size (digit counts of
-    ``len(text)``). If even one character does not fit, one character is
-    taken anyway — progress beats the byte limit.
+    ``next_hint(next_offset)`` renders the follow-up call for the footer, whose
+    size is reserved inside ``limit_bytes`` (sampled at the maximal offset).
+    Pages concatenate to the original text exactly (footer excluded).
     """
     char_offset = max(0, char_offset)
     if char_offset >= len(text):
         return ""
-    rest = text[char_offset:]
-    if len(rest.encode("utf-8")) <= limit_bytes:
-        return rest
+    page, next_offset = slice_page(text, char_offset, limit_bytes)
+    if next_offset >= len(text):
+        return page
 
     digits = len(str(len(text)))
     sample_hint = next_hint(len(text))
     reserve = len(f"\n\n[... {'9' * digits} characters remain; {sample_hint}]".encode())
-    usable = limit_bytes - reserve
-    first_char_bytes = len(rest[0].encode("utf-8"))
-    if usable < first_char_bytes:
-        page = rest[:1]
-    else:
-        raw = rest.encode("utf-8")[:usable]
-        # Dropping an incomplete trailing sequence is lossless: that
-        # character starts the next page (next_offset excludes it).
-        page = raw.decode("utf-8", errors="ignore")
-        newline = page.rfind("\n")
-        if newline >= len(page) // 2:
-            page = page[: newline + 1]
+    page, _ = slice_page(text, char_offset, limit_bytes - reserve)
 
-    def render(page_text_: str) -> str:
-        next_offset = char_offset + len(page_text_)
-        remaining = len(text) - next_offset
-        hint = next_hint(next_offset)
-        return f"{page_text_}\n\n[... {remaining} characters remain; {hint}]"
+    def render(page_: str) -> str:
+        next_offset_ = char_offset + len(page_)
+        remaining = len(text) - next_offset_
+        hint = next_hint(next_offset_)
+        return f"{page_}\n\n[... {remaining} characters remain; {hint}]"
 
     out = render(page)
-    # The sampled reserve assumes hint length grows with the offset; a hint
-    # crossing next_call's fallback threshold the other way busts it. Trim
-    # trailing characters (they start the next page, so still lossless)
-    # until the actual footer fits, down to the one-character floor.
+    # A hint crossing next_call's fallback threshold the other way can bust the
+    # sampled reserve; trim trailing characters (they start the next page).
     while len(page) > 1 and len(out.encode("utf-8")) > limit_bytes:
         page = page[:-1]
         out = render(page)

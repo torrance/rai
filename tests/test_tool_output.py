@@ -11,6 +11,7 @@ from rai.output import (
     clip_tool_text,
     next_call,
     page_text,
+    slice_page,
 )
 
 
@@ -194,3 +195,24 @@ def test_page_text_maximal_digit_footer_reserve():
     )
     assert len(out.encode("utf-8")) <= 300
     assert re.search(r"\[\.\.\. 99\d{3} characters remain; page\(\d+\)\]", out)
+
+
+def test_slice_page_pages_concatenate_exactly():
+    text = ("héllo wörld\n" * 50) + "漢字" * 100 + "😀" * 30
+    pages, offset = [], 0
+    while True:
+        page, offset = slice_page(text, offset, 97)
+        pages.append(page)
+        if offset >= len(text):
+            break
+    assert "".join(pages) == text
+    assert all(len(p.encode("utf-8")) <= 97 for p in pages)
+
+
+def test_slice_page_takes_one_character_when_nothing_fits():
+    assert slice_page("😀abc", 0, 1) == ("😀", 1)
+
+
+def test_slice_page_past_the_end_is_empty():
+    assert slice_page("abc", 10, 5) == ("", 3)
+    assert slice_page("abc", -4, 100) == ("abc", 3)
