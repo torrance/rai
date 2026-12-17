@@ -6,7 +6,7 @@ import pytest
 from rai.ingest import ingest_local, reembed_library
 from rai.memory import CommitmentsStore
 from rai.notes import read_notes
-from rai.output import MAX_TOOL_OUTPUT_BYTES, tool_result_bytes
+from rai.output import AGENT_MAX_BYTES, MAX_TOOL_OUTPUT_BYTES, tool_result_bytes
 from rai.provenance import ToolResult, primary_excerpt_provenance
 from rai.search import (
     outline,
@@ -562,6 +562,50 @@ def test_read_location_toc_honours_its_budget(project):
         data=toc,
     )
     assert tool_result_bytes(wrapped) <= MAX_TOOL_OUTPUT_BYTES
+    store.close()
+
+
+def test_toc_at_agent_cap_is_json_bounded_and_keeps_last_top_level_heading(project):
+    store = Store(project)
+    cur = store.conn.execute(
+        "INSERT INTO sources(key, title, cite_key) VALUES('local:bigtoc', 'T', 'bt')"
+    )
+    source_id = cur.lastrowid
+    rows = []
+    seq = 0
+    for chapter in range(100):
+        rows.append(
+            (source_id, seq, "heading", f"Chapter {chapter}", f"Chapter {chapter}")
+        )
+        seq += 1
+        for section in range(15):
+            rows.append(
+                (
+                    source_id,
+                    seq,
+                    "heading",
+                    f"Chapter {chapter} > Section {section}",
+                    f"Section {section}",
+                )
+            )
+            seq += 1
+    store.conn.executemany(
+        "INSERT INTO blocks(source_id, seq, kind, heading_path, text) "
+        "VALUES(?, ?, ?, ?, ?)",
+        rows,
+    )
+    store.conn.commit()
+    toc = read_location(
+        store, source_id, "toc", max_tokens=4000, max_bytes=AGENT_MAX_BYTES
+    )
+    assert toc["total_headings"] == 1600
+    assert len(toc["headings"]) < 1600
+    titles = [h["title"] for h in toc["headings"]]
+    assert "Chapter 99" in titles
+    wrapped = ToolResult(
+        provenance=primary_excerpt_provenance(source_key="local:bigtoc"), data=toc
+    )
+    assert tool_result_bytes(wrapped) <= AGENT_MAX_BYTES
     store.close()
 
 

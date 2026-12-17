@@ -362,10 +362,14 @@ def make_server(project: Project) -> FastMCP:
         source: cite key (or numeric source_id). location: as given in search
         results, e.g. "p. 79", "pp. 79-81", "ch. 4 para 12", "paras 3-7",
         "seq:120", or a heading's words. Use location="toc" for the source's
-        full heading outline with locations. radius widens by pages (PDF) or
-        paragraphs. `max_tokens` defaults to 2500, at most 4000; a truncated
-        result gives `resume_at` and a `next` call; `toc` returns up to 4000
-        tokens of headings. Wrapped in a ToolResult envelope.
+        heading outline with locations (level-first; the most important headings
+        if it is long). radius widens by pages (PDF) or paragraphs.
+
+        max_tokens defaults to 2500 and is capped at 4000. Ask for the size you
+        need in one call: a single larger read costs less than several small
+        ones if you need all of it, but do not ask for more than you will use.
+        A truncated result gives resume_at and an exact next call; follow it
+        only if you need the rest. Wrapped in a ToolResult envelope.
         """
         s = store()
         try:
@@ -777,13 +781,24 @@ def make_server(project: Project) -> FastMCP:
         )
         result["requested_from_turn"] = from_turn
         result["requested_to_turn"] = to_turn
+        had_turns = bool(result.get("turns"))
         result, bound_warnings = _bounded_json_result(
             result,
             ("turns",),
             "Ask for a narrower range with from_turn/to_turn.",
             provenance=history_provenance(),
         )
-        if result.get("truncated") and not result.get("next_from_turn"):
+        if result.get("truncated") and not result.get("turns") and had_turns:
+            # One turn alone exceeds the byte budget and was popped by
+            # _bounded: skip it (warning below), otherwise the cursor
+            # would point back at the same turn forever.
+            first = int(result.get("next_from_turn") or max(1, from_turn or 1))
+            result["next_from_turn"] = first + 1
+            bound_warnings.append(
+                f"Turn {first} alone exceeds the tool budget and was skipped; "
+                "its full text is available via `rai history show`."
+            )
+        elif result.get("truncated") and not result.get("next_from_turn"):
             result["next_from_turn"] = max(1, from_turn or 1)
         next_from = result.get("next_from_turn")
         if next_from is not None:

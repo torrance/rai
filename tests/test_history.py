@@ -1244,6 +1244,12 @@ def test_read_history_max_turns_pages_without_overlap(
     assert "Next:" not in explicit.get("warning", "")
     assert walk(explicit) == expected
 
+    # An exact-cap range the agent asked for is not truncated, though the
+    # cursor still points at the first following turn.
+    exact_cap = read_history(project, "S1", from_turn=21, to_turn=40, max_turns=20)
+    assert exact_cap["next_from_turn"] == 41
+    assert "truncated" not in exact_cap
+
     # CLI-default form (no max_turns) keeps the prose Next: warning.
     default = read_history(project, "S1", from_turn=1, to_turn=100)
     assert "Next: read_history" in default["warning"]

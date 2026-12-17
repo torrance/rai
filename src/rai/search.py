@@ -589,6 +589,8 @@ def outline(
     store: Store,
     source_ref: str | int,
     max_tokens: int = MAX_TOOL_OUTPUT_TOKENS,
+    *,
+    max_bytes: int = MAX_TOOL_OUTPUT_BYTES,
 ) -> dict[str, Any]:
     """A bounded outline of the source's headings."""
     source = store.source(source_ref)
@@ -625,16 +627,18 @@ def outline(
                 f"{'  ' * (heading['level'] - 1)}- "
                 f"{heading['title']} ({heading['location']})"
             )
-            line_bytes = len(line.encode("utf-8")) + (1 if lines else 0)
+            entry = {key: heading[key] for key in ("level", "title", "location", "seq")}
+            entry_bytes = len(json.dumps(entry, ensure_ascii=False).encode("utf-8")) + 2
             if (
                 used + estimate_tokens(line) > max_tokens
-                or used_bytes + line_bytes > MAX_TOOL_OUTPUT_BYTES
+                # -2,000 pop/envelope headroom, -500 for the other result fields
+                or used_bytes + entry_bytes > max_bytes - 2_500
             ):
                 break
             selected.append(heading)
             lines.append(line)
             used += estimate_tokens(line)
-            used_bytes += line_bytes
+            used_bytes += entry_bytes
         if len(selected) < len([h for h in all_headings if h["level"] <= level]):
             break
 
@@ -681,7 +685,7 @@ def outline(
         add_resume()
     # Keep room for the ToolResult envelope: drop the explanation text,
     # then trim headings from the tail as a last resort.
-    data_budget = MAX_TOOL_OUTPUT_BYTES - 2_000
+    data_budget = max_bytes - 2_000
     if len(json.dumps(result, ensure_ascii=False).encode("utf-8")) > data_budget:
         result.pop("text", None)
         while (
@@ -715,7 +719,10 @@ def read_location(
         return {"error": f"No source matches {source_ref!r}."}
     if is_toc(loc):
         return outline(
-            store, source_ref, max_tokens=min(max_tokens, MAX_TOOL_OUTPUT_TOKENS)
+            store,
+            source_ref,
+            max_tokens=min(max_tokens, MAX_TOOL_OUTPUT_TOKENS),
+            max_bytes=max_bytes,
         )
     span = resolve_location(store, source["id"], loc)
     if span is None:

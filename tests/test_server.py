@@ -1316,6 +1316,59 @@ def test_read_history_server_next_and_max_turns(project, monkeypatch):
     )
 
 
+def test_read_history_skips_lone_oversized_turn(project, monkeypatch):
+    from rai import history_index
+
+    def fake_read(proj, session_, **kwargs):
+        start = kwargs.get("from_turn") or 1
+        if start <= 7:
+            return {
+                "turns": [{"ref": "S1 T7", "text": "x" * 30_000}],
+                "total_turns": 9,
+                "last_turn": 9,
+            }
+        return {
+            "turns": [{"ref": "S1 T8", "text": "after"}],
+            "total_turns": 9,
+            "last_turn": 9,
+        }
+
+    monkeypatch.setattr(history_index, "read_history", fake_read)
+    server = make_server(project)
+    env = payload(call(server, "read_history", session="S1", from_turn=7, to_turn=7))
+    assert env["data"]["turns"] == []
+    assert env["data"]["next_from_turn"] == 8
+    assert any(
+        "Turn 7 alone exceeds the tool budget and was skipped" in w
+        for w in env.get("warnings") or []
+    )
+    assert "from_turn=8" in env["data"]["next"]
+    # Following the cursor makes progress instead of looping on T7.
+    following = payload(
+        call(server, "read_history", session="S1", from_turn=8, to_turn=8)
+    )
+    assert following["data"]["turns"][0]["ref"] == "S1 T8"
+
+
+def test_read_history_domain_empty_page_keeps_its_cursor(project, monkeypatch):
+    from rai import history_index
+
+    def fake_read(proj, session_, **kwargs):
+        return {
+            "turns": [],
+            "total_turns": 45,
+            "last_turn": 45,
+            "truncated": True,
+            "next_from_turn": 41,
+        }
+
+    monkeypatch.setattr(history_index, "read_history", fake_read)
+    env = payload(call(make_server(project), "read_history", session="S1"))
+    assert env["data"]["next_from_turn"] == 41
+    assert "from_turn=41" in env["data"]["next"]
+    assert not any("skipped" in w for w in env.get("warnings") or [])
+
+
 def test_list_sessions_clamps_and_marks_truncated(project, monkeypatch):
     from rai import history_index
 

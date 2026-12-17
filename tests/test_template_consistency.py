@@ -568,6 +568,8 @@ def test_check_claims_body_has_the_bounded_unsupported_rule():
     assert frontmatter(COMMANDS / "check-claims.md")["agent"] == "peer"
     text = flat(body).lower()
     assert "first three pages" in text
+    assert "`limit=10` with `offset` 0, 10 and 20" in text
+    assert "a page with fewer than 10 hits" in text
     assert "leave the claim unchecked" in text
     assert "verify_quote" in text
 

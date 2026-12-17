@@ -964,10 +964,12 @@ def read_history(
         end = start + cap - 1
     warnings: list[str] = []
     next_from_turn: int | None = None
+    capped = False
     if end - start + 1 > cap:
         cut = start + cap - 1
         if cut < last:
             end = cut
+            capped = True
             next_from_turn = cut + 1
             if max_turns is None:
                 next_end = min(cut + cap, last)
@@ -1007,8 +1009,9 @@ def read_history(
         "last_turn": last,
     }
     if next_from_turn is not None:
-        result["truncated"] = True
         result["next_from_turn"] = next_from_turn
+        if capped:
+            result["truncated"] = True
     if warnings:
         result["warning"] = " ".join(warnings)
     return result
