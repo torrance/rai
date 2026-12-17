@@ -86,6 +86,11 @@ and voice.
   Reading status belongs to the writer only.
 """
 
+# read_history, agent view: a turn in a multi-turn range is a preview; read one
+# turn alone (from_turn == to_turn) for its exact text, paged by char_offset.
+HISTORY_PREVIEW_BYTES = 3_000
+HISTORY_PREVIEW_BYTES_WRITER = 8_000  # the writer's own words get more room
+HISTORY_TOOL_FIELD_BYTES = 4_000  # per stored tool args/result/error
 
 log = logging.getLogger("rai.server")
 
@@ -115,13 +120,6 @@ def _wrap_result(
     return result.model_dump(mode="json")
 
 
-# read_history, agent view: a turn in a multi-turn range is a preview; read one
-# turn alone (from_turn == to_turn) for its exact text, paged by char_offset.
-HISTORY_PREVIEW_BYTES = 3_000
-HISTORY_PREVIEW_BYTES_WRITER = 8_000  # the writer's own words get more room
-HISTORY_TOOL_FIELD_BYTES = 4_000  # per stored tool args/result/error
-
-
 def _turn_number(ref: str) -> int | None:
     match = re.search(r"\bT(\d+)\b", ref)
     return int(match.group(1)) if match else None
@@ -138,16 +136,17 @@ def _preview_turn(turn: dict[str, Any], session: str) -> None:
     if next_offset >= len(text):
         return
     n = _turn_number(str(turn.get("ref") or ""))
+    alone = "read this turn alone with from_turn equal to to_turn"
     where = (
         next_call(
             "read_history",
             session=session,
             from_turn=n,
             to_turn=n,
-            fallback="read this turn alone with from_turn equal to to_turn",
+            fallback=alone,
         )
         if n is not None
-        else "read this turn alone with from_turn equal to to_turn"
+        else alone
     )
     turn["text"] = (
         f"{page}\n[clipped: {len(text) - len(page)} more characters; "
@@ -171,12 +170,14 @@ def _page_single_turn(
         AGENT_MAX_BYTES - 4_000 - len(json.dumps(others, ensure_ascii=False).encode()),
     )
     page, next_offset = slice_page(full, char_offset, budget)
-    for _ in range(3):  # JSON escapes (\n, quotes) can enlarge the encoded page
-        over = len(json.dumps(page, ensure_ascii=False).encode()) - 2 - budget
-        if over <= 0 or len(page) <= 1:
+    for _ in range(4):
+        # JSON escapes (\n, quotes, control characters) enlarge the encoded
+        # page; shrink the raw size by the measured inflation ratio.
+        escaped = len(json.dumps(page, ensure_ascii=False).encode()) - 2
+        if escaped <= budget or len(page) <= 1:
             break
-        budget -= over + 16
-        page, next_offset = slice_page(full, char_offset, max(1, budget))
+        raw_budget = max(1, int(len(page.encode()) * budget / escaped * 0.95))
+        page, next_offset = slice_page(full, char_offset, raw_budget)
     turn["text"] = page
     if char_offset > 0:
         turn["text_start"] = min(char_offset, len(full))
@@ -899,6 +900,7 @@ def make_server(project: Project) -> FastMCP:
                 {"turns": [], "error": err},
                 warnings=[err],
             )
+        session = session.strip().upper()
         result = history_read_history(
             project,
             session,
@@ -911,7 +913,7 @@ def make_server(project: Project) -> FastMCP:
         result["requested_to_turn"] = to_turn
         _shape_history_turns(
             result,
-            session.strip().upper(),
+            session,
             single=single,
             char_offset=char_offset,
             include_tool_output=include_tool_output,
@@ -932,8 +934,8 @@ def make_server(project: Project) -> FastMCP:
             result.pop("next_char_offset", None)
             result["next_from_turn"] = first + 1
             bound_warnings.append(
-                f"Turn {first} alone exceeds the tool budget and was skipped; "
-                "its full text is available via `rai history show`."
+                f"Turn {first} could not be fitted into the tool budget and was "
+                "skipped. Tell the writer if its content matters."
             )
         if "next_char_offset" not in result:
             if result.get("truncated") and not result.get("next_from_turn"):

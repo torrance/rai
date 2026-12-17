@@ -1573,3 +1573,111 @@ def test_read_history_single_tool_turn_with_huge_payload_fits(project, monkeypat
     assert tool_result_bytes(ToolResult(**env)) <= AGENT_MAX_BYTES
     tool_view = env["data"]["turns"][0]["tool"]
     assert tool_view["tool_output_truncated"] is True
+
+
+@pytest.mark.parametrize("original", ["\x00\x1b" * 20_000, '"\\\n' * 15_000])
+def test_read_history_high_escape_inflation_pages_in_few_calls(
+    project, monkeypatch, original
+):
+    from rai import history_index
+
+    monkeypatch.setattr(
+        history_index,
+        "read_history",
+        lambda proj, s, **kw: {
+            "turns": [{"ref": "S1 T7", "speaker": "peer", "text": original}],
+            "total_turns": 9,
+            "last_turn": 9,
+        },
+    )
+    server = make_server(project)
+    pages, offset = [], 0
+    for _ in range(40):
+        args = {"session": "S1", "from_turn": 7, "to_turn": 7}
+        if offset:
+            args["char_offset"] = offset
+        env = payload(call(server, "read_history", **args))
+        assert tool_result_bytes(ToolResult(**env)) <= AGENT_MAX_BYTES
+        pages.append(env["data"]["turns"][0]["text"])
+        if "next_char_offset" not in env["data"]:
+            break
+        offset = env["data"]["next_char_offset"]
+    assert "".join(pages) == original
+    assert (
+        len(pages) <= 25
+    )  # pages stay large; they must not collapse to a few characters
+
+
+def test_read_history_writer_turns_get_a_larger_preview(project, monkeypatch):
+    from rai import history_index
+    from rai.server import HISTORY_PREVIEW_BYTES, HISTORY_PREVIEW_BYTES_WRITER
+
+    body = "x" * (HISTORY_PREVIEW_BYTES + 1_000)
+    assert len(body) < HISTORY_PREVIEW_BYTES_WRITER
+    monkeypatch.setattr(
+        history_index,
+        "read_history",
+        lambda proj, s, **kw: {
+            "turns": [
+                {"ref": "S1 T1", "speaker": "writer", "text": body},
+                {"ref": "S1 T2", "speaker": "peer", "text": body},
+            ],
+            "total_turns": 2,
+            "last_turn": 2,
+        },
+    )
+    env = payload(
+        call(make_server(project), "read_history", session="S1", from_turn=1, to_turn=2)
+    )
+    writer, peer = env["data"]["turns"]
+    assert "text_truncated" not in writer and writer["text"] == body
+    assert peer["text_truncated"] is True and peer["text_chars"] == len(body)
+
+
+def test_read_history_digest_page_previews_long_turns(project, monkeypatch):
+    from rai import history_index
+
+    monkeypatch.setattr(
+        history_index,
+        "read_history",
+        lambda proj, s, **kw: {
+            "digest": None,
+            "turns": [
+                {"ref": f"S1 T{n}", "speaker": "peer", "text": "y" * 20_000}
+                for n in (1, 2)
+            ],
+            "total_turns": 2,
+            "last_turn": 2,
+        },
+    )
+    env = payload(call(make_server(project), "read_history", session="S1"))
+    assert all(t["text_truncated"] for t in env["data"]["turns"])
+    assert tool_result_bytes(ToolResult(**env)) <= AGENT_MAX_BYTES
+
+
+def test_read_history_last_resort_skip_never_points_the_agent_at_the_cli(
+    project, monkeypatch
+):
+    from rai import history_index
+
+    # A field the shaping does not bound makes the sole turn unfittable.
+    monkeypatch.setattr(
+        history_index,
+        "read_history",
+        lambda proj, s, **kw: {
+            "turns": [
+                {"ref": "S1 T7", "speaker": "peer", "text": "hi", "odd": "x" * 30_000}
+            ],
+            "total_turns": 9,
+            "last_turn": 9,
+        },
+    )
+    env = payload(
+        call(make_server(project), "read_history", session="S1", from_turn=7, to_turn=7)
+    )
+    assert env["data"]["turns"] == []
+    assert env["data"]["next_from_turn"] == 8
+    assert "from_turn=8" in env["data"]["next"]
+    warnings = " ".join(env.get("warnings") or [])
+    assert "Turn 7" in warnings and "skipped" in warnings
+    assert "rai history show" not in warnings
