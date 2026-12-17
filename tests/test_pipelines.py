@@ -309,7 +309,7 @@ def _combined_card():
     }
 
 
-def test_read_card_clips_a_large_card(project):
+def test_read_card_returns_the_full_unclipped_text(project):
     cards.card_json_path(project, "big2024").parent.mkdir(parents=True, exist_ok=True)
     cards.card_json_path(project, "big2024").write_text(
         json.dumps({"role": "primary"}), encoding="utf-8"
@@ -318,9 +318,11 @@ def test_read_card_clips_a_large_card(project):
         "# Big\n\n" + "x" * 80_000, encoding="utf-8"
     )
     text = cards.read_card(project, "big2024")
-    assert len(text.encode("utf-8")) <= MAX_TOOL_OUTPUT_BYTES
-    assert "truncated" in text
-    assert "search_passages(kind=card)" in text
+    # The domain no longer clips; the MCP server pages at the agent budget.
+    assert len(text.encode("utf-8")) > MAX_TOOL_OUTPUT_BYTES
+    assert "x" * 1_000 in text
+    assert "search_passages(kind=card)" not in text
+    assert "verify_quote" in text
 
 
 def test_unit_reads_run_concurrently_but_the_card_keeps_unit_order(

@@ -1,11 +1,12 @@
 import json
+import re
 from pathlib import Path
 
 import anyio
 import pytest
 
 import rai.server as server_module
-from rai.output import MAX_TOOL_OUTPUT_BYTES, tool_result_bytes
+from rai.output import AGENT_MAX_BYTES, MAX_TOOL_OUTPUT_BYTES, tool_result_bytes
 from rai.provenance import ToolResult, history_provenance
 from rai.server import INSTRUCTIONS, _bounded_json_result, make_server
 
@@ -101,7 +102,7 @@ def test_bounded_json_result_keeps_one_oversized_turn_resumable():
     assert tool_result_bytes(wrapped) <= MAX_TOOL_OUTPUT_BYTES
 
 
-def test_read_notes_clips_a_huge_view(project, monkeypatch):
+def test_read_notes_pages_a_huge_view(project, monkeypatch):
     server = make_server(project)
     monkeypatch.setattr(
         server_module.notes_view,
@@ -110,8 +111,77 @@ def test_read_notes_clips_a_huge_view(project, monkeypatch):
     )
     result = call(server, "read_notes", what="claims")
     text = result.content[0].text
-    assert len(text.encode("utf-8")) <= MAX_TOOL_OUTPUT_BYTES
-    assert "truncated" in text
+    assert len(text.encode("utf-8")) <= AGENT_MAX_BYTES
+    assert "characters remain" in text
+    assert "char_offset=" in text
+
+
+def _follow_pages(call_page, first_page):
+    """Follow page footers via call_page(offset); return joined page bodies."""
+    pages = []
+    text = first_page
+    while True:
+        marker = text.rfind("\n\n[... ")
+        if marker < 0:
+            pages.append(text)
+            return pages
+        pages.append(text[:marker])
+        match = re.search(r"char_offset=(\d+)", text[marker:])
+        assert match is not None
+        text = call_page(int(match.group(1)))
+
+
+def test_read_notes_paging_round_trip(project, monkeypatch):
+    server = make_server(project)
+    original = "\n".join(f"line {n} " + "word " * 30 for n in range(400))
+    monkeypatch.setattr(
+        server_module.notes_view, "read_notes", lambda *a, **k: original
+    )
+
+    def call_page(offset):
+        return (
+            call(server, "read_notes", what="claims", char_offset=offset)
+            .content[0]
+            .text
+        )
+
+    first = call_page(0)
+    assert len(first.encode("utf-8")) <= AGENT_MAX_BYTES
+    assert "".join(_follow_pages(call_page, first)) == original
+    # Non-default arguments are repeated in the footer verbatim.
+    voiced = (
+        call(server, "read_notes", what="objections", status="open", limit=5)
+        .content[0]
+        .text
+    )
+    assert "status='open'" in voiced and "limit=5" in voiced
+    # A past-end offset returns the empty page.
+    assert (
+        call(server, "read_notes", what="claims", char_offset=999_999).content[0].text
+        == ""
+    )
+
+
+def test_read_card_paging_round_trip(project, monkeypatch):
+    server = make_server(project)
+    original = "\n".join(f"card line {n} " + "word " * 30 for n in range(400))
+    monkeypatch.setattr(server_module, "_read_card", lambda *a, **k: original)
+
+    def call_page(offset):
+        return (
+            call(server, "read_card", cite_key="big2024", char_offset=offset)
+            .content[0]
+            .text
+        )
+
+    first = call_page(0)
+    assert len(first.encode("utf-8")) <= AGENT_MAX_BYTES
+    assert "char_offset=" in first
+    assert "".join(_follow_pages(call_page, first)) == original
+    general = (
+        call(server, "read_card", cite_key="big2024", part="general").content[0].text
+    )
+    assert "part='general'" in general
 
 
 def test_read_candidate_section_no_match_fits_the_wrapped_budget(project, monkeypatch):

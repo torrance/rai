@@ -23,7 +23,13 @@ from .deep_read import deep_read as _deep_read
 from .logs import setup_logging
 from .manuscript import DRAFT_SUFFIXES, build_manuscript
 from .memory import CommitmentsStore, draft_rel, normalise_scope
-from .output import MAX_TOOL_OUTPUT_BYTES, clip_tool_text, tool_result_bytes
+from .output import (
+    AGENT_MAX_BYTES,
+    MAX_TOOL_OUTPUT_BYTES,
+    next_call,
+    page_text,
+    tool_result_bytes,
+)
 from .provenance import (
     EpistemicStatus,
     Origin,
@@ -466,11 +472,10 @@ def make_server(project: Project) -> FastMCP:
             s.close()
 
     @mcp.tool()
-    def read_card(cite_key: str, part: str = "both") -> str:
+    def read_card(cite_key: str, part: str = "both", char_offset: int = 0) -> str:
         """A source's general card and/or project note. part: general|project|both.
 
-        A long card is clipped with a visible note; use
-        search_passages(kind=card) or read_location to inspect a smaller part.
+        Long cards are paged: follow the footer's exact call to continue.
         """
         s = store()
         try:
@@ -479,7 +484,19 @@ def make_server(project: Project) -> FastMCP:
             s.close()
         if source is not None and not has_card(source):
             return no_card_message(str(source["cite_key"]), source)
-        return _read_card(project, cite_key, part)
+        text = _read_card(project, cite_key, part)
+        return page_text(
+            text,
+            char_offset=char_offset,
+            limit_bytes=AGENT_MAX_BYTES - 500,
+            next_hint=lambda n: next_call(
+                "read_card",
+                cite_key=cite_key,
+                part=part,
+                char_offset=n,
+                fallback=f"repeat your call with char_offset={n}",
+            ),
+        )
 
     @mcp.tool()
     def refresh_card(cite_key: str) -> str:
@@ -544,6 +561,7 @@ def make_server(project: Project) -> FastMCP:
         limit: int = 0,
         source: str = "",
         candidate: str = "",
+        char_offset: int = 0,
     ) -> str:
         """Read one of the project's internal records.
 
@@ -563,18 +581,22 @@ def make_server(project: Project) -> FastMCP:
         text = notes_view.read_notes(
             project, what, file, status, limit, source, candidate
         )
-        if what.strip().lower() == "brief":
-            if len(text.encode("utf-8")) > MAX_TOOL_OUTPUT_BYTES - 500:
-                return "brief is too large; run `rai brief`."
-            return text
-        text, _omitted = clip_tool_text(
+        return page_text(
             text,
-            limit_bytes=MAX_TOOL_OUTPUT_BYTES - 500,
-            hint=(
-                "Ask for a smaller limit, a C id with candidate=, or a narrower status."
+            char_offset=char_offset,
+            limit_bytes=AGENT_MAX_BYTES - 500,
+            next_hint=lambda n: next_call(
+                "read_notes",
+                what=what,
+                file=file or None,
+                status=status or None,
+                limit=limit or None,
+                source=source or None,
+                candidate=candidate or None,
+                char_offset=n,
+                fallback=f"repeat your call with char_offset={n}",
             ),
         )
-        return text
 
     @mcp.tool()
     def list_sessions(

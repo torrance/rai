@@ -11,6 +11,16 @@ from rai.memory import CommitmentsStore
 runner = CliRunner()
 
 
+def test_cli_show_is_not_clipped(project, monkeypatch):
+    import rai.cli as cli_module
+
+    huge = "\n".join(f"line {n}" for n in range(5_000))
+    monkeypatch.setattr(cli_module, "read_notes", lambda *a, **k: huge)
+    result = runner.invoke(app, ["--project", str(project.root), "show", "claims"])
+    assert result.exit_code == 0
+    assert huge in result.output
+
+
 def test_the_template_thesis_is_not_presented_as_the_writers(project):
     text = build_brief(project)
     assert "has no thesis yet (it still has the template text)" in text
