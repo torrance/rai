@@ -2,7 +2,7 @@
 
 rai helps you plan, research and test the argument of a piece of non-fiction (a book, a thesis, a long essay) while leaving the writing to you. You keep your sources in Zotero and write in your own editor. rai reads your sources, keeps track of what you have said and decided, and gives you two AI conversation partners to work with:
 
-- **Peer**, a research partner: it finds and reads passages in your library, plans with you, checks the claims in your drafts against your sources, and (only when you ask) looks for works outside your library.
+- **Peer**, a research partner: it finds and reads passages in your library, plans with you, and (only when you ask) looks for works outside your library.
 - **Critic**, a sceptical reader: it reads a draft and presses the few objections a hard-nosed specialist would raise.
 
 Neither of them writes your prose. They cannot edit your drafts, they will not suggest wording, and anything they say about your sources can be checked against the source's own text.
@@ -36,21 +36,20 @@ A little of what is going on inside rai makes it much easier to use well. There 
 
 When you run `rai refresh`, rai reads every source in your Zotero project scope and every file in `sources-local/` (or run `rai ingest` for Zotero alone, or `rai ingest --local` for local files). It splits each one into short passages, keeps their page or section locations, and indexes them so they can be found two ways: by exact words and by meaning (so a search for "workers being switched off by an algorithm" can find a passage about "deactivation"). That index is what lets the agents search your whole library in a second.
 
-On top of that index, a separate "reading" model builds some orientation material:
+On top of that index, rai prepares some orientation material — a separate reading model builds the first three rows, and rai itself indexes your drafts without a model:
 
 | What | What it is |
 | --- | --- |
 | **Source card** | A short summary of one source: what it argues, its structure, its key terms and claims, each pointing to a page. It exists so an agent can decide *which* sources and *which parts* are worth opening. |
 | **Relevance note** | A few lines on how that source bears on each of your **open questions** (the list you keep in `project.md`). |
 | **Corpus map** | A model's reading of the whole library: its main themes, where sources disagree, and which of your open questions are well covered or barely touched. It is the model's map, not your own. |
-| **Chapter notes and manuscript map** | A model's reading of your own drafts: what each chapter argues, and the whole manuscript's shape. |
-| **Claims list** | The factual and interpretive claims rai finds in each draft, each with a checking status (unchecked, supported, partly supported, contradicted, unsupported). |
+| **Draft index** | A deterministic section index of your drafts (headings, line and paragraph ranges, word counts, citations, `TODO` markers, and verbatim opening sentences). Built without a model so agents can do targeted reads. |
 
-All of this is written by AI models, so treat it as a **signpost, never as proof**. The rule rai follows throughout is: *maps point, sources prove.* A map is a model's reading, never your own map or knowledge. Anything an agent tells you about what a source says should come from the source's own words, and quotations are checked against the real text before they are shown to you.
+The first three are written by AI models, so treat them as **signposts, never as proof**. The draft index is different: its headings and ranges are worked out mechanically, and its previews are your own opening words. The rule rai follows throughout is: *maps point, sources prove.* A map is a model's reading, never your own map or knowledge. Anything an agent tells you about what a source says should come from the source's own words, and quotations are checked against the real text before they are shown to you.
 
 ### 2. Everything an agent starts with is one briefing
 
-Agents do not remember earlier conversations on their own. At the start of a session rai gives each of them a **briefing**: a short document (a few pages, kept to a fixed size) holding your thesis and open questions, a map of your drafts, what is in the library, what you have read, unresolved objections, your decisions (each with its date), and short summaries of the most recent sessions.
+Agents do not remember earlier conversations on their own. At the start of a session rai gives each of them a **briefing**: a short document (a few pages, kept to a fixed size) holding your thesis and open questions, a section index of your drafts, what is in the library, what you have read, unresolved objections, your decisions (each with its date), and short summaries of the most recent sessions.
 
 The briefing is rebuilt whenever something is recorded, so when you tell Peer a decision and it says "recorded", the next turn already shows it. For anything older or more detailed, the agents search the conversation history.
 
@@ -66,7 +65,7 @@ rai labels everything by who said it, and the agents are told to respect the lab
 
 - **Your words**: `project.md`, your drafts, your own notes in `sources-local/` (`role: writer_notes`), your recorded decisions and reading log, and your Zotero comments and notes. The agents treat these as authoritative. A Zotero highlight is the source's wording you marked, not your own prose.
 - **A source's words**: passages read straight from a source, and quotations that rai has checked against the source's text.
-- **A model's reading**: source cards, maps, chapter notes, claim checks, summaries from deep reads, session digests, and what an AI agent said in an earlier conversation (including Peer or Critic). Useful for finding things, never evidence. A map is the model's reading of your library or draft, not your own map, categories or knowledge.
+- **A model's reading**: source cards, the corpus map, summaries from deep reads, session digests, and what an AI agent said in an earlier conversation (including Peer or Critic). Useful for finding things, never evidence. A map is the model's reading of your library, not your own map, categories or knowledge.
 
 An agent is instructed not to mark something as yours unless you said it. `rai audit` lists every record labelled as yours and shows who really wrote it, and reports any that lack your words.
 
@@ -224,7 +223,7 @@ Both OpenCode providers use the same `OPENCODE_API_KEY`; the provider name decid
 | Setting | Default | What it does |
 | --- | --- | --- |
 | `[models] reading` | `opencode-go/deepseek-v4.1-flash` | Reads your sources when building source cards, and does the bounded "deep reads" Peer or Critic asks for |
-| `[models] summarising` | `opencode-go/deepseek-v4.1-flash` | Writes the combined card, relevance notes, the corpus and manuscript maps, and the session digests |
+| `[models] summarising` | `opencode-go/deepseek-v4.1-flash` | Writes the combined card, relevance notes, the corpus map, and the session digests |
 | `[models] embedding` | `ollama/qwen3-embedding:8b-q4_K_M` | Turns passages into searchable meaning fingerprints (`embedding_dims = 4096`) |
 | `[ollama] host` | `http://127.0.0.1:11434` | Where rai reaches Ollama |
 
@@ -256,7 +255,7 @@ Every project has one `rai.toml`, written by `rai new`. It contains the project'
 
 ### What `rai sync` does
 
-Several files in each project are generated by rai from your settings: `opencode.jsonc` (OpenCode's configuration), `AGENTS.md` (the agents' house rules), `.opencode/` (the agents and slash commands) and `.githooks/post-commit`. `rai sync` brings them up to date. If you have edited one by hand, rai keeps your edits; when it has a newer version, it writes that beside the file as `<file>.rai-new` for you to merge (or use `rai sync --force` to overwrite). An agent file's `model:` line is the one exception: rai updates it in place. `rai sync --check` only reports what is out of date.
+Several files in each project are generated by rai from your settings: `opencode.jsonc` (OpenCode's configuration), `AGENTS.md` (the agents' house rules), `.opencode/` (the agents) and `.githooks/post-commit`. `rai sync` brings them up to date. If you have edited one by hand, rai keeps your edits; when it has a newer version, it writes that beside the file as `<file>.rai-new` for you to merge (or use `rai sync --force` to overwrite). An agent file's `model:` line is the one exception: rai updates it in place. `rai sync --check` only reports what is out of date.
 
 ---
 
@@ -289,7 +288,7 @@ Then:
    rai refresh --dry-run     # shows what would be rebuilt from the current index, and roughly how many model calls
    rai refresh
    ```
-   `rai refresh` does everything in order: reads new or changed sources into the index, imports recent conversations, maps your drafts, builds source cards and relevance notes for anything out of date, updates the corpus map, writes waiting history digests, and rebuilds the briefing. One exception: summaries that are out of date *only* because you changed the reading or summarising model are deferred (and reported) rather than rebuilt — new and changed material still builds under the new model, and `rai refresh --all-stale` rebuilds the deferred summaries when you are ready (digests at most 20 per run). The first run on a large library takes a while and makes many model calls. It is safe to interrupt and run again: finished work is kept.
+   `rai refresh` does everything in order: reads new or changed sources into the index, imports recent conversations, indexes your drafts, builds source cards and relevance notes for anything out of date, updates the corpus map, writes waiting history digests, and rebuilds the briefing. One exception: summaries that are out of date *only* because you changed the reading or summarising model are deferred (and reported) rather than rebuilt — new and changed material still builds under the new model, and `rai refresh --all-stale` rebuilds the deferred summaries when you are ready (digests at most 20 per run). The first run on a large library takes a while and makes many model calls. It is safe to interrupt and run again: finished work is kept.
 5. **Start working:**
    ```bash
    rai open
@@ -312,10 +311,6 @@ In the session you just talk. Some things happen because you say them:
 > "Put C5 on the maybe pile; don't show me C6 again." → recorded on the reading list
 
 There is nothing to do at the end of a session: just close OpenCode. `rai` picks the conversation up the next time you run `rai open`.
-
-| Command | When to use it |
-| --- | --- |
-| `/check-claims drafts/ch1.md` | To check the claims in a draft against your library. |
 
 An agent may offer a reading candidate or a report, but it does not record or write one until you answer, ask or agree. An offer you don't answer records nothing. Every agent confirms what it records in one line ("Recorded: O3 dismissed"). If it does not say so, it did not record it: ask again.
 
@@ -361,10 +356,6 @@ Matching uses a shared DOI, URL, OpenAlex identifier or ISBN, or for books with 
 
 For works in your own library there is also `rai refs KEY`, which uses the footnotes and bibliographies rai has already read to list what a source cites and which other sources in your library cite it (with the page). It works well for books and chapters the online databases cover poorly. The matches are heuristic (by DOI, or by a close title and year), so treat them as leads.
 
-### Checking your claims
-
-`/check-claims drafts/ch1.md` has Peer go through the unchecked claims in that draft. For each one it searches the library, reads the evidence, verifies any exact wording, and records a status: supported, partly supported, contradicted or unsupported. A status says what the *library* shows, not whether your argument is right. Claims whose wording changed a little since they were last checked are marked for a second look. `rai status` shows the counts, and `rai show claims` lists them.
-
 ### What Peer writes
 
 Short answers stay in the chat. If you ask for a report, or accept Peer's offer to write one, substantial cited findings go to `reports/research/` and longer plans to `reports/plans/`. Peer says where it saved them. It does not write a report or plan on its own initiative. It may propose edits to `project.md` in the chat, but makes them only after you approve each one.
@@ -376,7 +367,7 @@ Short answers stay in the chat. If you ask for a report, or accept Peer's offer 
 Critic's job is to disagree with you usefully.
 
 1. Ask it to stress-test a draft: "Critique `drafts/02-argument.md`."
-2. Critic reads the whole draft and its chapter note, and first checks what is already settled: objections you dismissed (it will not raise them again), objections you answered (it looks again only if the paragraph has changed since), and your decisions. It also searches earlier conversations for settled discussion of the draft. It may check a factual claim or look for the strongest opposing view in your library or, if it helps, outside.
+2. Critic reads the whole draft (or uses the draft index for a single section), and first checks what is already settled: objections you dismissed (it will not raise them again), objections you answered (it looks again only if the paragraph has changed since), and your decisions. It also searches earlier conversations for settled discussion of the draft. It may check a factual claim or look for the strongest opposing view in your library or, if it helps, outside.
 3. It raises **at most five** objections, most important first. Each gets an id (`O1`, `O2`, ...) and a paragraph range, for example "O12 (para 14): the survey is from 1958". It says when an objection is its own judgement rather than something the sources show.
 4. You respond in chat, and Critic records your response:
 
@@ -496,9 +487,9 @@ rai guesses from the Zotero item type (letters, manuscripts, interviews, documen
 
 Write in your own editor in `drafts/` (`.md`, `.markdown` or `.typ`), citing with your Better BibTeX keys: `[@ruiz2021platform, p. 4]` or `@ruiz2021platform[p. 4]`.
 
-rai keeps up with your drafts in the background. Each time you **commit** a change under `drafts/`, a git hook runs `rai manuscript` and `rai brief`: it re-reads the changed draft, updates its chapter note and its list of claims (carrying over the status of claims whose wording has barely changed), and rebuilds the briefing. If you do not commit, run `rai manuscript` yourself. Neither Peer nor Critic can edit a draft, and neither will offer replacement wording.
+rai keeps up with your drafts in the background. Each time you **commit** a change under `drafts/`, a git hook runs `rai manuscript` and `rai brief`: it rebuilds the deterministic draft section index and citation list (no model calls), and rebuilds the briefing. If you do not commit, run `rai manuscript` yourself. Neither Peer nor Critic can edit a draft, and neither will offer replacement wording.
 
-Because rai tracks which draft text each objection and claim check was made against, it can tell you when "the draft has changed since this was decided".
+Because rai tracks which draft text each objection was made against, it can tell you when "the draft has changed since this was decided".
 
 ---
 
@@ -511,14 +502,14 @@ You will use a handful of these constantly and the rest rarely. Commands that ru
 | Command | What it does |
 | --- | --- |
 | `rai open` | Bring recent conversations in, rebuild the briefing, and start OpenCode in the project |
-| `rai refresh [--no-ingest] [--dry-run] [--all-stale]` | Bring new and changed material up to date: ingest sources, import recent conversations, map drafts, rebuild changed cards and maps, write waiting digests, and rebuild the briefing. Summaries out of date only because the reading/summarising model changed are deferred and reported; `--all-stale` rebuilds them too (history digests at most 20 per run). `--dry-run` shows what would be rebuilt now (and what would be deferred) from the current index and how many model calls it would make; new or changed sources are counted only after ingest runs |
-| `rai status` | What is flagged or out of date, claims and objections at a glance, the history's size and waiting digests, and how the tools are being used |
+| `rai refresh [--no-ingest] [--dry-run] [--all-stale]` | Bring new and changed material up to date: ingest sources, import recent conversations, indexes drafts, rebuild changed cards and maps, write waiting digests, and rebuild the briefing. Summaries out of date only because the reading/summarising model changed are deferred and reported; `--all-stale` rebuilds them too (history digests at most 20 per run). `--dry-run` shows what would be rebuilt now (and what would be deferred) from the current index and how many model calls it would make; new or changed sources are counted only after ingest runs |
+| `rai status` | What is flagged or out of date, objections at a glance, the history's size and waiting digests, and how the tools are being used |
 
 **Your records and history**
 
 | Command | What it does |
 | --- | --- |
-| `rai show WHAT` | Print one of the project's records: `decisions`, `objections [--status unresolved]`, `reading`, `candidates [--status shortlisted\|maybe\|read\|dismissed\|possible_match] [--candidate C9] [--limit N]`, `claims`, `sources [--limit N]`, `annotations [--source KEY] [--limit N]`, `pairings` (connections across your literatures), `brief`, `corpus_map`, `manuscript_map`, `chapter_note --file DRAFT`. `corpus_map`, `manuscript_map` and `chapter_note` are model-generated readings, not your own words. |
+| `rai show WHAT` | Print one of the project's records: `decisions`, `objections [--status unresolved]`, `reading`, `candidates [--status shortlisted\|maybe\|read\|dismissed\|possible_match] [--candidate C9] [--limit N]`, `sources [--limit N]`, `annotations [--source KEY] [--limit N]`, `brief`, `corpus_map`, `draft_index [--file DRAFT]`. `corpus_map` is a model-generated reading, not your own words. |
 | `rai history list` | List earlier sessions, newest first |
 | `rai history show S14 [--turns 30-40] [--tool-output]` | Show a session's digest or read its turns; when no digest covers the session yet, it points at the turns to read instead. `--tool-output` adds a tool call's stored arguments, result and error, and reports clipping or OpenCode truncation |
 | `rai history search "query" [--exact] [--speaker writer]` | Search earlier conversations |
@@ -543,7 +534,7 @@ You will use a handful of these constantly and the rest rarely. Commands that ru
 
 | Command | What it does |
 | --- | --- |
-| `rai manuscript [FILE] [--force]` | Re-read changed drafts: chapter notes, claims, manuscript map. A bulk run defers chapter notes and the manuscript map when they are out of date only because the model changed; naming a file bypasses that deferral (the draft still maps only if stale), and `--force` rebuilds even unchanged drafts |
+| `rai manuscript [FILE]` | Rebuild the deterministic draft section index (headings, line/paragraph ranges, citations, verbatim opening text) and `citations.json`. No model calls. |
 | `rai brief` | Rebuild the briefing |
 
 **Setup and maintenance**

@@ -8,7 +8,7 @@ rai is a local research harness for long-form non-fiction. It:
 
 1. Extracts sources from read-only Zotero local API storage or `sources-local/` into location-addressable text blocks.
 2. Embeds overlapping chunks into SQLite (FTS5 keyword search + sqlite-vec / NumPy vector search merged by Reciprocal Rank Fusion).
-3. Runs structured **Context-First** LLM pipelines (`PROMPT_VERSION = "5"`) storing **canonical JSON** state for source cards, project relevance notes, corpus maps, chapter notes and manuscript maps; claim checks are append-only ledger events rendered to `.rai/claims.md` (Markdown is only a one-way human view).
+3. Runs structured **Context-First** LLM pipelines (`PROMPT_VERSION = "5"`) storing **canonical JSON** state for source cards, project relevance notes, corpus maps (Markdown is only a one-way human view). Drafts use a deterministic section index with zero LLM calls.
 4. Keeps every past conversation word for word in a git-tracked history, indexes it with search embeddings, writes validated per-session digests as an index, and keeps writer records in an append-only commitments ledger.
 5. Enforces a typed **provenance boundary** (`Provenance` + `ToolResult[T]` envelopes on structured MCP responses; compiled XML attributes in `.rai/brief.md`).
 6. Serves two primary OpenCode agents (**Peer** and **Critic**), keeping raw reading bounded inside an internal `deep_read` MCP tool (`[models].reading`) with automatic quotation verification and no manuscript-prose generation.
@@ -48,7 +48,7 @@ The harness checkout and writer projects are independent: rai can be installed a
 | --- | --- | --- |
 | **PyMuPDF, Docling & EbookLib** | PDF/EPUB/HTML block extraction | Printed page labels preserved for PDFs; EPUBs walk the body as leaf block elements, so `<p>` and calibre/Kobo `<div>` paragraphs extract identically, with the TOC seeding chapter paths; Docling runs on the installed PyTorch backend (CPU by default on Linux/Windows, MPS on Apple Silicon; CUDA or a ROCm family group optional); `needs_ocr` / `low_text` quality gates (no silent OCR guessing) |
 | **Metadata-only sources** | Zotero items with no file attachment | `status=metadata_only`: bibliographic record, reading status and the writer's Zotero notes only; no blocks, chunks or card. A file attachment that is missing on disk remains a skip, so text is never silently discarded. |
-| **Pandoc-based Markdown/Typst parser** | Draft AST & claim extraction | Exact paragraph indexing + cited key tracking into the claims ledger & `.rai/citations.json`; regex fallback when Pandoc is unavailable |
+| **Pandoc-based Markdown/Typst parser** | Draft AST & section/citation indexing | Exact paragraph indexing + cited key tracking into `.rai/manuscript/<id>.json` & `.rai/citations.json` (headings, line/para ranges, verbatim opening text, zero LLM calls); regex fallback when Pandoc is unavailable |
 | **Hybrid retrieval** | `search_passages` & `search_history` | SQLite FTS5 + sqlite-vec/NumPy fused with Reciprocal Rank Fusion (`1 / (60 + rank + 1)` for 1-based ranks) |
 | **`verify_quote`** | Exact, elided, & RapidFuzz quote check | Normalizes NFKC/hyphens/dashes; returns `exact | near | elsewhere | not_found` |
 | **Typed `Provenance`** | `provenance.py` (`Origin`, `EpistemicStatus`, `VoiceOwner`) | Separates writer prose and records, project specs, primary excerpts, pipeline orientation, agent synthesis, external candidates and harness text |
@@ -63,9 +63,9 @@ Rai's own chat stages (`reading`, `summarising`) and `embedding` each name a `pr
 
 v2 eliminates Markdown-as-database round-tripping:
 
-- **Canonical truth** lives in `.rai/cards/<cite_key>.json`, `.rai/sources/<cite_key>.json`, `.rai/corpus/map.json`, `.rai/manuscript/<chapter>.json`, `.rai/manuscript/map.json`, the append-only ledgers and history under `.rai/ledger/` (which also hold the claims; `.rai/claims.md` is a rendered view), and SQLite `library.db` for derived indexes.
+- **Canonical truth** lives in `.rai/cards/<cite_key>.json`, `.rai/sources/<cite_key>.json`, `.rai/corpus/map.json`, `.rai/manuscript/<id>.json` (deterministic section index), the append-only ledgers and history under `.rai/ledger/`, and SQLite `library.db` for derived indexes.
 - **`staleness`** compares source hashes, stage model identifiers (`provider/model`, so moving a stage to another provider invalidates its artefacts), per-artefact prompt version (a hash of just the prompts that artefact is built from, `llm.ARTEFACT_PROMPTS`; the global `PROMPT_VERSION` is a manual "rebuild everything" epoch), and upstream JSON hashes directly. Chat agent models are not staleness inputs: they only affect generated OpenCode files.
-- **Model-only deferral:** routine rebuild paths (`refresh`, bulk `cards`/`manuscript` — including the post-commit hook — and bare/background `history digest`) defer artefacts whose *only* stale reason is a `reading`/`summarising` model change, and rebuild everything else. Cards/notes/chapters classify via `cards.partition_model_only` against their per-module model-changed reason; digests via the candidate `model_stale` field; maps via their own reason constant. An embedding-model change is an input change, not deferrable. Escapes: `refresh --all-stale`, `history digest --all-stale`, `cards --all` (and `--notes-only --all`), `manuscript --force`, plain `rai map`, named targets, and the MCP refresh tools. Maps defer only on their own model-only reason with no feeding subset rebuilt in the same pass.
+- **Model-only deferral:** routine rebuild paths (`refresh`, bulk `cards` and bare/background `history digest`) defer artefacts whose *only* stale reason is a `reading`/`summarising` model change, and rebuild everything else. Cards/notes classify via `cards.partition_model_only` against their per-module model-changed reason; digests via the candidate `model_stale` field; maps via their own reason constant. An embedding-model change is an input change, not deferrable. Escapes: `refresh --all-stale`, `history digest --all-stale`, `cards --all` (and `--notes-only --all`), plain `rai map`, named targets, and the MCP refresh tools. Maps defer only on their own model-only reason, with no feeding subset rebuilt in the same pass and the map present.
 - **Markdown renders** (`.rai/cards/<cite_key>.md`, `.rai/sources/<cite_key>.md`, `.rai/corpus/map.md`, `reports/reading-list.md`, etc.) are strictly derived views for human reading or MCP string display—never parsed back into state.
 
 ---
@@ -138,8 +138,8 @@ A digest is a model's index entry for one session, written by `history_digest.py
 | `rai open`, before OpenCode starts | Ingest up to 5 changed sessions (keywords only, no embeddings), rebuild the briefing, spawn the background job |
 | Background job (`rai history digest`, detached) | Ingest anything remaining, embed new turns, write digests for sessions needing one (missing/behind/prompt-stale/invalid; model-only stale digests deferred unless `--all-stale`; no quiet window when started by `rai open`), recompute links, rebuild the briefing |
 | `rai status` | Ingest (no digests). Report history state |
-| `rai refresh` | Ingest, changed-only rebuild of chapters/cards/notes/maps (model-only stale artefacts deferred and reported; `--all-stale` includes them), then the background job in the foreground |
-| Post-commit hook | Runs `rai manuscript` (bulk changed-only, so model-only chapter notes/map defer) and `rai brief` |
+| `rai refresh` | Ingest, deterministic draft index update, changed-only rebuild of cards/notes/corpus map (model-only stale artefacts deferred and reported; `--all-stale` includes them), then the background job in the foreground |
+| Post-commit hook | Runs `rai manuscript` (deterministic section index + citations, no LLM calls) and `rai brief` |
 
 ### Briefing
 
@@ -188,7 +188,7 @@ Instead of juggling a separate OpenCode reader subagent, v2 runs only **two prim
   - Instructed to remain in the library and the conversation history unless explicitly asked to search outside (`websearch`, `papers_search_papers`, `trace_citations`).
 - **`critic`** (`mode: primary`, `model: [agents].critic`):
   - Full adversarial draft critique: raises objections (`rai_raise_objections`), logs writer resolutions, runs web/paper/candidate checks for counter-evidence, and writes feedback only in `reports/feedback/**` when the writer asks or agrees.
-  - Reads the writer's records and the conversation history (`read_notes`, `list_sessions`, `search_history`, `read_history`), and records the writer's decisions, objection dispositions, reading status, candidate decisions and library-match judgements when they state them; denied `update_claim` and `edit drafts/**`.
+  - Reads the writer's records and the conversation history (`read_notes`, `list_sessions`, `search_history`, `read_history`), and records the writer's decisions, objection dispositions, reading status, candidate decisions and library-match judgements when they state them; denied `edit drafts/**`.
 - **Internal `deep_read` (`src/rai/deep_read.py`, MCP `rai_deep_read`)**:
   - Accessible to both `peer` and `critic`.
   - Invokes `[models].reading` (`chat_json(..., stage="reading", load_prompt("deep_read"))`) inside the MCP process.
@@ -198,10 +198,10 @@ Instead of juggling a separate OpenCode reader subagent, v2 runs only **two prim
   - Both paths receive the source's real table of contents and include it in the reading prompt. The serialized result is bounded: at most 8 passages, then the TOC and secondary fields are trimmed as needed, with claims last; `passages_truncated`, `table_of_contents_truncated` and `next` say what was cut. The deep-read TOC itself is filled by level (parts and chapters before subsections) within a fixed 4 KB / 60-entry orientation budget; the full bounded outline remains available from `read_location("toc")`.
 
 ### Slash commands
-One focused OpenCode command ships in `.opencode/commands/`:
-- `/check-claims`: walks `unchecked` claims, and claims marked for re-check, in a draft file using library search + `read_location` / `deep_read` + `verify_quote`, and updates them via `update_claim`.
 
-Sessions have no wrap or tidy-up ceremony. Rai keeps the whole conversation; a background digest indexes it afterwards.
+No slash commands currently ship in `.opencode/commands/` (sessions have no
+wrap or tidy-up ceremony). Rai keeps the whole conversation; a background
+digest indexes it afterwards.
 
 ---
 
@@ -218,7 +218,7 @@ Sessions have no wrap or tidy-up ceremony. Rai keeps the whole conversation; a b
 | `writer_annotations`, `writer_annotations_fts` | The writer's Zotero highlights, margin comments and child notes, with resolved block locations |
 | `references_out` | Footnote and bibliography entries parsed from each source, with their best library/candidate match |
 | `units` | Cached per-unit reading JSON keyed by `(source_id, unit_no)`; prompt version and model decide reuse |
-| `notes` | Artefact metadata: hashes and staleness tracking for cards, project notes, corpus/manuscript maps and chapter notes |
+| `notes` | Artefact metadata: hashes and staleness tracking for cards, project notes and the corpus map |
 | `history_turns`, `history_turns_fts`, `history_turns_vec` | Derived index over `.rai/ledger/history/*.jsonl`; tool turns are keyword-only |
 | `history_digest_rows`, `history_digest_fts`, `history_digest_vec` | Derived index over `.rai/history_digests/*.json` |
 | `history_links` | Derived pointers from writer records to turns |
@@ -253,14 +253,13 @@ Sessions have no wrap or tidy-up ceremony. Rai keeps the whole conversation; a b
 | `verify.py` | Verbatim, elided, & RapidFuzz quote verifier |
 | `cards.py` | Canonical JSON card & project note builders + Markdown renderers; `has_card` excludes writer notes and metadata-only sources; `read_card` returns the full rendered string (the server pages it) |
 | `corpus_map.py` | Single-pass or scikit-learn clustered corpus map builder (JSON + rendered view) |
-| `manuscript.py` | Pandoc-based Markdown/Typst draft parser with regex fallback, canonical JSON chapter/manuscript maps, claims sync |
+| `manuscript.py` | Pandoc-based Markdown/Typst draft parser with regex fallback, deterministic section index (line/para ranges, citations, verbatim opening text), `citations.json` |
 | `candidates.py` | OpenAlex/Unpaywall/arXiv candidate fetching with recorded access attempts, citation-graph snowballing (`trace_citations`), section extraction, bibliographic metadata capture, readable `reading-list.md` rendering; bounds candidate text, profiles and citation lists |
 | `references.py` | Local citation graph parsed from the library's own footnotes and bibliographies |
 | `notes.py` | Read-only formatted views for the `read_notes` MCP tool and `rai show` CLI, including one-candidate detail and `limit` footers |
 | `history.py` | The conversation ledger: session handles, append-only turn files, ingestion and forgetting |
 | `history_index.py` | Derived turn/digest search index, history tools and record links |
 | `history_digest.py` | Background digest job, transcript rendering and digest validation |
-| `pairings.py` | Deterministic co-citation graph across claims and reports |
 | `check.py` | CLI quote-verification auditor over reports and source cards |
 | `audit.py` | Provenance audit behind `rai audit`, with each record's turn link |
 | `render.py` | Project template renderer (`opencode.jsonc`, agent frontmatter, hook) and three-way `rai sync`; writes the `[agents]` model refs |
@@ -338,7 +337,7 @@ deterministic harness text is not attributed to the writer or a source.
   is the source's wording they marked; only their comments and notes are their
   own words.
 - `project_spec` (`authoritative`, `voice=writer`): `project.md` content supplied to
-  relevance, corpus-map and manuscript-map prompts.
+  relevance and corpus-map prompts.
 - `harness`: deterministic instructions and state compiled by rai itself, not a
   claim by the writer, a source or a model.
 - `primary_source_excerpt` (`verified_quote` / `unverified`, `voice=source_author`):
@@ -348,11 +347,11 @@ deterministic harness text is not attributed to the writer or a source.
   is a `pipeline_summary`; each of its passages is tagged individually and only those
   marked verified are the source's own words.
 - `pipeline_summary` (`orientation_only`, `voice=pipeline_model`): cards, project
-  notes, corpus map, chapter notes, manuscript map. Signposts only. The rendered
-  map and chapter-note files say in their own text that they are a model's reading;
-  the brief labels a map block `pipeline_summary` only when it contains model prose.
+  notes and corpus map. Signposts only. The rendered corpus map says in its
+  own text that it is a model's reading; `draft_index` is deterministic harness
+  metadata plus verbatim writer opening text (`origin="harness"`).
 - `agent_memory` (`synthesis`, `voice=research_agent`): an AI agent's words:
-  objections, claim checks and candidate assessments.
+  objections and candidate assessments.
 - `conversation_history` (`historical`, `voice=mixed`): turns from earlier
   conversations. Each hit carries its own speaker and date.
 - `history_digest` (`orientation_only`, `voice=pipeline_model`): a model's summary
@@ -380,7 +379,8 @@ inside `.rai/` keeps Markdown to one-way views.
 
 The briefing is loaded through OpenCode's `instructions` setting, and rai rebuilds
 `.rai/brief.md` after every recording tool (decisions, objections, reading status,
-candidate decisions and claims), and after the background history job.
+candidate decisions, library-match judgements and candidate saves), and after the
+background history job.
 
 OpenCode re-reads instruction files every turn, not only at the start of a session
 (checked on OpenCode 2.3.2: a decision recorded in one turn was quoted from the
