@@ -143,3 +143,160 @@ def test_draft_path_guards_reject_non_drafts(project):
     )
     assert result.exit_code == 0, result.output
     assert "1 draft file(s) indexed." in result.output
+
+
+def test_symlink_alias_with_wrong_extension_renders_canonical_draft(project):
+    import os
+
+    from rai.notes import read_notes
+
+    draft = project.drafts_dir / "real.md"
+    draft.write_text("# Real\n\nBody [@k1].\n", encoding="utf-8")
+    try:
+        os.symlink(draft, project.drafts_dir / "alias.txt")
+    except OSError:
+        pytest.skip("symlinks unavailable")
+    # Resolved target validates as a draft; the canonical draft renders.
+    rendered = read_notes(project, "draft_index", file="drafts/alias.txt")
+    assert rendered.startswith("# drafts/real.md")
+
+
+def test_draft_files_dedupes_symlink_aliases(project):
+    import json
+    import os
+
+    from rai.manuscript import build_manuscript, draft_files
+
+    sub = project.drafts_dir / "sub"
+    sub.mkdir()
+    real = sub / "real.typ"
+    real.write_text("= Real\n\nBody @k2[p. 1].\n", encoding="utf-8")
+    try:
+        os.symlink(real, project.drafts_dir / "alias.md")
+    except OSError:
+        pytest.skip("symlinks unavailable")
+    assert [p.name for p in draft_files(project)] == ["real.typ"]
+    build_manuscript(project, say=lambda _: None)
+    cites = json.loads(
+        (project.state_dir / "citations.json").read_text(encoding="utf-8")
+    )
+    assert cites == {"k2": {"drafts/sub/real.typ": 1}}
+
+
+def test_malformed_cache_recomputes_and_bad_indexed_date_is_empty(project):
+    import json
+
+    from rai.cards import write_json
+    from rai.manuscript import (
+        _valid_index,
+        build_manuscript,
+        index_json_path,
+        indexed_on,
+        load_or_index_draft,
+    )
+
+    path = project.drafts_dir / "a.md"
+    path.write_text("# A\n\nBody.\n", encoding="utf-8")
+    build_manuscript(project, say=lambda _: None)
+    jpath = index_json_path(project, path)
+    record = json.loads(jpath.read_text(encoding="utf-8"))
+    record["sections"][0]["level"] = None
+    write_json(jpath, record)
+    assert _valid_index(record) is False
+    # Recomputes instead of raising TypeError in render/brief.
+    assert load_or_index_draft(project, path)["sections"][0]["level"] == 1
+    record["sections"][0]["level"] = 1
+    for bad in (None, "bad", "2026-13-45"):
+        record["indexed"] = bad
+        write_json(jpath, record)
+        assert indexed_on(project, path) == ""
+
+
+def test_indented_fence_does_not_swallow_headings(project):
+    from rai.manuscript import build_section_index
+
+    path = project.drafts_dir / "a.md"
+    path.write_text("# A\n\n    ```\n\n# B\n\nBody.\n", encoding="utf-8")
+    record = build_section_index(project, path)
+    assert [s["title"] for s in record["sections"]] == ["A", "B"]
+
+
+@needs_pandoc
+def test_pandoc_heading_attributes_attach_paragraphs(project):
+    from rai.manuscript import build_section_index
+
+    path = project.drafts_dir / "a.md"
+    path.write_text(
+        "# Pre\n\nLead para.\n\n# Intro {#sec:intro}\n\nFirst para.\n\n"
+        "# Next\n\nSecond para.\n",
+        encoding="utf-8",
+    )
+    record = build_section_index(project, path)
+    pre, intro, nxt = record["sections"]
+    assert (pre["start_para"], pre["end_para"]) == (1, 1)
+    assert (intro["start_para"], intro["end_para"]) == (2, 2)
+    assert (nxt["start_para"], nxt["end_para"]) == (3, 3)
+
+
+def test_clip_preview_keeps_long_token_after_short_sentence():
+    from rai.manuscript import _clip_preview
+
+    preview = _clip_preview("Short. " + "x" * 300)
+    assert len(preview) == 240
+    assert preview.endswith("…")
+    assert preview.startswith("Short. xxx")
+
+
+def test_vertical_tab_does_not_inflate_line_numbers():
+    from rai.manuscript import _scan_raw_sections
+
+    sections = _scan_raw_sections("# A\nline with \v tab\n# B\nnext\n", "markdown")
+    by_title = {s["title"]: s for s in sections}
+    assert by_title["B"]["start_line"] == 3
+
+
+@needs_pandoc
+def test_section_citations_have_no_regex_noise(project):
+    from rai.manuscript import build_section_index
+
+    path = project.drafts_dir / "a.md"
+    # NB: a bare https://example.com/@handle IS a Pandoc citation (AuthorInText
+    # node in the autolink text), so the URL case uses the angle form, which
+    # Pandoc parses as a plain Link.
+    path.write_text(
+        "# Head\n\n"
+        "Text `@fake1` <!-- @fake2 --> <https://example.com/@fake3> "
+        "[-@suppressed2020] real [@real2020].\n",
+        encoding="utf-8",
+    )
+    record = build_section_index(project, path)
+    cites = record["sections"][0]["citations"]
+    assert "real2020" in cites
+    assert "suppressed2020" in cites
+    assert not {"fake1", "fake2", "fake3"} & set(cites)
+
+
+def test_record_words_equal_sum_of_section_words(project):
+    from rai.manuscript import build_section_index
+
+    path = project.drafts_dir / "a.md"
+    path.write_text(
+        "---\ntitle: Some Frontmatter Words\n---\n\n"
+        "# Sec\n\nBody words here.\n\n```\ncode fence words galore\n```\n",
+        encoding="utf-8",
+    )
+    record = build_section_index(project, path)
+    assert record["words"] == sum(s["words"] for s in record["sections"]) == 4
+
+
+def test_todo_flags_word_boundaries_only(project):
+    from rai.manuscript import build_section_index
+
+    path = project.drafts_dir / "a.md"
+    path.write_text(
+        "# S\n\nTODOs are fine.\n\nTODO fix this.\n\n"
+        "TO DO later.\n\nThings to do here.\n",
+        encoding="utf-8",
+    )
+    record = build_section_index(project, path)
+    assert record["sections"][0]["todos"] == [2, 3]

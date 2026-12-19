@@ -125,6 +125,7 @@ def test_brief_labels_model_prose_and_harness_separately(project):
     library = children["library_inventory"]
     assert draft.attrib["origin"] == "harness"
     assert "warning" not in draft.attrib
+    assert "Deterministic draft index" in (draft.text or "")
     assert library.attrib["origin"] == "pipeline_summary"
     assert library.attrib["epistemic_status"] == "orientation_only"
     assert library.attrib["warning"] == BRIEF_LIBRARY_WARNING
