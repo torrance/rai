@@ -48,7 +48,7 @@ The harness checkout and writer projects are independent: rai can be installed a
 | --- | --- | --- |
 | **PyMuPDF, Docling & EbookLib** | PDF/EPUB/HTML block extraction | Printed page labels preserved for PDFs; EPUBs walk the body as leaf block elements, so `<p>` and calibre/Kobo `<div>` paragraphs extract identically, with the TOC seeding chapter paths; Docling runs on the installed PyTorch backend (CPU by default on Linux/Windows, MPS on Apple Silicon; CUDA or a ROCm family group optional); `needs_ocr` / `low_text` quality gates (no silent OCR guessing) |
 | **Metadata-only sources** | Zotero items with no file attachment | `status=metadata_only`: bibliographic record, reading status and the writer's Zotero notes only; no blocks, chunks or card. A file attachment that is missing on disk remains a skip, so text is never silently discarded. |
-| **Pandoc-based Markdown/Typst parser** | Draft AST & section/citation indexing | Exact paragraph indexing + cited key tracking into `.rai/manuscript/<id>.json` & `.rai/citations.json` (headings, line/para ranges, verbatim opening text, zero LLM calls); regex fallback when Pandoc is unavailable |
+| **Pandoc-based Markdown/Typst parser** | Draft AST & section/citation indexing | Exact paragraph indexing + cited key tracking into `.rai/manuscript/<id>.json` & `.rai/citations.json` (headings, line/para ranges, opening text from the raw draft, zero LLM calls); regex fallback when Pandoc is unavailable |
 | **Hybrid retrieval** | `search_passages` & `search_history` | SQLite FTS5 + sqlite-vec/NumPy fused with Reciprocal Rank Fusion (`1 / (60 + rank + 1)` for 1-based ranks) |
 | **`verify_quote`** | Exact, elided, & RapidFuzz quote check | Normalizes NFKC/hyphens/dashes; returns `exact | near | elsewhere | not_found` |
 | **Typed `Provenance`** | `provenance.py` (`Origin`, `EpistemicStatus`, `VoiceOwner`) | Separates writer prose and records, project specs, primary excerpts, pipeline orientation, agent synthesis, external candidates and harness text |
@@ -253,7 +253,7 @@ digest indexes it afterwards.
 | `verify.py` | Verbatim, elided, & RapidFuzz quote verifier |
 | `cards.py` | Canonical JSON card & project note builders + Markdown renderers; `has_card` excludes writer notes and metadata-only sources; `read_card` returns the full rendered string (the server pages it) |
 | `corpus_map.py` | Single-pass or scikit-learn clustered corpus map builder (JSON + rendered view) |
-| `manuscript.py` | Pandoc-based Markdown/Typst draft parser with regex fallback, deterministic section index (line/para ranges, citations, verbatim opening text), `citations.json` |
+| `manuscript.py` | Pandoc-based Markdown/Typst draft parser with regex fallback, deterministic section index (line/para ranges, citations, opening text from the raw draft), `citations.json` |
 | `candidates.py` | OpenAlex/Unpaywall/arXiv candidate fetching with recorded access attempts, citation-graph snowballing (`trace_citations`), section extraction, bibliographic metadata capture, readable `reading-list.md` rendering; bounds candidate text, profiles and citation lists |
 | `references.py` | Local citation graph parsed from the library's own footnotes and bibliographies |
 | `notes.py` | Read-only formatted views for the `read_notes` MCP tool and `rai show` CLI, including one-candidate detail and `limit` footers |
@@ -349,7 +349,7 @@ deterministic harness text is not attributed to the writer or a source.
 - `pipeline_summary` (`orientation_only`, `voice=pipeline_model`): cards, project
   notes and corpus map. Signposts only. The rendered corpus map says in its
   own text that it is a model's reading; `draft_index` is deterministic harness
-  metadata plus verbatim writer opening text (`origin="harness"`).
+  metadata plus writer opening text from the raw draft (`origin="harness"`).
 - `agent_memory` (`synthesis`, `voice=research_agent`): an AI agent's words:
   objections and candidate assessments.
 - `conversation_history` (`historical`, `voice=mixed`): turns from earlier

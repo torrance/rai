@@ -18,7 +18,7 @@ WHAT = {
     "corpus_map": "themes, debates, coverage of the open questions, gaps",
     "draft_index": (
         "deterministic section index of the drafts: headings, line/para "
-        "ranges, word counts, citations, TODOs, verbatim opening text (file=)"
+        "ranges, word counts, citations, TODOs, opening text (raw source, file=)"
     ),
     "objections": "objections raised and what was decided (file=, status=)",
     "decisions": "decisions the writer has stated",

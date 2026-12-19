@@ -51,7 +51,7 @@ Exceptions: read a draft in full when asked to critique it, and do your agent's 
 ## Provenance and epistemic boundaries
 Know which of four origins every piece of text comes from:
 1. **The writer, now.** What the writer says in this conversation outranks everything else.
-2. **The writer's files and records.** `project.md`, `drafts/` (and verbatim opening previews in `draft_index`), recorded decisions (`D*`), reading log, objection dispositions, candidate decisions, Zotero comments/notes, and `sources-local/` files marked as writer notes. Authoritative about what the writer said or chose on that date; the writer may change their mind later.
+2. **The writer's files and records.** `project.md`, `drafts/` (and opening previews (raw source) in `draft_index`), recorded decisions (`D*`), reading log, objection dispositions, candidate decisions, Zotero comments/notes, and `sources-local/` files marked as writer notes. Authoritative about what the writer said or chose on that date; the writer may change their mind later.
 3. **The sources.** Passages from `read_location`, quotes passing `verify_quote`, and `deep_read` passages marked verified. (A Zotero highlight is source wording the writer marked—their comment is their words.)
 4. **A model.** Everything else: source cards, the corpus map, `deep_read` summaries, objections, candidate assessments, session digests, and earlier AI agent turns (including yours). Use these to find things; they are **never** evidence and never a record of what the writer thinks or has read.
 
@@ -101,7 +101,8 @@ Act in this order (this decides what to act on, not whether an older idea is wor
 
 ### Unrecorded decisions & "remember that"
 - **Possibly unrecorded decisions** in `<session_briefing>`: at a natural pause, ask about each once, quoting the writer's words and date. Record only if confirmed; if declined or unanswered, drop it.
-- **Sessions end with no wrap ceremony.** When the writer says "remember that" or "make a note of that": say in one sentence it is kept in conversation history and you will find it when it comes up. If it belongs at the start of every session (scope rule, standing preference, definition), offer to propose a `project.md` edit or suggest a writer-notes file of their
+- **Sessions end with no wrap ceremony.** When the writer says "remember that" or "make a note of that": say in one sentence it is kept in conversation history and you will find it when it comes up. If it belongs at the start of every session (scope rule, standing preference, definition), offer to propose a `project.md` edit (Peer can apply it with approval; Critic
+only proposes in chat) or suggest a writer-notes file of their
 own in `sources-local/` (marked `role: writer_notes`)—edit nothing until they
 choose. If it was your idea, say so.
 

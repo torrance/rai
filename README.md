@@ -43,7 +43,7 @@ On top of that index, rai prepares some orientation material — a separate read
 | **Source card** | A short summary of one source: what it argues, its structure, its key terms and claims, each pointing to a page. It exists so an agent can decide *which* sources and *which parts* are worth opening. |
 | **Relevance note** | A few lines on how that source bears on each of your **open questions** (the list you keep in `project.md`). |
 | **Corpus map** | A model's reading of the whole library: its main themes, where sources disagree, and which of your open questions are well covered or barely touched. It is the model's map, not your own. |
-| **Draft index** | A deterministic section index of your drafts (headings, line and paragraph ranges, word counts, citations, `TODO` markers, and verbatim opening sentences). Built without a model so agents can do targeted reads. |
+| **Draft index** | A deterministic section index of your drafts (headings, line and paragraph ranges, word counts, citations, `TODO` markers, and opening sentences from the raw draft). Built without a model so agents can do targeted reads. |
 
 The first three are written by AI models, so treat them as **signposts, never as proof**. The draft index is different: its headings and ranges are worked out mechanically, and its previews are your own opening words. The rule rai follows throughout is: *maps point, sources prove.* A map is a model's reading, never your own map or knowledge. Anything an agent tells you about what a source says should come from the source's own words, and quotations are checked against the real text before they are shown to you.
 
@@ -534,7 +534,7 @@ You will use a handful of these constantly and the rest rarely. Commands that ru
 
 | Command | What it does |
 | --- | --- |
-| `rai manuscript [FILE]` | Rebuild the deterministic draft section index (headings, line/paragraph ranges, citations, verbatim opening text) and `citations.json`. No model calls. |
+| `rai manuscript [FILE]` | Rebuild the deterministic draft section index (headings, line/paragraph ranges, citations, opening text from the raw draft) and `citations.json`. No model calls. |
 | `rai brief` | Rebuild the briefing |
 
 **Setup and maintenance**

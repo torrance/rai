@@ -678,7 +678,7 @@ def make_server(project: Project) -> FastMCP:
         """Read one of the project's internal records.
 
         what: brief | corpus_map | draft_index (optional file=, a draft path;
-        deterministic section index with line/para ranges and verbatim opening
+        deterministic section index with line/para ranges and opening
         text — use the built-in read tool with offset/limit for targeted reads)
         | objections (optionally file=, and status= open, will_address,
         answered, dismissed or unresolved) | decisions | reading | sources |

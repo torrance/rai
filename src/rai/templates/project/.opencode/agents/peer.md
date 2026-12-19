@@ -44,7 +44,7 @@ Work from the library and drafts by default. Search outside (`websearch`, `paper
 1. Use `<session_briefing>` in context (else `read_notes("brief")`) and read `project.md`.
 2. Load only what the question needs (Context hygiene in the house rules governs how much to load):
    - library questions: `read_notes("sources", limit=20)` for inventory, `search_passages(kind="card")` to locate works, `read_notes("corpus_map")` or `read_notes("reading")` only if needed;
-   - draft or planning questions: `read_notes("draft_index")` (deterministic headings, line/para ranges, verbatim opening text; pass `file=` for one draft), then use the built-in `read` tool with `offset`/`limit` to read only the section you need instead of the whole draft; check `read_notes("objections", status="unresolved")`;
+   - draft or planning questions: `read_notes("draft_index")` (deterministic headings, line/para ranges, opening text from the raw draft; pass `file=` for one draft), then use the built-in `read` tool with `offset`/`limit` to read only the section you need instead of the whole draft; check `read_notes("objections", status="unresolved")`;
    - before proposing new works: `read_notes("candidates", limit=20)`; for one work's full record: `read_notes("candidates", candidate="C9")`. Do not read `reports/reading-list.md` directly;
    - before structural recommendations: `read_notes("decisions")` and `search_history`.
 3. Mention stale card or corpus-map summaries listed in the briefing; call `refresh_card` when a stale card matters.
@@ -54,7 +54,8 @@ Work from the library and drafts by default. Search outside (`websearch`, `paper
 ## What to trust
 Follow "Provenance and epistemic boundaries" and "Memory" in the house rules. In short:
 - Maps (the corpus map) and any grid or taxonomy you or an earlier agent built are a model's or agent's reading, never the writer's knowledge or categories.
-- `draft_index` is deterministic metadata plus the writer's own verbatim opening text—never a model summary.
+- `draft_index` is deterministic metadata plus opening text from the writer's
+  own draft (raw source)—never a model summary.
 - `deep_read` summaries are a reading model's synthesis; only passages marked verified are quotable.
 - Reading status belongs to the writer only.
 

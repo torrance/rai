@@ -7,7 +7,7 @@ fallback) to produce numbered paragraphs and exact citations.
 ``build_section_index`` scans raw source lines to attach exact 1-based line
 ranges (for targeted reads via OpenCode's built-in ``read`` tool), paragraph
 ranges (aligned with ``parse_draft`` for Critic objections), word counts, cite
-keys, ``TODO`` paragraph numbers, and verbatim opening sentence(s) — zero LLM
+keys, ``TODO`` paragraph numbers, and opening sentence(s) from the raw source — zero LLM
 calls, zero model-generated paraphrases.
 
 Canonical JSON lives in ``.rai/manuscript/<id>.json`` with a one-way rendered
@@ -33,8 +33,8 @@ from .store import now
 
 DRAFT_SUFFIXES = {".md": "markdown", ".markdown": "markdown", ".typ": "typst"}
 
-TYPST_CITE = re.compile(r"(?<![\w.])@([\w:\-]+\w)(?:\[([^\]]*)\])?")
-MD_CITE = re.compile(r"(?<![\w.])@([\w:.#$%&\-+?<>~/]+\w)(?:,\s*([^;\]]+))?")
+TYPST_CITE = re.compile(r"(?<![\w.])@([\w:\-]*\w)(?:\[([^\]]*)\])?")
+MD_CITE = re.compile(r"(?<![\w.])@([\w:.#$%&\-+?<>~/]*\w)(?:,\s*([^;\]]+))?")
 
 _MD_HEADING_RE = re.compile(r"^ {0,3}(#{1,6})\s+(.+?)(?:\s+#+\s*)?$")
 _TYPST_HEADING_RE = re.compile(r"^ {0,3}(=+)\s+(.+?)\s*$")
@@ -42,6 +42,7 @@ _FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 _SENTENCE_END_RE = re.compile(r"(?<=[.!?])\s+")
 
 PREVIEW_MAX_CHARS = 240
+_TODO_RE = re.compile(r"\b(?:TODO|TO DO)\b")
 
 
 # Parsing ---------------------------------------------------------------------
@@ -69,20 +70,26 @@ def _stringify(inlines: list[dict]) -> str:
     return "".join(out).replace("\xa0", " ")
 
 
-def _citations(inlines: list[dict]) -> list[str]:
+def _citations(inlines: Any) -> list[str]:
+    """Every Cite node under ``inlines`` (paragraphs, headings, tables, notes)."""
     found: list[str] = []
-    for node in inlines:
-        t, c = node.get("t"), node.get("c")
-        if t == "Cite":
-            for cit in c[0]:
-                locator = _stringify(cit.get("citationSuffix", [])).strip(" ,")
-                found.append(
-                    f"@{cit['citationId']}" + (f", {locator}" if locator else "")
-                )
-        elif isinstance(c, list):
-            for part in c:
-                if isinstance(part, list) and part and isinstance(part[0], dict):
-                    found.extend(_citations(part))
+
+    def walk(node: Any) -> None:
+        if isinstance(node, dict):
+            if node.get("t") == "Cite":
+                for cit in node["c"][0]:
+                    locator = _stringify(cit.get("citationSuffix", [])).strip(" ,")
+                    found.append(
+                        f"@{cit['citationId']}" + (f", {locator}" if locator else "")
+                    )
+                return
+            for value in node.values():
+                walk(value)
+        elif isinstance(node, list):
+            for value in node:
+                walk(value)
+
+    walk(inlines)
     return found
 
 
@@ -95,7 +102,11 @@ def _paragraphs(blocks: list[dict], out: list[dict]) -> None:
                 out.append({"text": text, "citations": _citations(c)})
         elif t == "Header":
             out.append(
-                {"text": _stringify(c[2]).strip(), "heading": True, "citations": []}
+                {
+                    "text": _stringify(c[2]).strip(),
+                    "heading": True,
+                    "citations": _citations(c[2]),
+                }
             )
         elif t == "BlockQuote":
             _paragraphs(c, out)
@@ -105,10 +116,14 @@ def _paragraphs(blocks: list[dict], out: list[dict]) -> None:
                 _paragraphs(item, out)
         elif t == "Div":
             _paragraphs(c[1], out)
+        elif t == "Table":
+            cites = _citations(c)
+            if cites:
+                out.append({"text": "", "citations": cites, "table": True})
 
 
-def parse_draft(path: Path) -> list[dict[str, Any]]:
-    """Numbered paragraphs (headings unnumbered) with their citations."""
+def _parse_draft_with_mode(path: Path) -> tuple[list[dict[str, Any]], bool]:
+    """Numbered paragraphs (headings unnumbered) and whether Pandoc made them."""
     fmt = DRAFT_SUFFIXES[path.suffix.lower()]
     if shutil.which("pandoc"):
         proc = subprocess.run(
@@ -123,8 +138,13 @@ def parse_draft(path: Path) -> list[dict[str, Any]]:
             raw = path.read_text(encoding="utf-8")
             has_cites = any(i["citations"] for i in items)
             if fmt == "markdown" or has_cites or not TYPST_CITE.search(raw):
-                return _number(items)
-    return _number(_fallback_parse(path.read_text(encoding="utf-8"), fmt))
+                return _number(items), True
+    return _number(_fallback_parse(path.read_text(encoding="utf-8"), fmt)), False
+
+
+def parse_draft(path: Path) -> list[dict[str, Any]]:
+    """Numbered paragraphs (headings unnumbered) with their citations."""
+    return _parse_draft_with_mode(path)[0]
 
 
 def _fallback_parse(text: str, fmt: str) -> list[dict]:
@@ -152,7 +172,7 @@ def _fallback_parse(text: str, fmt: str) -> list[dict]:
 def _number(items: list[dict]) -> list[dict]:
     n = 0
     for item in items:
-        if not item.get("heading"):
+        if not item.get("heading") and not item.get("table"):
             n += 1
             item["para"] = n
     return items
@@ -236,8 +256,10 @@ def _norm_title(title: str) -> str:
     cleaned = re.sub(r"\[([^\]]+)\]\[[^\]]*\]", r"\1", cleaned)
     cleaned = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", cleaned)
     cleaned = re.sub(r"\[\^[^\]]*\]", "", cleaned)
+    cleaned = re.sub(r"@[\w:\-]+(?:\[[^\]]*\])?", " ", cleaned)
     cleaned = re.sub(r"<((?:https?|mailto):[^>]+)>", r"\1", cleaned)
     cleaned = re.sub(r"<[^>]+>", " ", cleaned)
+    cleaned = re.sub(r"\[[^\]]*\]", " ", cleaned)
     cleaned = re.sub(r"[*_`~]", "", cleaned)
     return re.sub(r"\s+", " ", cleaned).strip().lower()
 
@@ -252,8 +274,12 @@ def _fence_opens(line: str, m: re.Match[str]) -> bool:
     return m.group(1)[0] not in line[m.end() :]
 
 
-def _scan_raw_sections(text: str, fmt: str) -> list[dict[str, Any]]:
-    lines = text.splitlines()
+def _scan_raw_sections(
+    text: str, fmt: str, scan_cites: bool = True
+) -> list[dict[str, Any]]:
+    lines = re.split(r"\r\n|\n|\r", text)
+    if lines and lines[-1] == "" and text.endswith(("\n", "\r")):
+        lines.pop()
     if lines and lines[0].startswith("\ufeff"):
         lines[0] = lines[0].lstrip("\ufeff")
     if not lines:
@@ -370,7 +396,11 @@ def _scan_raw_sections(text: str, fmt: str) -> list[dict[str, Any]]:
         if sec["is_heading"]:
             count_lines.insert(0, lines[s - 1])
         body_text = "\n".join(count_lines)
-        cites = sorted({key for key, _loc in cite_re.findall(body_text)})
+        cites = (
+            sorted({key for key, _loc in cite_re.findall(body_text)})
+            if scan_cites
+            else []
+        )
         sections.append(
             {
                 "level": sec["level"],
@@ -388,6 +418,14 @@ def _scan_raw_sections(text: str, fmt: str) -> list[dict[str, Any]]:
     return sections
 
 
+def _merge_citations(sec: dict[str, Any], citations: list[str]) -> None:
+    for cite in citations:
+        key = cite.split(",")[0].lstrip("@")
+        if key not in sec["citations"]:
+            sec["citations"].append(key)
+    sec["citations"].sort()
+
+
 def _attach_paragraphs(
     sections: list[dict[str, Any]], paragraphs: list[dict[str, Any]]
 ) -> None:
@@ -397,6 +435,11 @@ def _attach_paragraphs(
     current = 0 if sections[0]["level"] == 0 else None
     next_heading_pos = 0
     for item in paragraphs:
+        if item.get("table"):
+            if current is None:
+                current = 0
+            _merge_citations(sections[current], item.get("citations", []))
+            continue
         if item.get("heading"):
             norm = _norm_title(item.get("text", ""))
             matched = None
@@ -408,6 +451,7 @@ def _attach_paragraphs(
             if matched is not None:
                 current = heading_indices[matched]
                 next_heading_pos = matched + 1
+                _merge_citations(sections[current], item.get("citations", []))
             # Unmatched pandoc heading (e.g. a setext heading the scanner
             # cannot see): keep `current` and do not advance, so later
             # sections stay aligned instead of desyncing by one.
@@ -421,31 +465,27 @@ def _attach_paragraphs(
         if sec["start_para"] is None:
             sec["start_para"] = pno
         sec["end_para"] = pno
-        if "TODO" in item.get("text", ""):
+        if _TODO_RE.search(item.get("text", "")):
             sec["todos"].append(pno)
-        for cite in item.get("citations", []):
-            key = cite.split(",")[0].lstrip("@")
-            if key not in sec["citations"]:
-                sec["citations"].append(key)
-        sec["citations"].sort()
+        _merge_citations(sec, item.get("citations", []))
 
 
 def build_section_index(project: Project, path: Path) -> dict[str, Any]:
     """Build a deterministic section index for one draft file (no LLM call)."""
     text = path.read_text(encoding="utf-8")
     fmt = DRAFT_SUFFIXES[path.suffix.lower()]
-    paragraphs = parse_draft(path)
+    paragraphs, used_pandoc = _parse_draft_with_mode(path)
     numbered = [p for p in paragraphs if "para" in p]
     cites: dict[str, int] = defaultdict(int)
-    for p in numbered:
-        for c in p["citations"]:
+    for p in paragraphs:
+        for c in p.get("citations", []):
             cites[c.split(",")[0].lstrip("@")] += 1
-    sections = _scan_raw_sections(text, fmt)
+    sections = _scan_raw_sections(text, fmt, scan_cites=not used_pandoc)
     _attach_paragraphs(sections, paragraphs)
     return {
         "file": project.rel(path),
         "file_hash": text_hash(text),
-        "words": len(re.findall(r"\w+", text)),
+        "words": sum(s["words"] for s in sections),
         "paragraphs": len(numbered),
         "indexed": now()[:10],
         "sections": sections,
@@ -464,9 +504,10 @@ def render_draft_index(record: dict[str, Any]) -> str:
     header = (
         f"# {record['file']}\n\n"
         f"Deterministic section index ({record['words']} words, "
-        f"{record['paragraphs']} paragraphs). Previews are verbatim opening "
-        "text from the draft. Use the `read` tool with the line range for a "
-        "targeted read (`offset=start_line`, `limit=end_line - start_line + 1`)."
+        f"{record['paragraphs']} paragraphs). Previews are opening text from "
+        "the draft (raw source, link URLs stripped). Use the `read` tool with "
+        "the line range for a targeted read "
+        "(`offset=start_line`, `limit=end_line - start_line + 1`)."
     )
     sections = record.get("sections") or []
     if not sections:

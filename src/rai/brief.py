@@ -164,7 +164,7 @@ class ContextCompiler:
             "  sources with read_location.\n"
             "- draft_map (origin=harness): a deterministic index of the drafts "
             "(headings,\n"
-            "  line/para ranges); previews are the writer's verbatim opening "
+            "  line/para ranges); previews are opening text from the writer's draft "
             "text. Check\n"
             "  the draft with the read tool.\n"
             "- agent_memory: an AI agent's words, such as objections. Leads, not "
@@ -245,7 +245,7 @@ class ContextCompiler:
         else:
             lead = (
                 "Deterministic draft index (headings, line/para ranges, word "
-                'counts; verbatim opening text in read_notes("draft_index")). '
+                'counts; opening text in read_notes("draft_index")). '
                 "Use the read tool with offset/limit for targeted section reads."
             )
             body = [lead, *lines]
