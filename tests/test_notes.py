@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import pytest
 from typer.testing import CliRunner
 
-from rai.brief import build_brief
+from rai.brief import build_brief, freeze_brief
 from rai.cli import app
 from rai.memory import CommitmentsStore
 
@@ -82,9 +83,77 @@ def test_rai_open_rebuilds_the_briefing_and_reports_what_changed(
     monkeypatch.setattr(cli, "_opencode_info", lambda: (True, 2, "2.0.0"))
     monkeypatch.setattr(cli.shutil, "which", lambda name: "/bin/opencode")
     monkeypatch.setattr(cli.os, "execv", lambda binary, args: started.append(binary))
+    spawned: list[bool] = []
+
+    def fake_spawn(spawn_project):
+        # The freeze must already have happened when the background job starts.
+        spawned.append(
+            spawn_project.brief_frozen_path.read_text()
+            == spawn_project.brief_path.read_text()
+        )
+
+    monkeypatch.setattr("rai.history_digest.spawn_background", fake_spawn)
     project.brief_path.parent.mkdir(parents=True, exist_ok=True)
     project.brief_path.write_text("STALE BRIEF")
+    project.brief_frozen_path.write_text("STALE FROZEN")
     out = runner.invoke(app, ["--project", str(project.root), "open"])
     assert out.exit_code == 0 and started == ["/bin/opencode"]
     assert "<session_briefing" in project.brief_path.read_text()
+    assert project.brief_frozen_path.read_text() == project.brief_path.read_text()
+    assert spawned == [True]
     assert "No earlier session in the history." in out.output
+
+
+def test_build_brief_seeds_frozen_once_without_overwriting(project):
+    assert not project.brief_frozen_path.exists()
+    first = build_brief(project)
+    assert project.brief_frozen_path.read_text(encoding="utf-8") == first
+
+    project.brief_frozen_path.write_text("FROZEN SNAPSHOT", encoding="utf-8")
+    CommitmentsStore(project).record_decision(
+        "Keep the Weber comparison.", agent="peer"
+    )
+    live = build_brief(project)
+    assert "Keep the Weber comparison." in live
+    assert project.brief_frozen_path.read_text(encoding="utf-8") == "FROZEN SNAPSHOT"
+
+
+def test_freeze_brief_updates_snapshot_and_missing_live_raises(project):
+    with pytest.raises(FileNotFoundError):
+        freeze_brief(project)
+    live = build_brief(project)
+    project.brief_frozen_path.write_text("STALE", encoding="utf-8")
+    out = freeze_brief(project)
+    assert out == project.brief_frozen_path
+    assert project.brief_frozen_path.read_text(encoding="utf-8") == live
+
+
+def test_cli_brief_only_freezes_when_requested(project):
+    build_brief(project)
+    project.brief_frozen_path.write_text("FROZEN", encoding="utf-8")
+    CommitmentsStore(project).record_decision("New decision after open.", agent="peer")
+
+    r1 = runner.invoke(app, ["--project", str(project.root), "brief"])
+    assert r1.exit_code == 0, r1.output
+    assert "Wrote .rai/brief.md" in r1.output
+    assert "brief-frozen.md" not in r1.output
+    assert "New decision after open." in project.brief_path.read_text(encoding="utf-8")
+    assert project.brief_frozen_path.read_text(encoding="utf-8") == "FROZEN"
+
+    r2 = runner.invoke(app, ["--project", str(project.root), "brief", "--freeze"])
+    assert r2.exit_code == 0, r2.output
+    assert "Wrote .rai/brief.md and .rai/brief-frozen.md" in r2.output
+    assert project.brief_frozen_path.read_text(
+        encoding="utf-8"
+    ) == project.brief_path.read_text(encoding="utf-8")
+
+
+def test_server_after_record_leaves_frozen_snapshot_untouched(project):
+    from rai.server import _after_record
+
+    build_brief(project)
+    project.brief_frozen_path.write_text("FROZEN", encoding="utf-8")
+    CommitmentsStore(project).record_decision("Mid-session decision.", agent="peer")
+    _after_record(project)
+    assert "Mid-session decision." in project.brief_path.read_text(encoding="utf-8")
+    assert project.brief_frozen_path.read_text(encoding="utf-8") == "FROZEN"

@@ -10,7 +10,7 @@ rai is a local research harness for long-form non-fiction. It:
 2. Embeds overlapping chunks into SQLite (FTS5 keyword search + sqlite-vec / NumPy vector search merged by Reciprocal Rank Fusion).
 3. Runs structured **Context-First** LLM pipelines (`PROMPT_VERSION = "5"`) storing **canonical JSON** state for source cards, project relevance notes, corpus maps (Markdown is only a one-way human view). Drafts use a deterministic section index with zero LLM calls.
 4. Keeps every past conversation word for word in a git-tracked history, indexes it with search embeddings, writes validated per-session digests as an index, and keeps writer records in an append-only commitments ledger.
-5. Enforces a typed **provenance boundary** (`Provenance` + `ToolResult[T]` envelopes on structured MCP responses; compiled XML attributes in `.rai/brief.md`).
+5. Enforces a typed **provenance boundary** (`Provenance` + `ToolResult[T]` envelopes on structured MCP responses; compiled XML attributes in `.rai/brief.md`, snapshotted to `.rai/brief-frozen.md` on open).
 6. Serves two primary OpenCode agents (**Peer** and **Critic**), keeping raw reading bounded inside an internal `deep_read` MCP tool (`[models].reading`) with automatic quotation verification and no manuscript-prose generation.
 
 ---
@@ -29,7 +29,7 @@ rai is a local research harness for long-form non-fiction. It:
 │    .opencode/, AGENTS.md, opencode.jsonc  ← synced by `rai sync`     │
 │    .rai/                ← SQLite index, canonical JSON, ledgers      │
 └───────────────────────────────┬──────────────────────────────────────┘
-                                │ stdio MCP + instructions (.rai/brief.md)
+                                │ stdio MCP + instructions (.rai/brief-frozen.md)
 ┌───────────────────────────────▼──────────────────────────────────────┐
 │ 3. OpenCode 2 Runtime                                                │
 │    Primary agents: peer ([agents].peer) | critic ([agents].critic)   │
@@ -167,7 +167,7 @@ The briefing is still a bounded XML document, but its history material is:
     "warnings": []
   }
   ```
-- `ContextCompiler` (`brief.py`) compiles `.rai/brief.md` (strictly well-formed XML bounded to `~3,000` tokens). Its main blocks are `<how_to_read>`, `<writer_thesis>`, `<open_questions>`, `<draft_map>`, `<library_inventory>`, `<writer_reading_log>`, `<state>`, `<unresolved_objections>`, `<writer_decisions>`, `<recent_sessions>`, `<possibly_unrecorded>` and `<where_to_look>`. Blocks carrying writer or source material carry provenance attributes; harness text such as `how_to_read` and `state` uses `origin="harness"`. When `<library_inventory>` is a `pipeline_summary` block because it carries model prose, its deterministic nested `<inventory>` is `origin="harness"`; when there is no model prose, the outer block is `origin="harness"` and the inner inventory carries no provenance attribute. The root `<session_briefing>` carries a date-granular `today` attribute for author blocks.
+- `ContextCompiler` (`brief.py`) compiles `.rai/brief.md` (live; strictly well-formed XML bounded to `~3,000` tokens); `rai open` and `rai brief --freeze` snapshot it to `.rai/brief-frozen.md` (seeded once when missing). Its main blocks are `<how_to_read>`, `<writer_thesis>`, `<open_questions>`, `<draft_map>`, `<library_inventory>`, `<writer_reading_log>`, `<state>`, `<unresolved_objections>`, `<writer_decisions>`, `<recent_sessions>`, `<possibly_unrecorded>` and `<where_to_look>`. Blocks carrying writer or source material carry provenance attributes; harness text such as `how_to_read` and `state` uses `origin="harness"`. When `<library_inventory>` is a `pipeline_summary` block because it carries model prose, its deterministic nested `<inventory>` is `origin="harness"`; when there is no model prose, the outer block is `origin="harness"` and the inner inventory carries no provenance attribute. The root `<session_briefing>` carries a date-granular `today` attribute for author blocks.
 - OpenCode cuts a tool result at 51,200 UTF-8 bytes. `output.py` sets `MAX_TOOL_OUTPUT_BYTES = 40_000` (and 9,000 tokens) as the *internal* ceilings, leaving room for the envelope and OpenCode metadata. The agent-facing paged reads use lower caps (`AGENT_MAX_BYTES = 20_000`, `AGENT_MAX_TOKENS = 4_000`, threaded only from the MCP server): `read_location` text, `search_passages`, candidate reads/sections, the `read_notes`/`read_card` text views, and the list/history views bounded in `server.py`. `deep_read` (its own 40 KB bound) and `trace_citations` (37 KB) are exempt by decision — observed results are small. The TOC fill is counted in emitted JSON bytes (`outline(..., max_bytes=...)`, agent cap threaded from the server), keeping its level-first shape within the cap. Continuation is one convention with per-data cursors: an exact `next` call for paged reads (built by `output.next_call`, falling back to plain-words cursors past 1,000 bytes), with `offset` for ranked lists and candidate blocks, `seq:A-B` resume ranges for positional text, `char_offset` footers for rendered strings (`output.page_text`, lossless), and `from_turn`/`next_from_turn` for history (`char_offset` also pages a single history turn). Exceptions: candidate profile/full-text truncation and the exempt tools keep prose `next` hints, recording tools have no continuation, and a clip-consumed last block is truncated with neither. Search paging derives its candidate pool from the page `limit` (and `per_source_limit` branch) only, so pages are stable provided both are unchanged between pages. In text paging an oversized first block is clip-consumed (its tail is not retrievable through that tool; read a narrower location) and later oversized blocks are deferred to the next page. `_wrap_result` remains a warning-only backstop at the internal ceiling; each touched builder enforces the agent cap (`search_passages` relies on its page limit plus snippet/comment clips rather than a hard serialized bound) and tests assert serialized sizes. Accepted under the 90% rule: `read_location` title/citation clipping and its 3,500-byte reserve also apply to internal callers (immaterial at `deep_read`'s 36 KB text bound); candidate profiles show at most 1,000 tokens each of introduction and conclusion for agent reads (works over 4,000 tokens return as profiles; `deep_read` internals keep the config value); `search_history`/`list_sessions` are capped without offsets (narrow with `since`/`until`). The CLI `rai show` keeps the full unclipped note views.
 
 ### Context-First Prompt Contract (`src/rai/prompts/*.md`, `PROMPT_VERSION = "5"`)
@@ -241,7 +241,7 @@ digest indexes it afterwards.
 | `output.py` | Shared 40,000-byte internal tool-output ceiling plus 20,000-byte/4,000-token agent caps, text clipping, lossless paging (`page_text`), exact-call rendering (`next_call`) and serialized `ToolResult` measurement |
 | `deep_read.py` | Internal `[models].reading` synthesis engine for library sources and long external candidates; passes a real TOC and bounds its serialized payload |
 | `memory.py` | The append-only commitments ledger (`CommitmentsStore`) and its shared helpers |
-| `brief.py` | Deterministic XML `ContextCompiler` writing `.rai/brief.md` |
+| `brief.py` | Deterministic XML `ContextCompiler` writing live `.rai/brief.md` and freezing `.rai/brief-frozen.md` |
 | `zotero.py` | Read-only Zotero local desktop API & Better BibTeX key resolution |
 | `reembed.py` | Recompute every stored vector from its text after an embedding-model change |
 | `ingest.py` | Zotero and `sources-local/` ingestion, metadata-only records for Zotero items without attachments, source-role detection, Zotero annotation capture, re-embedding |
@@ -377,26 +377,35 @@ inside `.rai/` keeps Markdown to one-way views.
 
 ## Briefing and prompt caching
 
-The briefing is loaded through OpenCode's `instructions` setting, and rai rebuilds
-`.rai/brief.md` after every recording tool (decisions, objections, reading status,
-candidate decisions, library-match judgements and candidate saves), and after the
-background history job.
+rai maintains two briefing files:
 
-OpenCode re-reads instruction files every turn, not only at the start of a session
-(checked on OpenCode 2.3.2: a decision recorded in one turn was quoted from the
-briefing by the agent in the next turn of the same session). So those rebuilds reach the agent
-within the session, which is the intent, and they stay.
+- `.rai/brief.md` is the **live** briefing, rebuilt after every recording tool
+  (decisions, objections, reading status, candidate decisions, library-match
+  judgements and candidate saves), after the background history job, after
+  draft commits (`.githooks/post-commit`), on `rai refresh`, `rai brief` and
+  `rai open`, and after history reparse/forget.
+  Agents can read it on demand with `read_notes("brief")`.
+- `.rai/brief-frozen.md` is the **frozen session snapshot** loaded through
+  OpenCode's `instructions` setting. It is copied atomically from `.rai/brief.md`
+  only on `rai open` (before spawning the background history job), on explicit
+  `rai brief --freeze`, or on first-run seeding in `build_brief()` when the
+  frozen file does not yet exist.
 
-The cost is that a changed briefing invalidates prompt caching for the next turn.
-That is accepted: record writes are a handful per session, so each costs one
-uncached turn. A rebuild that changes nothing leaves the prompt identical and costs
-nothing, because the briefing is deterministic. This only holds while it stays so:
-**the briefing must contain nothing per-call** (timestamps, usage counts, "N minutes
-ago", anything that asks OpenCode). Its clock use is date-granular: the `today`
-attribute and history recency, both stable within a day. For the same reason nothing
-that asks OpenCode for its sessions (the usage summary) may run inside
-`status.compute` or `brief.py`, which run in the MCP server; they belong to
-`rai status` and `rai open`.
+Because OpenCode re-reads instruction files every turn (checked on OpenCode
+2.3.2), pointing `instructions` at `.rai/brief-frozen.md` keeps prompt caching
+warm across the entire session even when recordings, the background digest,
+`post-commit`, or `rai refresh` update `.rai/brief.md`. In-session recordings
+remain visible in the conversation itself, and agents are instructed to call
+`read_notes("brief")` when they need live updates after external changes.
+
+Determinism still matters so repeated `rai open` / `rai brief --freeze` calls
+produce identical bytes when nothing changed: **the briefing must contain
+nothing per-call** (timestamps, usage counts, "N minutes ago", anything that
+asks OpenCode). Its clock use is date-granular: the `today` attribute and
+history recency, both stable within a day. For the same reason nothing that asks
+OpenCode for its sessions (the usage summary) may run inside `status.compute` or
+`brief.py`, which run in the MCP server; they belong to `rai status` and
+`rai open`.
 
 ---
 

@@ -298,9 +298,9 @@ Then:
 
 ## A working session
 
-`rai open` brings recent conversations into the project's history, rebuilds the briefing, starts a background job that summarises the sessions that have ended, and then starts OpenCode in your project.
+`rai open` brings recent conversations into the project's history, rebuilds the briefing and freezes `.rai/brief-frozen.md` for the session, starts a background job that summarises the sessions that have ended, and then starts OpenCode in your project.
 
-OpenCode starts with **Peer**. Switch to **Critic** with `/agents` or Shift+Tab, and start a fresh session with `/new` when you do (the two partners work from different instructions, and a fresh session keeps each fast and uncluttered). The first time you start OpenCode in a while, its tools can take around twenty seconds to connect.
+OpenCode starts with **Peer**. Switch to **Critic** with `/agents` or Shift+Tab, and start a fresh session with `/new` when you do (the two partners work from different instructions, and a fresh session keeps each fast and uncluttered). Starting `/new` inside an already-open OpenCode window reuses the session-start snapshot (`.rai/brief-frozen.md`) to keep caching warm; run `rai brief --freeze` in another terminal or restart `rai open` if you want `/new` to load fresh state (or ask the agent to check live updates via `read_notes("brief")`). Freezing also updates the open window's snapshot from its next turn. The first time you start OpenCode in a while, its tools can take around twenty seconds to connect.
 
 In the session you just talk. Some things happen because you say them:
 
@@ -501,7 +501,7 @@ You will use a handful of these constantly and the rest rarely. Commands that ru
 
 | Command | What it does |
 | --- | --- |
-| `rai open` | Bring recent conversations in, rebuild the briefing, and start OpenCode in the project |
+| `rai open` | Bring recent conversations in, rebuild the briefing, freeze `.rai/brief-frozen.md` for the session, and start OpenCode in the project |
 | `rai refresh [--no-ingest] [--dry-run] [--all-stale]` | Bring new and changed material up to date: ingest sources, import recent conversations, index drafts, rebuild changed cards and maps, write waiting digests, and rebuild the briefing. Summaries out of date only because the reading/summarising model changed are deferred and reported; `--all-stale` rebuilds them too (history digests at most 20 per run). `--dry-run` shows what would be rebuilt now (and what would be deferred) from the current index and how many model calls it would make; new or changed sources are counted only after ingest runs |
 | `rai status` | What is flagged or out of date, objections at a glance, the history's size and waiting digests, and how the tools are being used |
 
@@ -535,7 +535,7 @@ You will use a handful of these constantly and the rest rarely. Commands that ru
 | Command | What it does |
 | --- | --- |
 | `rai manuscript [FILE]` | Rebuild the deterministic draft section index (headings, line/paragraph ranges, citations, opening text from the raw draft) and `citations.json`. No model calls. |
-| `rai brief` | Rebuild the briefing |
+| `rai brief [--freeze]` | Rebuild the live briefing (`.rai/brief.md`); `--freeze` also updates `.rai/brief-frozen.md` for OpenCode |
 
 **Setup and maintenance**
 

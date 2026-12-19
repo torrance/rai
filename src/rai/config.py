@@ -317,6 +317,10 @@ class Project:
         return self.state_dir / "brief.md"
 
     @property
+    def brief_frozen_path(self) -> Path:
+        return self.state_dir / "brief-frozen.md"
+
+    @property
     def reports_dir(self) -> Path:
         return self.root / "reports"
 

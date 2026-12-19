@@ -915,12 +915,27 @@ def manuscript(
 
 
 @app.command()
-def brief() -> None:
-    """Regenerate the briefing every agent loads."""
+def brief(
+    freeze: Annotated[
+        bool,
+        typer.Option(
+            "--freeze",
+            help="Also copy the rebuilt briefing to .rai/brief-frozen.md for OpenCode",
+        ),
+    ] = False,
+) -> None:
+    """Regenerate the live briefing (and optionally the frozen session snapshot)."""
     from .brief import build_brief
 
-    build_brief(_project())
-    say("Wrote .rai/brief.md")
+    project = _project()
+    seeded = not project.brief_frozen_path.exists()
+    build_brief(project, freeze=freeze)
+    if freeze:
+        say("Wrote .rai/brief.md and .rai/brief-frozen.md")
+    elif seeded:
+        say("Wrote .rai/brief.md and seeded .rai/brief-frozen.md")
+    else:
+        say("Wrote .rai/brief.md")
 
 
 @app.command()
@@ -1510,9 +1525,9 @@ def open_session() -> None:
     _say_ingest(report)
     if report.new_sessions:
         say(f"Added {report.new_sessions} session(s) to the history.")
-    # Always rebuild: the briefing is what the session starts from, and it can
-    # be stale after edits or a refresh since it was written.
-    build_brief(project)
+    # Always rebuild and freeze before spawning the background digest: OpenCode
+    # loads .rai/brief-frozen.md so later live rebuilds keep prompt caching warm.
+    build_brief(project, freeze=True)
     for line in since_last_session(project):
         say(line)
     try:

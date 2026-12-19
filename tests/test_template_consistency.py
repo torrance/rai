@@ -97,7 +97,7 @@ def test_project_template_commented_defaults_match_the_code():
 def test_rendered_config_parses_and_names_servers(project):
     config = jsonc.load(project.root / "opencode.jsonc")
     assert set(config["mcp"]["servers"]) == {"rai", "zotero", "papers"}
-    assert config["instructions"] == [".rai/brief.md"]
+    assert config["instructions"] == [".rai/brief-frozen.md"]
     assert "providers" not in config
 
 

@@ -1,4 +1,4 @@
-"""ContextCompiler: builds .rai/brief.md deterministically from canonical state.
+"""ContextCompiler: builds .rai/brief.md (live) and freezes .rai/brief-frozen.md.
 
 Every session briefing is compiled without an LLM call from canonical JSON,
 CommitmentsStore, the conversation history and project.md, with explicit XML
@@ -22,7 +22,7 @@ from .candidates import (
 )
 from .cards import open_questions, read_json
 from .config import Project, estimate_tokens
-from .history import digest_covers, latest_session_end
+from .history import atomic_write_text, digest_covers, latest_session_end
 from .history_index import history_sessions, last_turns_hint, links_for
 from .manuscript import draft_files, indexed_on, load_or_index_draft
 from .memory import CommitmentsStore
@@ -135,7 +135,7 @@ def _linked_turns(project: Project) -> list[tuple[str, int]]:
 
 
 class ContextCompiler:
-    """Deterministic compiler for `.rai/brief.md` within `BUDGET_TOKENS`."""
+    """Deterministic compiler for `.rai/brief.md` (live) within `BUDGET_TOKENS`."""
 
     def __init__(self, project: Project) -> None:
         self.project = project
@@ -763,8 +763,19 @@ def since_last_session(project: Project) -> list[str]:
     ]
 
 
-def build_brief(project: Project) -> str:
+def build_brief(project: Project, freeze: bool = False) -> str:
     text = ContextCompiler(project).compile()
-    project.brief_path.parent.mkdir(parents=True, exist_ok=True)
-    project.brief_path.write_text(text, encoding="utf-8")
+    atomic_write_text(project.brief_path, text)
+    # Seed the snapshot once on a fresh project so OpenCode always has a file to
+    # load, without ever rewriting it under an active session; freeze=True (from
+    # `rai open` / `rai brief --freeze`) snapshots this exact text.
+    if freeze or not project.brief_frozen_path.exists():
+        atomic_write_text(project.brief_frozen_path, text)
     return text
+
+
+def freeze_brief(project: Project) -> Path:
+    """Atomically copy the live `.rai/brief.md` to `.rai/brief-frozen.md`."""
+    text = project.brief_path.read_text(encoding="utf-8")
+    atomic_write_text(project.brief_frozen_path, text)
+    return project.brief_frozen_path

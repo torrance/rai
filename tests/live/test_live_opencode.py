@@ -47,7 +47,7 @@ def _run(project, *args: str, timeout: int = TIMEOUT) -> subprocess.CompletedPro
 
 @pytest.fixture(scope="module")
 def session_project(scratch_project):
-    build_brief(scratch_project)  # opencode.jsonc lists .rai/brief.md
+    build_brief(scratch_project)  # opencode.jsonc lists .rai/brief-frozen.md
     return scratch_project
 
 
@@ -294,11 +294,12 @@ def test_project_files_match_rai_settings(live_project):
 
 @pytest.mark.agents
 def test_the_briefing_is_loaded_from_rai_into_the_session(session_project, agent_run):
-    """opencode.jsonc loads .rai/brief.md as an instruction; .rai is not tracked by
-    git, so this confirms OpenCode reads it anyway."""
+    """opencode.jsonc loads .rai/brief-frozen.md as an instruction; .rai is not
+    tracked by git, so this confirms OpenCode reads it anyway."""
     marker = "PINEAPPLE-7"
-    session_project.brief_path.write_text(
-        session_project.brief_path.read_text() + f"\nMarker for tests: {marker}\n"
+    session_project.brief_frozen_path.write_text(
+        session_project.brief_frozen_path.read_text()
+        + f"\nMarker for tests: {marker}\n"
     )
     out = agent_run(
         "peer",

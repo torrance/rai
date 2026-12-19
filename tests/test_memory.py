@@ -619,6 +619,7 @@ def test_git_tracks_the_ledger_and_nothing_else_in_rai(tmp_path):
     (root / ".rai" / "ledger" / "commitments.jsonl").write_text("{}\n")
     (root / ".rai" / "library.db").write_text("x")
     (root / ".rai" / "brief.md").write_text("x")
+    (root / ".rai" / "brief-frozen.md").write_text("x")
 
     def ignored(path):
         return (
@@ -628,7 +629,11 @@ def test_git_tracks_the_ledger_and_nothing_else_in_rai(tmp_path):
             == 0
         )
 
-    assert ignored(".rai/library.db") and ignored(".rai/brief.md")
+    assert (
+        ignored(".rai/library.db")
+        and ignored(".rai/brief.md")
+        and ignored(".rai/brief-frozen.md")
+    )
     assert not ignored(".rai/ledger/commitments.jsonl")
 
 

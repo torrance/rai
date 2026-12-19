@@ -102,8 +102,8 @@ def fake_project(tmp_path_factory):
     assert runner.invoke(app, ["new", "p", "--path", str(root)]).exit_code == 0
     project = load_project(root)
     assert runner.invoke(app, ["--project", str(root), "brief"]).exit_code == 0
-    project.brief_path.write_text(
-        project.brief_path.read_text() + f"\nMarker for tests: {MARKER}\n"
+    project.brief_frozen_path.write_text(
+        project.brief_frozen_path.read_text() + f"\nMarker for tests: {MARKER}\n"
     )
 
     # The shared background service reads OPENCODE_CONFIG_CONTENT only when it
@@ -181,7 +181,7 @@ def last_request_for(project, agent: str) -> dict:
 def test_the_model_gets_the_briefing_and_exactly_the_agents_tools(fake_project, agent):
     request = last_request_for(fake_project, agent)
     assert MARKER in json.dumps(request["messages"]), (
-        "the briefing in .rai/brief.md didn't reach the model"
+        "the briefing in .rai/brief-frozen.md didn't reach the model"
     )
     offered = {t["function"]["name"] for t in request.get("tools", [])}
     allowed = {

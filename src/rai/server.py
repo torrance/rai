@@ -301,10 +301,12 @@ def _recorded(result: Any) -> bool:
 
 
 def _after_record(project: Project) -> None:
-    """Rebuild the briefing (and so the memory folder) after anything is recorded.
+    """Rebuild the live briefing after anything is recorded.
 
-    OpenCode re-reads the briefing every turn, so a stale one means the agent does not
-    see what it has just recorded. A rebuild failure never fails the tool.
+    Updates `.rai/brief.md` (for `read_notes("brief")` and the next `rai open`)
+    without touching `.rai/brief-frozen.md` (apart from first-run seeding when it
+    does not yet exist), so active OpenCode sessions keep their prompt cache
+    warm. A rebuild failure never fails the tool.
     """
     try:
         from .brief import build_brief
