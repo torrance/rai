@@ -11,7 +11,6 @@ from typer.testing import CliRunner
 import rai.opencode_sessions as oc
 import rai.usage as usage
 from rai.cli import app
-from rai.memory import CommitmentsStore
 from rai.server import make_server
 
 runner = CliRunner()
@@ -224,32 +223,6 @@ def test_the_summary_is_never_built_on_the_briefing_path():
     import rai.cli as cli_module
 
     assert inspect.getsource(cli_module).count("usage_summary(") == 1
-
-
-def test_the_summary_says_how_well_checked_claims_are_backed(project):
-    cs = CommitmentsStore(project)
-    for n in range(1, 4):
-        cs._append(
-            {
-                "entity": "anchor",
-                "event": "upsert_claim",
-                "id": f"a-c0{n}",
-                "draft_path": "drafts/a.md",
-                "chapter": "a",
-                "para": n,
-                "claim": f"claim {n}",
-                "status": "unchecked",
-                "evidence": [],
-            }
-        )
-    cs.update_claim("a-c01", "supported", [{"citation": "[@x, p. 1]", "note": "n"}])
-    cs.update_claim("a-c02", "partly supported", [])
-    s = usage.usage_summary(project)
-    counts = (s["claims_total"], s["claims_checked"], s["claims_with_evidence"])
-    assert counts == (3, 2, 1)
-    assert "Claims: 2 of 3 checked, 50% of those with evidence cited." in "\n".join(
-        usage.format_usage(s)
-    )
 
 
 def test_status_shows_the_usage_summary_and_stays_quiet_with_nothing_to_say(

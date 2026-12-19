@@ -148,7 +148,7 @@ def test_every_agent_denies_drafts_last_and_never_allows_them():
 
 def test_commands_point_at_existing_agents():
     agents = {p.stem for p in AGENTS.glob("*.md")}
-    assert {p.stem for p in COMMANDS.glob("*.md")} == {"check-claims"}
+    assert {p.stem for p in COMMANDS.glob("*.md")} == set()
     for path in COMMANDS.glob("*.md"):
         agent = frontmatter(path).get("agent")
         assert agent is None or agent in agents
@@ -161,23 +161,20 @@ def test_provenance_and_reading_rules_are_in_the_templates():
     assert "prior assessments" in agents
     assert "Maps are a model's reading, never the writer's knowledge." in agents
     assert "Say it like this when you speak to the writer about a map." in agents
-    assert "Every report you write starts with an author block" in agents
-    assert 'Follow the block with one line, "How this was made' in agents
-    assert "Maps point, sources prove, and a map is never the writer's own." in agents
+    assert "start directly under the title with an author block" in agents
+    assert "How this was made:" in agents
+    assert "Maps point, sources prove, and a map is never the writer's own" in agents
     peer = flat((AGENTS / "peer.md").read_text())
     assert 'Follow "Provenance and epistemic boundaries"' in peer
-    assert "Maps (the corpus map, the manuscript map, chapter notes)" in peer
+    assert "Maps (the corpus map)" in peer
     assert "Write the assessment fields" in peer
-    assert (
-        "Every report in `reports/research/` or `reports/plans/` starts "
-        "with the author block"
-    ) in peer
+    assert "starts with the author block" in peer
     assert 'and a "How this was made" line' in peer
     assert "Working map (Peer): the groups I propose" in peer
     critic = flat((AGENTS / "critic.md").read_text())
     assert 'Follow "Provenance and epistemic boundaries"' in critic
     assert "a model's assessment of the library, not the writer's position" in critic
-    assert "Every feedback file starts with the author block" in critic
+    assert "Start every feedback file with the author block" in critic
     assert "Written by Critic (AI critic agent)" in critic
     assert "Write the assessment fields" in critic
 
@@ -426,12 +423,13 @@ def test_writes_need_a_request_or_explicit_approval():
     assert "## Before you write" in agents
     assert "An explicit request" in agents
     assert "plainly stated in chat" in agents
+    assert "not permission to add it to the reading list" in agents
     assert "a search request is not permission to add candidates" in agents
     assert "a research question is not permission to write a report" in agents
     peer = flat((AGENTS / "peer.md").read_text())
-    assert "When the writer answers" in peer
+    assert "when the writer answers" in peer
     assert "record nothing" in peer
-    assert "only when the writer explicitly asks or agrees to your" in peer
+    assert "only when the writer explicitly asks or agrees to your offer" in peer
     critic = flat((AGENTS / "critic.md").read_text())
     assert "ask whether to add it to the reading list" in critic
     assert "write it only when the writer asks or agrees" in critic
@@ -439,7 +437,6 @@ def test_writes_need_a_request_or_explicit_approval():
 
 RECORDING_TOOLS = {
     "peer": [
-        "update_claim",
         "resolve_objection",
         "record_decision",
         "revoke_decision",
@@ -508,7 +505,7 @@ def test_agents_get_history_tools_and_memory_rules(project):
     agents = (TEMPLATE_DIR / "AGENTS.md").read_text()
     assert "Memory: what you can know about earlier conversations" in agents
     assert "What the history is, and what it is not" in agents
-    assert "How to use what you found" in agents
+    assert "When and how to look" in agents
     assert "When things disagree" in agents
 
     import hashlib
@@ -563,25 +560,13 @@ def test_context_hygiene_section_is_present_bounded_and_pointed_to():
     assert "context hygiene in the house rules governs how much to load" in peer
 
 
-def test_check_claims_body_has_the_bounded_unsupported_rule():
-    body = (COMMANDS / "check-claims.md").read_text()
-    assert frontmatter(COMMANDS / "check-claims.md")["agent"] == "peer"
-    text = flat(body).lower()
-    assert "first three pages" in text
-    assert "`limit=10` with `offset` 0, 10 and 20" in text
-    assert "a page with fewer than 10 hits" in text
-    assert "leave the claim unchecked" in text
-    assert "verify_quote" in text
-
-
 def test_the_old_craft_guidance_is_back():
     peer = flat((AGENTS / "peer.md").read_text())
     for phrase in (
-        "Citation counts favour older work",
-        "which sources are not worth the writer's time",
-        "These are seeds",
+        "citation counts favour older work",
+        "not worth the writer's time",
+        "these are seeds",
         "best first",
-        "A status reports what the library says, not a verdict on the argument",
         "add to my shortlist",
         "the maybe pile",
         "don't show me this again",
@@ -591,7 +576,7 @@ def test_the_old_craft_guidance_is_back():
     for phrase in (
         "Say when an objection is your own",
         "Remind the writer briefly of any that are `will_address`",
-        "is `dismissed`",
-        "is `answered`",
+        "→ `dismissed`",
+        "→ `answered`",
     ):
         assert phrase in critic, phrase

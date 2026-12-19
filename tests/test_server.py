@@ -32,8 +32,6 @@ def test_server_exposes_the_tools(project):
         "read_history",
         "read_notes",
         "refresh_card",
-        "refresh_chapter",
-        "update_claim",
         "raise_objections",
         "resolve_objection",
         "record_decision",
@@ -114,7 +112,7 @@ def test_read_notes_pages_a_huge_view(project, monkeypatch):
         "read_notes",
         lambda *args, **kwargs: "x" * 100_000,
     )
-    result = call(server, "read_notes", what="claims")
+    result = call(server, "read_notes", what="decisions")
     text = result.content[0].text
     assert len(text.encode("utf-8")) <= AGENT_MAX_BYTES
     assert "characters remain" in text
@@ -145,7 +143,7 @@ def test_read_notes_paging_round_trip(project, monkeypatch):
 
     def call_page(offset):
         return (
-            call(server, "read_notes", what="claims", char_offset=offset)
+            call(server, "read_notes", what="decisions", char_offset=offset)
             .content[0]
             .text
         )
@@ -162,7 +160,9 @@ def test_read_notes_paging_round_trip(project, monkeypatch):
     assert "status='open'" in voiced and "limit=5" in voiced
     # A past-end offset returns the empty page.
     assert (
-        call(server, "read_notes", what="claims", char_offset=999_999).content[0].text
+        call(server, "read_notes", what="decisions", char_offset=999_999)
+        .content[0]
+        .text
         == ""
     )
 
@@ -233,12 +233,9 @@ def test_server_text_says_maps_are_a_models_reading(project):
     server = make_server(project)
     tool = next(t for t in anyio.run(server.list_tools) if t.name == "read_notes")
     description = " ".join(tool.description.split())
+    assert "corpus_map is written by a model" in description
     assert (
-        "corpus_map, manuscript_map and chapter_note are written by a model"
-        in description
-    )
-    assert (
-        "Do not attribute their themes, gaps, coverage or categories to the writer."
+        "Do not attribute its themes, gaps, coverage or categories to the writer."
         in description
     )
 
@@ -337,88 +334,6 @@ def test_decision_tools_round_trip_through_the_server(project):
     assert "**Title:** A paper" in text
     notes = call(server, "read_notes", what="decisions")
     assert notes is not None
-
-
-def test_update_claim_result_is_labelled_as_agent_reading(project):
-    from rai.memory import CommitmentsStore
-
-    cs = CommitmentsStore(project)
-    cs._append(
-        {
-            "entity": "anchor",
-            "event": "upsert_claim",
-            "id": "a-c01",
-            "draft_path": "drafts/a.md",
-            "chapter": "a",
-            "para": 1,
-            "claim": "c",
-            "status": "unchecked",
-            "evidence": [],
-        }
-    )
-    server = make_server(project)
-    res = payload(
-        call(
-            server,
-            "update_claim",
-            claim_id="a-c01",
-            status="contradicted",
-            evidence=[{"citation": "[@x]", "note": "n"}],
-        )
-    )
-    assert res["provenance"]["origin"] == "agent_memory"
-    assert res["provenance"]["voice"] == "research_agent"
-    assert res["data"]["ok"] is True
-
-
-def test_refresh_chapter_rejects_paths_outside_drafts(project):
-    server = make_server(project)
-    (project.root.parent / "outside.md").write_text("# Outside\n")
-    (project.drafts_dir / ".gitkeep").write_text("")
-    for path in ("project.md", "../outside.md", "drafts/.gitkeep"):
-        result = call(server, "refresh_chapter", path=path)
-        assert "not a draft file" in str(result)
-
-
-def test_refresh_chapter_rebuilds_a_model_only_chapter(project, monkeypatch):
-    import rai.manuscript as manuscript_module
-    from rai.manuscript import build_manuscript
-    from rai.store import Store
-
-    calls: list[dict] = []
-
-    def fake_chat(project, system, user, schema, *args, **kwargs):
-        calls.append(schema)
-        if "argument_line" in schema["properties"]:
-            return {
-                "argument_line": "line",
-                "files": [{"file": "drafts/intro.md", "summary": "s"}],
-                "glossary": [],
-                "promises": [],
-                "overlaps": [],
-            }
-        return {
-            "argument": [{"step": "s", "paras": "1"}],
-            "claims": [],
-            "terms": [],
-            "threads": [],
-        }
-
-    monkeypatch.setattr(manuscript_module, "chat_json", fake_chat)
-    (project.drafts_dir / "intro.md").write_text("# Intro\n\nText.\n")
-    build_manuscript(project, say=lambda _: None)
-    calls.clear()
-    project.models.summarising = "opencode-go/other-summary-model"
-
-    server = make_server(project)
-    result = call(server, "refresh_chapter", path="drafts/intro.md")
-    assert "Rebuilt 1 chapter note(s)" in result.content[0].text
-    assert calls  # chapter (+ map) rebuilt despite model-only staleness
-    store = Store(project)
-    try:
-        assert manuscript_module.stale_chapters(project, store) == []
-    finally:
-        store.close()
 
 
 def test_search_passages_reports_unknown_sources(project):
@@ -1043,39 +958,6 @@ def test_the_reading_list_state_follows_candidate_tools(project, fake_ollama):
         "Reading list: 1 shortlisted (0 in your library), 1 on the maybe pile, "
         "0 read, 1 not shown again"
     ) in _brief(project)
-
-
-def test_a_claim_check_updates_the_briefing(project, fake_ollama):
-    from rai.memory import CommitmentsStore
-
-    _library_with_a_draft(project)
-    cs = CommitmentsStore(project)
-    cs._append(
-        {
-            "entity": "anchor",
-            "event": "upsert_claim",
-            "id": "a-c01",
-            "draft_path": "drafts/a.md",
-            "chapter": "a",
-            "para": 1,
-            "claim": "The survey is from 1958.",
-            "status": "unchecked",
-            "evidence": [],
-            "author": "pipeline",
-        }
-    )
-    server = make_server(project)
-    payload(
-        call(
-            server,
-            "update_claim",
-            claim_id="a-c01",
-            status="supported",
-            evidence=[{"citation": "[@writer2024, para 1]", "note": "n"}],
-            agent="peer",
-        )
-    )
-    assert "1 supported" in _brief(project)
 
 
 def test_a_failing_rebuild_never_fails_the_tool(project, fake_ollama, monkeypatch):

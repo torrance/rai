@@ -38,10 +38,10 @@ def test_provenance_is_the_writers_only_when_the_writer_wrote_and_confirmed():
         # An agent cannot become the writer by claiming the writer confirmed it.
         assert provenance_for(author, confirmed_by_writer=True).origin == "agent_memory"
     pipeline = provenance_for(
-        Author.PIPELINE, confirmed_by_writer=True, stage="chapter_note"
+        Author.PIPELINE, confirmed_by_writer=True, stage="corpus_map"
     )
     assert pipeline.origin == "pipeline_summary"
-    assert pipeline.model_stage == "chapter_note"
+    assert pipeline.model_stage == "corpus_map"
 
 
 def test_candidate_assessment_and_decision_keep_separate_provenance(project):

@@ -8,13 +8,11 @@ import shutil
 import xml.etree.ElementTree as ET
 
 from rai import brief as brief_module
-from rai import cards, llm, manuscript
+from rai import llm, manuscript
 from rai.brief import BUDGET_TOKENS, ContextCompiler, build_brief
 from rai.config import PROMPT_DIR, PROMPT_VERSION, estimate_tokens
 from rai.provenance import (
     BRIEF_COVERAGE_PREFIX,
-    BRIEF_DRAFT_MAP_LEAD,
-    BRIEF_DRAFT_MAP_WARNING,
     BRIEF_LIBRARY_WARNING,
     BRIEF_THEMES_PREFIX,
 )
@@ -25,12 +23,10 @@ EXPECTED_PROMPTS = {
     "card_combine",
     "card_merge",
     "card_relevance",
-    "chapter_note",
     "corpus_theme",
     "corpus_map",
     "deep_read",
     "history_digest",
-    "manuscript_map",
 }
 
 
@@ -117,21 +113,7 @@ def _mapped_project(project) -> None:
     )
     draft = project.drafts_dir / "intro.md"
     draft.write_text("# Intro\n\nA paragraph.\n")
-    cards.write_json(
-        manuscript.chapter_json_path(project, draft),
-        {
-            "file": project.rel(draft),
-            "file_hash": "x",
-            "words": 2,
-            "mapped": "2026-01-01",
-            "model": project.models.summarising,
-            "argument": [{"step": "It begins.", "paras": "1"}],
-            "claims": [],
-            "sources_cited": {},
-            "terms": [],
-            "threads": [],
-        },
-    )
+    manuscript.build_manuscript(project, say=lambda _: None)
 
 
 def test_brief_labels_model_prose_and_harness_separately(project):
@@ -141,9 +123,8 @@ def test_brief_labels_model_prose_and_harness_separately(project):
     children = {child.tag: child for child in root}
     draft = children["draft_map"]
     library = children["library_inventory"]
-    assert draft.attrib["origin"] == "pipeline_summary"
-    assert draft.attrib["epistemic_status"] == "orientation_only"
-    assert draft.attrib["warning"] == BRIEF_DRAFT_MAP_WARNING
+    assert draft.attrib["origin"] == "harness"
+    assert "warning" not in draft.attrib
     assert library.attrib["origin"] == "pipeline_summary"
     assert library.attrib["epistemic_status"] == "orientation_only"
     assert library.attrib["warning"] == BRIEF_LIBRARY_WARNING
@@ -155,8 +136,7 @@ def test_brief_labels_model_prose_and_harness_separately(project):
     assert "origin" not in themes.attrib and "warning" not in themes.attrib
     assert BRIEF_COVERAGE_PREFIX in (coverage.text or "")
     assert BRIEF_THEMES_PREFIX in (themes.text or "")
-    assert BRIEF_DRAFT_MAP_LEAD in (draft.text or "")
-    assert text.count("warning=") == 2
+    assert text.count("warning=") == 1
     assert "Lossy machine orientation summary" not in text
 
 
@@ -169,13 +149,14 @@ def test_brief_labels_unmapped_drafts_as_harness(project):
     assert "warning" not in draft.attrib
 
 
-def test_a_mapped_draft_map_keeps_its_warning_when_shrunk(project, monkeypatch):
+def test_draft_map_stays_harness_when_shrunk(project, monkeypatch):
     _mapped_project(project)
     monkeypatch.setattr(brief_module, "BUDGET_TOKENS", 1)
     root = ET.fromstring(build_brief(project))
     draft = next(child for child in root if child.tag == "draft_map")
-    assert draft.attrib["warning"] == BRIEF_DRAFT_MAP_WARNING
-    assert "(more in the manuscript map)" in (draft.text or "")
+    assert draft.attrib["origin"] == "harness"
+    assert "warning" not in draft.attrib
+    assert '(more in read_notes("draft_index"))' in (draft.text or "")
     assert not [child for child in draft if child.tag == "draft"]
 
 
@@ -218,14 +199,12 @@ def test_brief_budget_and_provenance_constants_stay_small(project):
     text = build_brief(project)
     assert estimate_tokens(text) <= BUDGET_TOKENS
     constants = (
-        BRIEF_DRAFT_MAP_WARNING,
         BRIEF_LIBRARY_WARNING,
         BRIEF_COVERAGE_PREFIX,
         BRIEF_THEMES_PREFIX,
-        BRIEF_DRAFT_MAP_LEAD,
     )
     # All brief additions measured ~159 tokens, against the 160-token allowance.
-    # The five constants alone sum to ~109; attribute names add the rest.
+    # The constants alone sum well under the bound; attribute names add the rest.
     assert sum(estimate_tokens(value) for value in constants) <= 110
 
 
@@ -247,7 +226,7 @@ def test_prompt_glossaries_only_name_things_the_stage_handles():
         "[models]",
         "ruiz2021platform",
     )
-    stages = ("chapter_note", "deep_read", "corpus_map", "corpus_theme")
+    stages = ("deep_read", "corpus_map", "corpus_theme")
     for name in stages:
         text = (PROMPT_DIR / f"{name}.md").read_text(encoding="utf-8")
         for word in internal:

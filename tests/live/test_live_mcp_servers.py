@@ -161,7 +161,6 @@ def test_every_rai_allow_rule_matches_a_real_tool(scratch_project):
         "search_history",
         "read_history",
         "refresh_card",
-        "refresh_chapter",
         "read_candidate",
         "read_candidate_section",
         "save_candidate",
@@ -172,7 +171,6 @@ def test_every_rai_allow_rule_matches_a_real_tool(scratch_project):
         "resolve_objection",
         "set_reading_status",
         "trace_citations",
-        "update_claim",
     }
     assert allowed["critic"] >= {
         "search_passages",
@@ -184,7 +182,6 @@ def test_every_rai_allow_rule_matches_a_real_tool(scratch_project):
         "list_sessions",
         "search_history",
         "read_history",
-        "refresh_chapter",
         "read_candidate",
         "read_candidate_section",
         "save_candidate",
@@ -197,7 +194,6 @@ def test_every_rai_allow_rule_matches_a_real_tool(scratch_project):
         "set_reading_status",
         "trace_citations",
     }
-    assert "update_claim" not in allowed["critic"]
     assert "raise_objections" not in allowed["peer"]
     assert not allowed["critic"] & {
         "refresh_card",

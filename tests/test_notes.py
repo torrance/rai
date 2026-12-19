@@ -16,7 +16,7 @@ def test_cli_show_is_not_clipped(project, monkeypatch):
 
     huge = "\n".join(f"line {n}" for n in range(5_000))
     monkeypatch.setattr(cli_module, "read_notes", lambda *a, **k: huge)
-    result = runner.invoke(app, ["--project", str(project.root), "show", "claims"])
+    result = runner.invoke(app, ["--project", str(project.root), "show", "decisions"])
     assert result.exit_code == 0
     assert huge in result.output
 

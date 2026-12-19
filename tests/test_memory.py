@@ -1,4 +1,4 @@
-"""The commitments ledger (decisions, reading, candidates, objections, claims)."""
+"""The commitments ledger (decisions, reading, candidates, objections)."""
 
 from __future__ import annotations
 
@@ -83,7 +83,7 @@ def test_objections_filter_by_file(project):
     assert len(cs.list_objections()) == 2
 
 
-# Plane 1: Decisions, reading, claims, candidates -----------------------------
+# Plane 1: Decisions, reading, candidates -----------------------------
 def test_decisions_can_be_recorded_and_revoked(project):
     cs = CommitmentsStore(project)
     assert cs.record_decision("Keep the Weber comparison", "ch3")["id"] == "D1"
@@ -563,9 +563,8 @@ def test_read_notes_views(project):
     assert "recommended:" in candidate_view
     assert "Not built yet" in read_notes(project, "corpus-map")
     assert "No sources indexed" in read_notes(project, "sources")
-    assert "needs file=" in read_notes(project, "chapter_note")
+    assert "drafts/ch1.md" in read_notes(project, "draft_index")
     assert "Unknown notes" in read_notes(project, "journal")
-    assert "No claims yet" in read_notes(project, "claims")
 
 
 def test_reading_status_view_is_writer_only(project):
@@ -718,82 +717,6 @@ def test_a_very_long_thesis_is_clipped_in_the_briefing(project):
     assert estimate_tokens(text) < BUDGET_TOKENS
     assert "…" in text
     assert "drafts/ch1.md" in text
-
-
-BASE_CLAIM = "Most riders depend on one platform for most of their income"
-
-
-def _extracted(text, cited="@writer2024, p. 3"):
-    return (
-        [{"claim": text, "type": "empirical", "para": 1}],
-        {1: {"text": "Para text here for the opening.", "citations": [cited]}},
-    )
-
-
-def _claim_lines(project):
-    return [
-        json.loads(line)
-        for line in project.commitments_path.read_text().splitlines()
-        if '"upsert_claim"' in line
-    ]
-
-
-def test_remapping_an_unchanged_chapter_appends_no_claim_events(project):
-    cs = CommitmentsStore(project)
-    extracted, paras = _extracted(BASE_CLAIM)
-    cs.sync_draft_claims("intro", "drafts/intro.md", "h1", extracted, paras)
-    assert len(_claim_lines(project)) == 1
-    cs.update_claim("intro-c01", "supported", [{"citation": "[@writer2024]"}])
-    before = project.commitments_path.read_text()
-    # Same claims, even with a new chapter hash (the draft was edited elsewhere).
-    ids = cs.sync_draft_claims("intro", "drafts/intro.md", "h2", extracted, paras)
-    assert ids == ["intro-c01"]
-    assert project.commitments_path.read_text() == before
-    assert cs.claims_for()[0]["status"] == "supported"
-
-
-def test_a_light_rewording_keeps_the_check_but_flags_it(project):
-    cs = CommitmentsStore(project)
-    extracted, paras = _extracted(BASE_CLAIM)
-    cs.sync_draft_claims("intro", "drafts/intro.md", "h1", extracted, paras)
-    cs.update_claim("intro-c01", "supported", [{"citation": "[@writer2024]"}])
-    light, paras = _extracted(
-        "Most riders depend upon one platform for most of their earnings"
-    )
-    cs.sync_draft_claims("intro", "drafts/intro.md", "h2", light, paras)
-    row = cs.claims_for()[0]
-    assert row["status"] == "supported" and row["evidence"]
-    assert row["text_changed_since_check"] is True
-    assert "supported (re-check)" in cs.render_claims()
-    # The flag survives a further identical re-map without a new event...
-    size = len(project.commitments_path.read_text())
-    cs.sync_draft_claims("intro", "drafts/intro.md", "h3", light, paras)
-    assert len(project.commitments_path.read_text()) == size
-    # ...and a fresh check clears it.
-    cs.update_claim("intro-c01", "supported", [{"citation": "[@writer2024]"}])
-    assert cs.claims_for()[0]["text_changed_since_check"] is False
-
-
-def test_a_heavy_rewording_or_a_new_citation_resets_the_check(project):
-    cs = CommitmentsStore(project)
-    extracted, paras = _extracted(BASE_CLAIM)
-    cs.sync_draft_claims("intro", "drafts/intro.md", "h1", extracted, paras)
-    cs.update_claim("intro-c01", "supported", [{"citation": "[@writer2024]"}])
-    heavy, paras = _extracted(
-        "Most riders rely on one platform for the bulk of their earnings"
-    )
-    cs.sync_draft_claims("intro", "drafts/intro.md", "h2", heavy, paras)
-    row = cs.claims_for()[0]
-    assert row["status"] == "unchecked" and row["evidence"] == []
-    assert row["text_changed_since_check"] is False
-
-    cs.update_claim("intro-c01", "supported", [{"citation": "[@writer2024]"}])
-    recited, paras = _extracted(
-        "Most riders rely on one platform for the bulk of their earnings",
-        cited="@other2020, p. 9",
-    )
-    cs.sync_draft_claims("intro", "drafts/intro.md", "h3", recited, paras)
-    assert cs.claims_for()[0]["status"] == "unchecked"
 
 
 def test_the_ledger_lock_can_be_taken_again_by_the_same_thread(project):

@@ -9,17 +9,12 @@ import pytest
 
 from rai import candidates, cards, corpus_map, manuscript
 from rai.brief import _stale_summary, build_brief
-from rai.cards import write_with_frontmatter
 from rai.check import check_quotes
 from rai.ingest import ingest_local
 from rai.memory import CommitmentsStore
 from rai.notes import read_notes
 from rai.output import MAX_TOOL_OUTPUT_BYTES
-from rai.provenance import (
-    CHAPTER_NOTE_PROVENANCE,
-    CORPUS_MAP_PROVENANCE,
-    MANUSCRIPT_MAP_PROVENANCE,
-)
+from rai.provenance import CORPUS_MAP_PROVENANCE
 from rai.status import Status, compute
 from rai.store import Store
 
@@ -128,34 +123,13 @@ def fake_chat(project, system, user, schema, retries=1, *, stage=""):
             "lineage": [],
             "gaps": ["Non-delivery platforms"],
         }
-    if "argument" in props:  # chapter note
-        return {
-            "argument": [{"step": "Flexibility is a myth", "paras": "1-2"}],
-            "claims": [
-                {
-                    "claim": "Most riders depend on one platform",
-                    "type": "empirical",
-                    "para": 1,
-                }
-            ],
-            "terms": [],
-            "threads": [],
-        }
-    if "argument_line" in props:
-        return {
-            "files": [{"file": "drafts/intro.md", "summary": "s"}],
-            "argument_line": "line",
-            "glossary": [],
-            "promises": [],
-            "overlaps": [],
-        }
     raise AssertionError(f"unexpected schema {list(props)}")
 
 
 @pytest.fixture
 def scripted(monkeypatch, fake_ollama):
     STAGES.clear()
-    for module in (cards, corpus_map, manuscript):
+    for module in (cards, corpus_map):
         monkeypatch.setattr(module, "chat_json", fake_chat)
 
 
@@ -684,35 +658,7 @@ def test_render_map_escapes_pipes_and_avoids_an_empty_gap(project):
     assert "## Gaps\n- (none noted)" in text
 
 
-def test_manuscript_map_carries_provenance():
-    result = {
-        "files": [{"file": "drafts/a.md", "summary": "It argues a thing."}],
-        "argument_line": "The argument develops.",
-        "glossary": [{"term": "thing", "meaning": "a thing", "where": "para 1"}],
-        "promises": [],
-        "overlaps": [],
-    }
-    text = manuscript.render_manuscript_map(result)
-    assert text.startswith("# Manuscript map")
-    assert MANUSCRIPT_MAP_PROVENANCE in text
-
-
-def test_chapter_note_carries_provenance():
-    text = manuscript.render_chapter_note(
-        {
-            "file": "drafts/a.md",
-            "argument": [],
-            "claims": [],
-            "sources_cited": {},
-            "terms": [],
-            "threads": [],
-        }
-    )
-    assert text.startswith("# drafts/a.md")
-    assert CHAPTER_NOTE_PROVENANCE in text
-
-
-def test_read_notes_returns_each_map_header_exactly_once(project):
+def test_read_notes_returns_corpus_map_header_exactly_once(project):
     project.corpus_dir.mkdir(parents=True, exist_ok=True)
     corpus = {
         "overview": "o",
@@ -725,54 +671,7 @@ def test_read_notes_returns_each_map_header_exactly_once(project):
     (project.corpus_dir / "map.md").write_text(
         corpus_map.render_map(corpus, 1, "1 source: 1 book."), encoding="utf-8"
     )
-    project.manuscript_dir.mkdir(parents=True, exist_ok=True)
-    manuscript_result = {
-        "files": [{"file": "drafts/a.md", "summary": "It argues a thing."}],
-        "argument_line": "The argument develops.",
-        "glossary": [],
-        "promises": [],
-        "overlaps": [],
-    }
-    (project.manuscript_dir / "map.md").write_text(
-        manuscript.render_manuscript_map(manuscript_result), encoding="utf-8"
-    )
-    project.drafts_dir.mkdir(parents=True, exist_ok=True)
-    draft = project.drafts_dir / "a.md"
-    draft.write_text("# A\n\nText.\n", encoding="utf-8")
-    note = manuscript.note_path(project, draft)
-    write_with_frontmatter(
-        note,
-        {
-            "file": project.rel(draft),
-            "file_hash": "x",
-            "words": 2,
-            "mapped": "2026-01-01",
-            "model": project.models.summarising,
-        },
-        manuscript.render_chapter_note(
-            {
-                "file": project.rel(draft),
-                "argument": [],
-                "claims": [],
-                "sources_cited": {},
-                "terms": [],
-                "threads": [],
-            }
-        ),
-    )
-
     assert read_notes(project, "corpus_map").count(CORPUS_MAP_PROVENANCE) == 1
-    assert read_notes(project, "manuscript_map").count(MANUSCRIPT_MAP_PROVENANCE) == 1
-    meta, body = cards.read_frontmatter(note)
-    assert meta["file"] == project.rel(draft)
-    assert body.startswith(f"# {project.rel(draft)}")
-    assert CHAPTER_NOTE_PROVENANCE in body
-    assert (
-        read_notes(project, "chapter_note", file=project.rel(draft)).count(
-            CHAPTER_NOTE_PROVENANCE
-        )
-        == 1
-    )
 
 
 def test_brief_marks_provenance_and_writer_reading(project):
@@ -935,14 +834,6 @@ def test_staleness_names_a_missing_build_record(project):
     assert cards.stale_project_note_details(project, store)[0][1] == [
         "no project-note build record"
     ]
-    draft = project.drafts_dir / "intro.md"
-    draft.parent.mkdir(parents=True, exist_ok=True)
-    draft.write_text("A draft.\n")
-    chapter_note = manuscript.chapter_json_path(project, draft)
-    cards.write_json(chapter_note, {"file": "drafts/intro.md"})
-    assert manuscript.stale_chapter_details(project, store)[0][1] == [
-        "no chapter-note build record"
-    ]
     corpus_path = project.corpus_dir / "map.json"
     cards.write_json(corpus_path, {"overview": "x"})
     assert corpus_map.corpus_map_stale_reasons(project, store) == [
@@ -997,13 +888,7 @@ def built(project, scripted, tmp_path, monkeypatch):
         pass
 
     b = Built()
-    b.project, b.store, b.source, b.draft, b.prompts = (
-        project,
-        store,
-        source,
-        draft,
-        prompts,
-    )
+    b.project, b.store, b.source, b.prompts = project, store, source, prompts
     return b
 
 
@@ -1014,8 +899,6 @@ def _stale_everything(b):
         "project_notes": [
             s["cite_key"] for s in cards.stale_project_notes(b.project, b.store)
         ],
-        "chapters": manuscript.stale_chapters(b.project, b.store),
-        "book_map": manuscript.manuscript_map_stale(b.project, b.store),
         "corpus_map": status.corpus_map_stale,
     }
 
@@ -1036,8 +919,8 @@ def test_editing_card_unit_stales_cards_and_misses_the_unit_cache(built):
     _edit(built, "card_unit")
     stale = _stale_everything(built)
     assert stale["cards"] == ["writer2024"]
-    assert not stale["project_notes"] and not stale["chapters"]
-    assert not stale["book_map"] and not stale["corpus_map"]
+    assert not stale["project_notes"]
+    assert not stale["corpus_map"]
     assert compute(built.project).stale_reasons["card:writer2024"] == [
         "prompt version changed"
     ]
@@ -1060,29 +943,13 @@ def test_editing_the_relevance_prompt_stales_only_project_notes(built):
     _edit(built, "card_relevance")
     stale = _stale_everything(built)
     assert stale["project_notes"] == ["writer2024"]
-    assert stale["cards"] == [] and stale["chapters"] == []
-    assert not stale["book_map"] and not stale["corpus_map"]
-
-
-def test_each_map_and_chapter_prompt_stales_only_its_own_artefact(built):
-    _edit(built, "chapter_note")
-    stale = _stale_everything(built)
-    assert stale["chapters"] == [built.draft]
-    assert stale["cards"] == [] and stale["project_notes"] == []
+    assert stale["cards"] == []
     assert not stale["corpus_map"]
 
+
+def test_corpus_theme_prompt_stales_only_the_corpus_map(built):
     _edit(built, "corpus_theme")
     assert _stale_everything(built)["corpus_map"]
-
-
-def test_editing_the_manuscript_map_prompt_stales_only_book_map(built):
-    assert not any(_stale_everything(built).values())
-    _edit(built, "manuscript_map")
-    stale = _stale_everything(built)
-    assert stale["book_map"]
-    assert not stale["corpus_map"]
-    assert stale["chapters"] == [] and stale["cards"] == []
-    assert stale["project_notes"] == []
 
 
 def test_prompt_version_invalidates_every_generated_note(project, scripted):
@@ -1100,8 +967,6 @@ def test_prompt_version_invalidates_every_generated_note(project, scripted):
     corpus_map.build_map(project, say=lambda _: None)
 
     assert cards.stale_project_notes(project, store) == []
-    assert manuscript.stale_chapters(project, store) == []
-    assert not manuscript.manuscript_map_stale(project, store)
     assert not compute(project).corpus_map_stale
 
     # Notes built by an older prompt set must all be invalidated, not just cards.
@@ -1111,18 +976,11 @@ def test_prompt_version_invalidates_every_generated_note(project, scripted):
     assert [s["cite_key"] for s in cards.stale_project_notes(project, store)] == [
         "writer2024"
     ]
-    assert manuscript.stale_chapters(project, store) == [draft]
-    assert manuscript.manuscript_map_stale(project, store)
     status = compute(project)
     assert status.corpus_map_stale
     assert status.stale_reasons["card:writer2024"] == ["prompt version changed"]
     assert status.stale_reasons["project note:writer2024"] == ["prompt version changed"]
-    assert status.stale_reasons[f"chapter note:{project.rel(draft)}"] == [
-        "prompt version changed"
-    ]
     assert "prompt version changed" in status.stale_reasons["corpus map"]
-    assert "prompt version changed" in status.stale_reasons["manuscript map"]
-    assert "a chapter note is stale" in status.stale_reasons["manuscript map"]
     assert set(status.stale_reasons) == set(status.stale_summaries)
     assert all(status.stale_reasons[label] for label in status.stale_summaries)
 
@@ -1155,7 +1013,6 @@ def test_project_md_is_passed_whole_and_invalidates_project_notes(
     corpus_map.build_map(project, say=lambda _: None)
 
     assert cards.stale_project_notes(project, store) == []
-    assert not manuscript.manuscript_map_stale(project, store)
     assert not compute(project).corpus_map_stale
 
     # A change outside the open questions still invalidates every project-aware
@@ -1166,7 +1023,6 @@ def test_project_md_is_passed_whole_and_invalidates_project_notes(
     assert [s["cite_key"] for s in cards.stale_project_notes(project, store)] == [
         "writer2024"
     ]
-    assert manuscript.manuscript_map_stale(project, store)
     assert compute(project).corpus_map_stale
 
     seen: list[str] = []
@@ -1181,14 +1037,12 @@ def test_project_md_is_passed_whole_and_invalidates_project_notes(
         return wrapper
 
     monkeypatch.setattr(cards, "chat_json", capture(cards))
-    monkeypatch.setattr(manuscript, "chat_json", capture(manuscript))
     monkeypatch.setattr(corpus_map, "chat_json", capture(corpus_map))
 
     cards.build_project_note(project, store, source, say=lambda _: None)
-    manuscript.build_project_map(project, store, say=lambda _: None)
     corpus_map.build_map(project, say=lambda _: None)
 
-    assert len(seen) == 3
+    assert len(seen) == 2
     assert all("Ride-hailing only." in user for user in seen)
     store.close()
 
@@ -1231,33 +1085,25 @@ def search_card_hit(store):
 
 
 @pytest.mark.skipif(not shutil.which("pandoc"), reason="pandoc missing")
-def test_manuscript_claims_and_brief(project, scripted):
+def test_draft_index_and_brief(project):
     (project.drafts_dir / "intro.md").write_text(
         "# Intro\n\nMost riders depend on one platform "
         "[@writer2024, para 2].\n\nMore.\n"
     )
     done = manuscript.build_manuscript(project, say=lambda _: None)
     assert len(done) == 1
-    assert set(STAGES) == {"summarising"}
-    cs = CommitmentsStore(project)
-    rows = cs.claims_for()
-    assert rows[0]["id"] == "intro-c01" and rows[0]["cited"] == "@writer2024, para 2"
-    assert cs.update_claim(
-        "intro-c01",
-        "supported",
-        [{"citation": "[@writer2024, para 2]", "note": "ok"}],
-    )["ok"]
-    # Unchanged file: nothing re-mapped, claim keeps its status.
+    # Unchanged file: nothing re-indexed.
     assert manuscript.build_manuscript(project, say=lambda _: None) == []
-    assert cs.claims_for()[0]["status"] == "supported"
     text = build_brief(project)
-    assert "drafts/intro.md" in text and "Claims: 1 total" in text
-    assert "1 supported" in project.claims_path.read_text()
+    assert "drafts/intro.md" in text and "lines 1-" in text
+    assert json.loads(
+        (project.state_dir / "citations.json").read_text(encoding="utf-8")
+    )["writer2024"] == {"drafts/intro.md": 1}
 
-    # Deleting the only draft must remove the stale manuscript map.
+    # Deleting the only draft removes its index files.
     (project.drafts_dir / "intro.md").unlink()
     manuscript.build_manuscript(project, say=lambda _: None)
-    assert not (project.manuscript_dir / "map.md").exists()
+    assert list(project.manuscript_dir.glob("*")) == []
 
 
 def test_partition_model_only_keeps_mixed_reasons_and_order():
@@ -1272,188 +1118,6 @@ def test_partition_model_only_keeps_mixed_reasons_and_order():
     )
     assert [item for item, _ in rebuild] == ["b", "c"]
     assert [item for item, _ in deferred] == ["a", "d"]
-
-
-def test_manuscript_deferral_skips_model_only_chapters(project, scripted):
-    (project.drafts_dir / "intro.md").write_text(
-        "# Intro\n\nMost riders depend on one platform "
-        "[@writer2024, para 2].\n\nMore.\n"
-    )
-    assert len(manuscript.build_manuscript(project, say=lambda _: None)) == 1
-    cs = CommitmentsStore(project)
-    assert cs.claims_for()[0]["id"] == "intro-c01"
-    map_before = manuscript.read_json(project.manuscript_dir / "map.json")
-
-    def map_model():
-        store = Store(project)
-        try:
-            note = store.note(project.rel(project.manuscript_dir / "map.json"))
-            return note["model"] if note else None
-        finally:
-            store.close()
-
-    # A summarising-model switch alone defers: no calls, claims intact,
-    # chapter note and map keep the model that wrote them.
-    project.models.summarising = "opencode-go/other-summary-model"
-    STAGES.clear()
-    assert (
-        manuscript.build_manuscript(project, say=lambda _: None, defer_model_only=True)
-        == []
-    )
-    assert STAGES == []
-    assert cs.claims_for()[0]["id"] == "intro-c01"
-    assert manuscript.read_json(project.manuscript_dir / "map.json") == map_before
-
-    # Without deferral the same switch rebuilds chapter and map.
-    assert len(manuscript.build_manuscript(project, say=lambda _: None)) == 1
-    assert STAGES == ["summarising", "summarising"]
-
-    # An edited draft rebuilds under deferral, and the map follows it.
-    project.models.summarising = "opencode-go/third-summary-model"
-    (project.drafts_dir / "intro.md").write_text(
-        "# Intro\n\nMost riders depend on one platform "
-        "[@writer2024, para 3].\n\nMore, changed.\n"
-    )
-    STAGES.clear()
-    assert (
-        len(
-            manuscript.build_manuscript(
-                project, say=lambda _: None, defer_model_only=True
-            )
-        )
-        == 1
-    )
-    assert map_model() == "opencode-go/third-summary-model"
-    # Claims and the citation index followed the edited draft.
-    assert cs.claims_for()[0]["id"] == "intro-c01"
-    assert cs.claims_for()[0]["cited"] == "@writer2024, para 3"
-    assert json.loads(
-        (project.state_dir / "citations.json").read_text(encoding="utf-8")
-    )["writer2024"] == {"drafts/intro.md": 1}
-
-    # A missing map rebuilds under deferral even though its surviving
-    # build record makes its reasons exactly [map model changed].
-    project.models.summarising = "opencode-go/fourth-summary-model"
-    (project.manuscript_dir / "map.json").unlink()
-    STAGES.clear()
-    assert (
-        manuscript.build_manuscript(project, say=lambda _: None, defer_model_only=True)
-        == []
-    )
-    assert STAGES == ["summarising"]  # the map only; the chapter was deferred
-    assert map_model() == "opencode-go/fourth-summary-model"
-
-
-@pytest.mark.skipif(not shutil.which("pandoc"), reason="pandoc missing")
-def test_claim_provenance_is_never_the_writers(project, scripted):
-    """Extracted claims are pipeline paraphrase; checks are the agent's reading."""
-    (project.drafts_dir / "intro.md").write_text(
-        "# Intro\n\nMost riders depend on one platform "
-        "[@writer2024, para 2].\n\nMore.\n"
-    )
-    manuscript.build_manuscript(project, say=lambda _: None)
-    cs = CommitmentsStore(project)
-
-    def anchor():
-        return cs._anchors_state()["intro-c01"].provenance
-
-    assert anchor().origin == "pipeline_summary"
-    assert anchor().voice == "pipeline_model"
-
-    cs.update_claim(
-        "intro-c01", "contradicted", [{"citation": "[@writer2024]", "note": "n"}]
-    )
-    assert anchor().origin == "agent_memory"
-    assert anchor().voice == "research_agent"
-
-    # Re-mapping the chapter copies the checked status forward in a fresh
-    # upsert event; it must not turn back into a pipeline (or writer) record.
-    (project.drafts_dir / "intro.md").write_text(
-        "# Intro\n\nMost riders depend on one platform "
-        "[@writer2024, para 2].\n\nMore, and a bit extra.\n"
-    )
-    manuscript.build_manuscript(project, say=lambda _: None)
-    assert cs.claims_for()[0]["status"] == "contradicted"
-    assert anchor().origin == "agent_memory"
-    for a in cs._anchors_state().values():
-        if a.kind == "claim_check":
-            assert a.provenance.origin != "writer_record"
-
-
-def test_manuscript_map_with_no_chapters_is_stale(project):
-    map_path = project.manuscript_dir / "map.md"
-    json_path = project.manuscript_dir / "map.json"
-    map_path.write_text("# stale map\n")
-    cards.write_json(json_path, {"argument_line": "stale"})
-    store = Store(project)
-    store.record_note(
-        project.rel(json_path),
-        "book_map",
-        {},
-        project.models.summarising,
-        "1",
-    )
-    assert manuscript.manuscript_map_stale(project, store)
-    store.close()
-    manuscript.build_manuscript(project, say=lambda _: None)
-    assert not map_path.exists()
-    assert not json_path.exists()
-
-    # Orphan record + absent map + model-only reasons: still not deferred
-    # (the cleanup build runs even with no drafts and deferral on). The
-    # record uses current input hashes/prompt, so its only stale reason
-    # after the model switch is the model — the old deferral would skip it.
-    from rai.llm import artefact_prompt_version
-    from rai.refresh_plan import compute_refresh_plan
-
-    cards.write_json(json_path, {"argument_line": "stale"})
-    store = Store(project)
-    store.record_note(
-        project.rel(json_path),
-        "book_map",
-        {"project.md": cards.text_hash(project.project_text.strip())},
-        "opencode-go/old-summary-model",
-        artefact_prompt_version("book_map"),
-    )
-    store.close()
-    project.models.summarising = "opencode-go/other-summary-model"
-    json_path.unlink()
-    store = Store(project)
-    try:
-        assert manuscript.manuscript_map_stale_reasons(project, store) == [
-            manuscript.MANUSCRIPT_MAP_MODEL_CHANGED_REASON
-        ]
-        from rai.cli import _deferred_manuscript
-
-        assert _deferred_manuscript(project, store)[1] is False
-        plan = compute_refresh_plan(project, changed_only=True)
-        assert plan.manuscript_map == [] and not plan.deferred_manuscript_map
-    finally:
-        store.close()
-    manuscript.build_manuscript(project, say=lambda _: None, defer_model_only=True)
-    assert not json_path.exists()
-    store = Store(project)
-    try:
-        assert store.note(project.rel(json_path)) is None
-    finally:
-        store.close()
-
-    # Existing orphaned map (file present) + model-only reasons: deferred
-    # by both the builder and the plan, mirroring each other.
-    cards.write_json(json_path, {"argument_line": "stale"})
-    store = Store(project)
-    store.record_note(
-        project.rel(json_path),
-        "book_map",
-        {"project.md": cards.text_hash(project.project_text.strip())},
-        "opencode-go/old-summary-model",
-        artefact_prompt_version("book_map"),
-    )
-    store.close()
-    plan = compute_refresh_plan(project, changed_only=True)
-    assert plan.manuscript_map == [] and plan.deferred_manuscript_map is True
-    manuscript.build_manuscript(project, say=lambda _: None, defer_model_only=True)
-    assert json_path.exists()
 
 
 # Stable open-question ids -------------------------------------------------------
@@ -1680,16 +1344,13 @@ def test_refresh_defers_model_only_stale_until_all_stale(built):
         encoding="utf-8",
     )
     (project.corpus_dir / "map.json").unlink()
-    (project.manuscript_dir / "map.json").unlink()
     out = runner.invoke(app, ["--project", root, "refresh", "--dry-run"])
     assert "Corpus map: yes (no corpus map yet)" in out.output
-    assert "Manuscript map: yes (no manuscript map yet)" in out.output
     STAGES.clear()
     out = runner.invoke(app, ["--project", root, "refresh", "--no-ingest"])
     assert out.exit_code == 0, out.output
-    assert STAGES == ["summarising", "summarising"]  # the two maps only
+    assert STAGES == ["summarising"]  # the corpus map only
     assert (project.corpus_dir / "map.json").exists()
-    assert (project.manuscript_dir / "map.json").exists()
 
 
 def test_cards_notes_only_defers_model_only_notes(built):
@@ -1888,40 +1549,6 @@ def test_refresh_dry_run_counts_digests(built, monkeypatch):
     )
     assert out.exit_code == 0, out.output
     assert "Digests waiting: 2 (1 stale only because the model changed" in out.output
-
-
-def test_manuscript_cli_defers_bulk_but_not_explicit_file(project, scripted):
-    from typer.testing import CliRunner
-
-    from rai.cli import app
-
-    draft = project.drafts_dir / "intro.md"
-    draft.write_text("# Intro\n\nMost riders depend on one platform.\n\nMore.\n")
-    out = CliRunner().invoke(app, ["--project", str(project.root), "manuscript"])
-    assert out.exit_code == 0 and "1 draft file(s) mapped." in out.output
-
-    project.models.summarising = "opencode-go/other-summary-model"
-    toml_path = project.root / "rai.toml"
-    toml_path.write_text(
-        toml_path.read_text()
-        + '\n[models]\nsummarising = "opencode-go/other-summary-model"\n',
-        encoding="utf-8",
-    )
-    STAGES.clear()
-    out = CliRunner().invoke(app, ["--project", str(project.root), "manuscript"])
-    assert out.exit_code == 0, out.output
-    assert STAGES == []
-    assert "0 draft file(s) mapped." in out.output
-    assert "Deferred (stale only because the model changed)" in out.output
-    assert "rai manuscript --force" in out.output
-
-    STAGES.clear()
-    out = CliRunner().invoke(
-        app, ["--project", str(project.root), "manuscript", str(draft)]
-    )
-    assert out.exit_code == 0, out.output
-    assert "1 draft file(s) mapped." in out.output
-    assert STAGES == ["summarising", "summarising"]
 
 
 def test_format_refresh_plan_truth_table():
