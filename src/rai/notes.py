@@ -285,7 +285,7 @@ def read_notes(
                 return f"No draft file {file!r}."
             if not target.is_file() or target.suffix.lower() not in DRAFT_SUFFIXES:
                 return f"{file!r} isn't a draft file under {project.drafts_dir_name}/."
-            return render_draft_index(load_or_index_draft(project, project.root / rel))
+            return render_draft_index(load_or_index_draft(project, target))
         files = draft_files(project)
         if not files:
             return "No draft files yet."

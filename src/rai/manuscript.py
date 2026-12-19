@@ -36,9 +36,9 @@ DRAFT_SUFFIXES = {".md": "markdown", ".markdown": "markdown", ".typ": "typst"}
 TYPST_CITE = re.compile(r"(?<![\w.])@([\w:\-]+\w)(?:\[([^\]]*)\])?")
 MD_CITE = re.compile(r"(?<![\w.])@([\w:.#$%&\-+?<>~/]+\w)(?:,\s*([^;\]]+))?")
 
-_MD_HEADING_RE = re.compile(r"^(#{1,6})\s+(.+?)(?:\s+#+\s*)?$")
-_TYPST_HEADING_RE = re.compile(r"^(=+)\s+(.+?)\s*$")
-_FENCE_RE = re.compile(r"^\s*(`{3,}|~{3,})")
+_MD_HEADING_RE = re.compile(r"^ {0,3}(#{1,6})\s+(.+?)(?:\s+#+\s*)?$")
+_TYPST_HEADING_RE = re.compile(r"^ {0,3}(=+)\s+(.+?)\s*$")
+_FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 _SENTENCE_END_RE = re.compile(r"(?<=[.!?])\s+")
 
 PREVIEW_MAX_CHARS = 240
@@ -162,16 +162,31 @@ def draft_files(project: Project) -> list[Path]:
     if not project.drafts_dir.exists():
         return []
     root = project.drafts_dir.resolve()
+    seen: set[Path] = set()
+    seen_inodes: set[tuple[int, int]] = set()
     out: list[Path] = []
     for p in sorted(project.drafts_dir.rglob("*")):
         if not (p.is_file() and p.suffix.lower() in DRAFT_SUFFIXES):
             continue
         try:
-            p.resolve().relative_to(root)
+            resolved = p.resolve()
+            resolved.relative_to(root)
         except ValueError:
             continue  # symlink out of drafts/: not a draft of this project
-        out.append(p)
-    return out
+        if resolved in seen:
+            continue  # symlink alias of an already-listed draft
+        try:
+            st = resolved.stat()
+            inode = (st.st_dev, st.st_ino)
+        except OSError:
+            inode = None
+        if inode is not None and inode in seen_inodes:
+            continue  # hardlink alias of an already-listed draft
+        seen.add(resolved)
+        if inode is not None:
+            seen_inodes.add(inode)
+        out.append(resolved)
+    return sorted(out)
 
 
 def chapter_id(path: Path, project: Project) -> str:
@@ -208,14 +223,16 @@ def _clip_preview(text: str, max_chars: int = PREVIEW_MAX_CHARS) -> str:
     if len(preview) > max_chars:
         room = max_chars - 1  # leave room for the ellipsis
         cut = preview[:room].rsplit(" ", 1)[0].rstrip(",;:")
-        preview = (cut or preview[:room]) + "…"
+        preview = (cut if len(cut) >= room // 2 else preview[:room]) + "…"
     return preview
 
 
 def _norm_title(title: str) -> str:
-    # Match what pandoc's _stringify produces for a heading: link text only
-    # (no target), images dropped, HTML tags dropped, emphasis markers gone.
-    cleaned = re.sub(r"!\[[^\]]*\]\([^)]*\)", " ", title)
+    # Match what pandoc's _stringify produces for a heading: strip Pandoc
+    # attribute blocks, link targets, images, footnote refs, HTML tags,
+    # and emphasis markers.
+    cleaned = re.sub(r"\s*\{[^{}]*\}\s*$", "", title)
+    cleaned = re.sub(r"!\[[^\]]*\]\([^)]*\)", " ", cleaned)
     cleaned = re.sub(r"\[([^\]]+)\]\[[^\]]*\]", r"\1", cleaned)
     cleaned = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", cleaned)
     cleaned = re.sub(r"\[\^[^\]]*\]", "", cleaned)
@@ -456,7 +473,7 @@ def render_draft_index(record: dict[str, Any]) -> str:
         return header + "\n\n(empty draft file)\n"
     blocks = []
     for sec in sections:
-        indent = "  " * max(0, sec["level"] - 1)
+        indent = "  " * max(0, min(sec["level"] - 1, 8))
         loc_parts = [f"lines {sec['start_line']}-{sec['end_line']}"]
         plabel = _para_label(sec)
         if plabel:
@@ -480,13 +497,48 @@ def render_draft_index(record: dict[str, Any]) -> str:
 _SECTION_KEYS = {"level", "title", "start_line", "end_line", "words", "citations"}
 
 
-def _valid_index(record: dict[str, Any]) -> bool:
-    """A cached index with the keys brief/render rely on (guards stale shapes)."""
+def _is_int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _valid_section(section: Any) -> bool:
+    if not isinstance(section, dict) or not _SECTION_KEYS <= section.keys():
+        return False
+    return (
+        _is_int(section["level"])
+        and isinstance(section["title"], str)
+        and _is_int(section["start_line"])
+        and _is_int(section["end_line"])
+        and _is_int(section["words"])
+        and isinstance(section["citations"], list)
+        and all(isinstance(c, str) for c in section["citations"])
+        and (section.get("start_para") is None or _is_int(section["start_para"]))
+        and (section.get("end_para") is None or _is_int(section["end_para"]))
+        and (
+            section.get("todos") is None
+            or (
+                isinstance(section["todos"], list)
+                and all(_is_int(t) for t in section["todos"])
+            )
+        )
+        and (section.get("preview") is None or isinstance(section["preview"], str))
+    )
+
+
+def _valid_index(record: Any) -> bool:
+    """A cached index with the keys and types brief/render rely on."""
+    if not isinstance(record, dict):
+        return False
     if not {"file", "file_hash", "words", "paragraphs", "sections"} <= record.keys():
         return False
     sections = record.get("sections")
-    return isinstance(sections, list) and all(
-        isinstance(s, dict) and _SECTION_KEYS <= s.keys() for s in sections
+    return (
+        isinstance(record["file"], str)
+        and isinstance(record["file_hash"], str)
+        and _is_int(record["words"])
+        and _is_int(record["paragraphs"])
+        and isinstance(sections, list)
+        and all(_valid_section(s) for s in sections)
     )
 
 
@@ -518,7 +570,13 @@ def indexed_on(project: Project, path: Path) -> str:
     if not _valid_index(cached):
         return ""
     if cached.get("file_hash") == text_hash(path.read_text(encoding="utf-8")):
-        return str(cached.get("indexed", ""))
+        indexed = cached.get("indexed", "")
+        if isinstance(indexed, str):
+            try:
+                return datetime.fromisoformat(indexed).date().isoformat()
+            except ValueError:
+                return ""
+        return ""
     return datetime.fromtimestamp(path.stat().st_mtime, UTC).date().isoformat()
 
 

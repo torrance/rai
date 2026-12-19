@@ -212,7 +212,7 @@ class ContextCompiler:
                     if sp is None
                     else (f", para {sp}" if sp == ep else f", paras {sp}-{ep}")
                 )
-                indent = "  " * max(0, sec.get("level", 1) - 1)
+                indent = "  " * max(0, min(sec.get("level", 1) - 1, 8))
                 sec_lines.append(
                     f"{indent}- {sec['title']} "
                     f"(lines {sec['start_line']}-{sec['end_line']}"

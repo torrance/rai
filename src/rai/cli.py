@@ -889,8 +889,12 @@ def manuscript(
     from .manuscript import DRAFT_SUFFIXES, build_manuscript
 
     project = _project()
+    only: Path | None = None
     if file is not None:
-        target = file.resolve()
+        raw = file
+        if not file.is_absolute() and (project.root / file).exists():
+            raw = project.root / file
+        target = raw.resolve()
         if (
             not target.is_relative_to(project.drafts_dir.resolve())
             or target.suffix.lower() not in DRAFT_SUFFIXES
@@ -901,9 +905,10 @@ def manuscript(
                 fg="red",
             )
             raise typer.Exit(1)
+        only = target
     done = build_manuscript(
         project,
-        only=file.resolve() if file else None,
+        only=only,
         say=say,
     )
     say(f"{len(done)} draft file(s) indexed.")
