@@ -176,11 +176,35 @@ def test_draft_files_dedupes_symlink_aliases(project):
     except OSError:
         pytest.skip("symlinks unavailable")
     assert [p.name for p in draft_files(project)] == ["real.typ"]
+    from rai.manuscript import index_md_path
+
+    done = build_manuscript(
+        project, only=project.drafts_dir / "alias.md", say=lambda _: None
+    )
+    assert done == [index_md_path(project, real)]
     build_manuscript(project, say=lambda _: None)
     cites = json.loads(
         (project.state_dir / "citations.json").read_text(encoding="utf-8")
     )
     assert cites == {"k2": {"drafts/sub/real.typ": 1}}
+
+
+def test_build_manuscript_only_hardlink_indexes_canonical_draft(project):
+    import os
+
+    from rai.manuscript import build_manuscript, index_json_path, index_md_path
+
+    a = project.drafts_dir / "hardlink_a.md"
+    b = project.drafts_dir / "hardlink_b.md"
+    a.write_text("# T\n\nBody.\n", encoding="utf-8")
+    try:
+        os.link(a, b)
+    except OSError:
+        pytest.skip("hardlinks unavailable")
+    done = build_manuscript(project, only=b.resolve(), say=lambda _: None)
+    assert done == [index_md_path(project, a)]
+    assert index_json_path(project, a).exists()
+    assert not index_json_path(project, b).exists()
 
 
 def test_malformed_cache_recomputes_and_bad_indexed_date_is_empty(project):

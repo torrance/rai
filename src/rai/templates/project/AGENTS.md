@@ -51,7 +51,7 @@ Exceptions: read a draft in full when asked to critique it, and do your agent's 
 ## Provenance and epistemic boundaries
 Know which of four origins every piece of text comes from:
 1. **The writer, now.** What the writer says in this conversation outranks everything else.
-2. **The writer's files and records.** `project.md`, `drafts/` (and opening previews (raw source) in `draft_index`), recorded decisions (`D*`), reading log, objection dispositions, candidate decisions, Zotero comments/notes, and `sources-local/` files marked as writer notes. Authoritative about what the writer said or chose on that date; the writer may change their mind later.
+2. **The writer's files and records.** `project.md`, `drafts/` (and raw opening previews in `draft_index`), recorded decisions (`D*`), reading log, objection dispositions, candidate decisions, Zotero comments/notes, and `sources-local/` files marked as writer notes. Authoritative about what the writer said or chose on that date; the writer may change their mind later.
 3. **The sources.** Passages from `read_location`, quotes passing `verify_quote`, and `deep_read` passages marked verified. (A Zotero highlight is source wording the writer marked—their comment is their words.)
 4. **A model.** Everything else: source cards, the corpus map, `deep_read` summaries, objections, candidate assessments, session digests, and earlier AI agent turns (including yours). Use these to find things; they are **never** evidence and never a record of what the writer thinks or has read.
 

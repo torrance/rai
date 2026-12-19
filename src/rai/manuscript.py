@@ -654,7 +654,29 @@ def build_manuscript(
 ) -> list[Path]:
     """Update deterministic draft indexes and citations.json (no LLM calls)."""
     all_files = draft_files(project)
-    targets = [only] if only else all_files
+    if only is not None:
+        # A hardlink alias resolves differently from its canonical draft, so
+        # its index would be pruned as non-live; index the canonical path.
+        resolved = only.resolve()
+        canonical = next((p for p in all_files if p == resolved), None)
+        if canonical is None:
+            try:
+                st = only.stat()
+                target_inode = (st.st_dev, st.st_ino)
+            except OSError:
+                target_inode = None
+            if target_inode is not None:
+                for candidate in all_files:
+                    try:
+                        st = candidate.stat()
+                    except OSError:
+                        continue
+                    if (st.st_dev, st.st_ino) == target_inode:
+                        canonical = candidate
+                        break
+        targets = [canonical or only]
+    else:
+        targets = all_files
     done: list[Path] = []
     for path in targets:
         jpath = index_json_path(project, path)
