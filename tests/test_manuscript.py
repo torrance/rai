@@ -19,7 +19,7 @@ def test_markdown_citations_and_numbering(project):
     assert [p["para"] for p in numbered] == [1, 2]
     assert numbered[0]["citations"] == ["@ruiz2021, p. 4"]
     assert "@smith2019, ch. 2" in numbered[1]["citations"]
-    assert chapter_id(path, project) == "01-intro"
+    assert chapter_id(path, project) == "01-intro-md"
 
 
 @needs_pandoc

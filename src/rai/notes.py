@@ -9,7 +9,6 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from . import pairings as pairings_view
 from .config import Project
 from .memory import CommitmentsStore, draft_rel
 from .store import Store, authors_list, is_metadata_only
@@ -17,9 +16,10 @@ from .store import Store, authors_list, is_metadata_only
 WHAT = {
     "brief": "the short summary of the whole project",
     "corpus_map": "themes, debates, coverage of the open questions, gaps",
-    "manuscript_map": "the argument across the draft, glossary, unkept promises",
-    "chapter_note": "one draft file's argument, claims, terms, threads (file=)",
-    "claims": "every claim in the drafts and whether the library supports it",
+    "draft_index": (
+        "deterministic section index of the drafts: headings, line/para "
+        "ranges, word counts, citations, TODOs, verbatim opening text (file=)"
+    ),
     "objections": "objections raised and what was decided (file=, status=)",
     "decisions": "decisions the writer has stated",
     "reading": "the writer's reading status only",
@@ -29,7 +29,6 @@ WHAT = {
         "markers and possible library matches"
     ),
     "annotations": "the writer's own Zotero highlights, comments and notes (source=)",
-    "pairings": "library sources already cited together in claims or reports",
 }
 NOT_BUILT = "Not built yet. Run `rai refresh`."
 
@@ -192,27 +191,6 @@ def _annotations(project: Project, source: str, limit: int) -> str:
     return "\n".join(lines)
 
 
-def _pairings(project: Project, limit: int) -> str:
-    if not project.db_path.exists():
-        return "No sources indexed yet. Run `rai ingest` or `rai refresh`."
-    items = pairings_view.build_pairings(project)
-    if not items:
-        return (
-            "No source pairings are evidenced yet. A pairing comes from a cited "
-            "claim or a report paragraph that puts two library sources together."
-        )
-    shown = items[: pairings_view.resolve_limit(limit)]
-    out = []
-    for pair in shown:
-        plural = "s" if pair.count != 1 else ""
-        lines = [f"{pair.a} × {pair.b}  ({pair.count} mention{plural})"]
-        lines += [f"  - {context}" for context in pair.contexts]
-        out.append("\n".join(lines))
-    if len(items) > len(shown):
-        out.append(f'({len(items) - len(shown)} more; read_notes("pairings", limit=N))')
-    return "\n\n".join(out)
-
-
 def _candidate_detail(candidate: dict, meta: dict) -> str:
     from .candidates import (
         READING_LIST_FIELDS,
@@ -287,23 +265,32 @@ def read_notes(
         return _file(project.brief_path)
     if key == "corpus_map":
         return _file(project.corpus_dir / "map.md")
-    if key == "manuscript_map":
-        return _file(project.manuscript_dir / "map.md")
-    if key == "chapter_note":
-        from .manuscript import note_path
+    if key == "draft_index":
+        from .manuscript import (
+            DRAFT_SUFFIXES,
+            draft_files,
+            load_or_index_draft,
+            render_draft_index,
+        )
 
-        if not file:
-            return "chapter_note needs file= (a draft path such as drafts/intro.md)."
-        rel = draft_rel(project, file)
-        try:
-            return _file(note_path(project, project.root / rel))
-        except ValueError:
-            return f"{file!r} isn't a file under {project.drafts_dir_name}/."
-    if key == "claims":
-        return _file(
-            project.claims_path,
-            "No claims yet. They are extracted when drafts are mapped "
-            "(`rai manuscript`).",
+        if file:
+            try:
+                rel = draft_rel(project, file)
+                target = (project.root / rel).resolve()
+                if not target.is_relative_to(project.drafts_dir.resolve()):
+                    raise ValueError(file)
+            except ValueError:
+                return f"{file!r} isn't a file under {project.drafts_dir_name}/."
+            if not target.exists():
+                return f"No draft file {file!r}."
+            if not target.is_file() or target.suffix.lower() not in DRAFT_SUFFIXES:
+                return f"{file!r} isn't a draft file under {project.drafts_dir_name}/."
+            return render_draft_index(load_or_index_draft(project, project.root / rel))
+        files = draft_files(project)
+        if not files:
+            return "No draft files yet."
+        return "\n\n---\n\n".join(
+            render_draft_index(load_or_index_draft(project, p)) for p in files
         )
     if key == "objections":
         return _objections(commitments.list_objections(file, status))
@@ -489,7 +476,5 @@ def read_notes(
         return "\n".join(lines)
     if key == "annotations":
         return _annotations(project, source, limit)
-    if key == "pairings":
-        return _pairings(project, limit)
     options = ", ".join(WHAT)
     return f"Unknown notes {what!r}. Choose one of: {options}."

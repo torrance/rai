@@ -8,7 +8,7 @@ import re
 import shutil
 import subprocess
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated
+from typing import Annotated
 
 import typer
 
@@ -34,9 +34,6 @@ from .logs import setup_logging
 from .notes import read_notes
 from .providers import Provider, ProviderError, provider_for
 from .render import render, sync_project, template_values
-
-if TYPE_CHECKING:
-    from .store import Store
 
 app = typer.Typer(
     no_args_is_help=True,
@@ -560,32 +557,6 @@ def _print_report(report, dry_run: bool) -> None:  # noqa: ANN001
         )
 
 
-def _deferred_manuscript(
-    project: Project, store: Store
-) -> tuple[list[tuple[Path, list[str]]], bool]:
-    """Model-only deferred chapters and whether the manuscript map deferred.
-
-    Recomputed post-build from the detail lists (the same lists the
-    builder partitioned), so reporter and builder cannot drift.
-    """
-    from .cards import partition_model_only
-    from .manuscript import (
-        CHAPTER_NOTE_MODEL_CHANGED_REASON,
-        MANUSCRIPT_MAP_MODEL_CHANGED_REASON,
-        manuscript_map_stale_reasons,
-        stale_chapter_details,
-    )
-
-    _rebuild, deferred = partition_model_only(
-        stale_chapter_details(project, store), CHAPTER_NOTE_MODEL_CHANGED_REASON
-    )
-    deferred_map = (project.manuscript_dir / "map.json").exists() and (
-        manuscript_map_stale_reasons(project, store)
-        == [MANUSCRIPT_MAP_MODEL_CHANGED_REASON]
-    )
-    return deferred, deferred_map
-
-
 # inspect / status / check ----------------------------------------------------
 @app.command()
 def inspect(
@@ -619,7 +590,7 @@ def inspect(
 
 @app.command()
 def status() -> None:
-    """Flagged sources, stale summaries and the state of the claims ledger."""
+    """Flagged sources, stale summaries and record counts."""
     from .render import sync_project
     from .status import compute, embedding_problem
 
@@ -642,8 +613,6 @@ def status() -> None:
         )
     else:
         say("Card, note and map summaries: current.")
-    c = s.claims
-    say(f"Claims: {c.get('total', 0)} " + str(c.get("by_status", {})))
     say(f"Unresolved objections: {s.open_objections}; decisions: {s.decisions}")
     from .history import ingest_sessions
     from .history_digest import digest_candidates
@@ -724,13 +693,12 @@ def show(
     what: Annotated[
         str,
         typer.Argument(
-            help="brief, corpus_map, manuscript_map, chapter_note, claims, "
-            "objections, decisions, reading, sources, candidates, "
-            "annotations or pairings; corpus_map, manuscript_map and "
-            "chapter_note are a model's reading, not the writer's own words or map"
+            help="brief, corpus_map, draft_index, objections, decisions, "
+            "reading, sources, candidates or annotations; corpus_map is a "
+            "model's reading, not the writer's own words or map"
         ),
     ],
-    file: Annotated[str, typer.Option(help="A draft file (for chapter_note)")] = "",
+    file: Annotated[str, typer.Option(help="A draft file (for draft_index)")] = "",
     status: Annotated[
         str,
         typer.Option(
@@ -741,7 +709,7 @@ def show(
     limit: Annotated[
         int,
         typer.Option(
-            help="For sources, candidates, annotations, sessions or pairings: "
+            help="For sources, candidates, annotations or sessions: "
             "how many (sessions default 5)"
         ),
     ] = 0,
@@ -916,38 +884,29 @@ def corpus_map(
 @app.command()
 def manuscript(
     file: Annotated[Path | None, typer.Argument(help="One draft file")] = None,
-    force: Annotated[bool, typer.Option(help="Re-map even if unchanged")] = False,
 ) -> None:
-    """Map changed draft files, extract claims, update the manuscript map."""
-    from .manuscript import build_manuscript
-    from .store import Store
+    """Update the deterministic draft section index and citations.json."""
+    from .manuscript import DRAFT_SUFFIXES, build_manuscript
 
     project = _project()
+    if file is not None:
+        target = file.resolve()
+        if (
+            not target.is_relative_to(project.drafts_dir.resolve())
+            or target.suffix.lower() not in DRAFT_SUFFIXES
+            or not target.is_file()
+        ):
+            typer.secho(
+                f"{file} is not a draft file under {project.drafts_dir_name}/.",
+                fg="red",
+            )
+            raise typer.Exit(1)
     done = build_manuscript(
         project,
         only=file.resolve() if file else None,
-        force=force,
         say=say,
-        defer_model_only=True,
     )
-    say(f"{len(done)} draft file(s) mapped.")
-    if file is None and not force:
-        store = Store(project)
-        try:
-            deferred_chapters, deferred_map = _deferred_manuscript(project, store)
-        finally:
-            store.close()
-        if deferred_chapters or deferred_map:
-            parts = []
-            if deferred_chapters:
-                parts.append(f"{len(deferred_chapters)} chapter note(s)")
-            if deferred_map:
-                parts.append("the manuscript map")
-            typer.secho(
-                f"Deferred (stale only because the model changed): "
-                f"{', '.join(parts)}; run `rai manuscript --force` to rebuild them.",
-                fg="yellow",
-            )
+    say(f"{len(done)} draft file(s) indexed.")
 
 
 @app.command()
@@ -1041,14 +1000,8 @@ def refresh(
         if any(project.sources_local_dir.iterdir()):
             _print_report(ingest_local(project, say=say), False)
     # Refresh citations.json first so project notes see the latest draft uses.
-    build_manuscript(project, say=say, defer_model_only=defer)
+    build_manuscript(project, say=say)
     store = Store(project)
-    deferred_chapter_details: list = []
-    deferred_manuscript_map = False
-    if defer:
-        deferred_chapter_details, deferred_manuscript_map = _deferred_manuscript(
-            project, store
-        )
     for key in remove_cards_without_a_card(project, store):
         source = store.source(key)
         reason = (
@@ -1134,8 +1087,6 @@ def refresh(
         deferred_parts.append(f"{deferred_cards} card(s)")
     if deferred_notes:
         deferred_parts.append(f"{deferred_notes} project note(s)")
-    if deferred_chapter_details:
-        deferred_parts.append(f"{len(deferred_chapter_details)} chapter note(s)")
     if deferred_digests:
         deferred_parts.append(
             f"{deferred_digests} digests "
@@ -1143,8 +1094,6 @@ def refresh(
         )
     if corpus_deferred:
         deferred_parts.append("the corpus map")
-    if deferred_manuscript_map:
-        deferred_parts.append("the manuscript map")
     if deferred_parts:
         typer.secho(
             "Deferred (stale only because the model changed): "

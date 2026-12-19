@@ -82,8 +82,9 @@ def audit(project: Project) -> AuditReport:
         ("reading", r, f"{r.cite_key}: {r.status}") for r in cs.reading_records()
     ]
     records += [
-        ("objection" if a.kind == "objection" else "claim", a, a.summary_or_claim)
+        ("objection", a, a.summary_or_claim)
         for a in cs._anchors_state().values()
+        if a.kind == "objection"
     ]
 
     # An objection is the Critic's; what the writer made of it is theirs.

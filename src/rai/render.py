@@ -24,6 +24,7 @@ from .config import (
 
 PAPER_SEARCH_PIN = "paper-search-mcp==0.1.4"
 RETIRED = [
+    ".opencode/commands/check-claims.md",
     ".opencode/commands/remember.md",
     ".opencode/commands/tend.md",
     ".opencode/commands/wrap.md",

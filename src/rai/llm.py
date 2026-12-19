@@ -62,8 +62,6 @@ ARTEFACT_PROMPTS: dict[str, tuple[str, ...]] = {
     "unit_primary": ("card_unit_primary",),
     "card_primary": ("card_unit_primary", "card_combine", "card_merge"),
     "project_note": ("card_relevance",),
-    "chapter": ("chapter_note",),
-    "book_map": ("manuscript_map",),
     "corpus_map": ("corpus_map", "corpus_theme"),
     "history_digest": ("history_digest",),
 }

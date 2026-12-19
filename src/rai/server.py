@@ -21,8 +21,7 @@ from .cards import read_card as _read_card
 from .config import Project, load_project
 from .deep_read import deep_read as _deep_read
 from .logs import setup_logging
-from .manuscript import DRAFT_SUFFIXES, build_manuscript
-from .memory import CommitmentsStore, draft_rel, normalise_scope
+from .memory import CommitmentsStore, normalise_scope
 from .output import (
     AGENT_MAX_BYTES,
     AGENT_MAX_TOKENS,
@@ -667,46 +666,6 @@ def make_server(project: Project) -> FastMCP:
             s.close()
 
     @mcp.tool()
-    def refresh_chapter(path: str) -> str:
-        """Rebuild the note and claims for one draft file, e.g. drafts/intro.md."""
-        rel = draft_rel(project, path)
-        target = (project.root / rel).resolve()
-        if (
-            not target.is_relative_to(project.drafts_dir.resolve())
-            or target.suffix.lower() not in DRAFT_SUFFIXES
-        ):
-            return f"{path!r} is not a draft file under drafts/."
-        if not target.exists():
-            return f"No draft file {path!r}."
-        done = build_manuscript(project, only=target, force=True, say=log.info)
-        return f"Rebuilt {len(done)} chapter note(s) and the manuscript map."
-
-    @mcp.tool()
-    def update_claim(
-        claim_id: str,
-        status: str,
-        evidence: list[dict[str, Any]],
-        agent: str = "",
-    ) -> dict[str, Any]:
-        """Record a claim check in the commitments ledger (returns ToolResult).
-
-        status: supported | partly supported | contradicted | unsupported |
-        unchecked. evidence: list of {"citation": "[@key, p. 4]", "note": "..."}
-        drawn from passages you have read. agent: your own name, "peer" or
-        "critic".
-        """
-        res = commitments().update_claim(claim_id, status, evidence, agent=agent)
-        if _recorded(res):
-            _after_record(project)
-        return _wrap_result(
-            agent_memory_provenance(
-                warning="A claim check is the agent's reading of the library, "
-                "not the writer's record."
-            ),
-            res,
-        )
-
-    @mcp.tool()
     def read_notes(
         what: str,
         file: str = "",
@@ -718,19 +677,20 @@ def make_server(project: Project) -> FastMCP:
     ) -> str:
         """Read one of the project's internal records.
 
-        what: brief | corpus_map | manuscript_map | chapter_note (with file=, a
-        draft path) | claims | objections (optionally file=, and status= open,
-        will_address, answered, dismissed or unresolved) | decisions | reading |
-        sources | candidates (optionally status= shortlisted, maybe, read,
-        dismissed or possible_match, and candidate=C9 for one full record) |
-        annotations (source= filters by cite key) | pairings (library sources
-        cited together in claims or reports). limit= caps sources and candidates
-        and says how many were left out. `char_offset` pages the text; follow
-        the footer's call only if you need the rest.
+        what: brief | corpus_map | draft_index (optional file=, a draft path;
+        deterministic section index with line/para ranges and verbatim opening
+        text — use the built-in read tool with offset/limit for targeted reads)
+        | objections (optionally file=, and status= open, will_address,
+        answered, dismissed or unresolved) | decisions | reading | sources |
+        candidates (optionally status= shortlisted, maybe, read, dismissed or
+        possible_match, and candidate=C9 for one full record) | annotations
+        (source= filters by cite key). limit= caps sources and candidates and
+        says how many were left out. `char_offset` pages the text; follow the
+        footer's call only if you need the rest.
 
-        corpus_map, manuscript_map and chapter_note are written by a model. They
-        are orientation, not the writer's words or knowledge. Do not attribute
-        their themes, gaps, coverage or categories to the writer.
+        corpus_map is written by a model. It is orientation, not the writer's
+        words or knowledge. Do not attribute its themes, gaps, coverage or
+        categories to the writer.
         """
         text = notes_view.read_notes(
             project, what, file, status, limit, source, candidate

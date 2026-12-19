@@ -14,10 +14,6 @@ from .cards import (
 )
 from .config import Project
 from .corpus_map import corpus_map_stale_reasons
-from .manuscript import (
-    manuscript_map_stale_reasons,
-    stale_chapter_details,
-)
 from .memory import CommitmentsStore
 from .store import Store, is_metadata_only
 
@@ -52,11 +48,8 @@ class Status:
     flagged: list[tuple[str, str, str]] = field(default_factory=list)
     stale_cards: list[str] = field(default_factory=list)
     stale_project_notes: list[str] = field(default_factory=list)
-    stale_chapters: list[str] = field(default_factory=list)
     stale_reasons: dict[str, list[str]] = field(default_factory=dict)
     corpus_map_stale: bool = False
-    manuscript_map_stale: bool = False
-    claims: dict = field(default_factory=dict)
     open_objections: int = 0
     decisions: int = 0
     unknown_citations: list[str] = field(default_factory=list)
@@ -70,11 +63,8 @@ class Status:
     def stale_summaries(self) -> list[str]:
         out = [f"card:{k}" for k in self.stale_cards]
         out += [f"project note:{k}" for k in self.stale_project_notes]
-        out += [f"chapter note:{c}" for c in self.stale_chapters]
         if self.corpus_map_stale:
             out.append("corpus map")
-        if self.manuscript_map_stale:
-            out.append("manuscript map")
         return out
 
     @property
@@ -122,28 +112,11 @@ def compute(project: Project) -> Status:
         s.stale_reasons.update(
             {f"project note:{r['cite_key']}": reasons for r, reasons in project_details}
         )
-        chapter_details = stale_chapter_details(project, store)
-        s.stale_chapters = [project.rel(p) for p, _ in chapter_details]
-        s.stale_reasons.update(
-            {
-                f"chapter note:{project.rel(p)}": reasons
-                for p, reasons in chapter_details
-            }
-        )
-
         corpus_reasons = corpus_map_stale_reasons(project, store)
         s.corpus_map_stale = bool(corpus_reasons)
         if corpus_reasons:
             s.stale_reasons["corpus map"] = corpus_reasons
-        map_reasons = manuscript_map_stale_reasons(project, store)
-        if s.stale_chapters:
-            map_reasons = list(dict.fromkeys([*map_reasons, "a chapter note is stale"]))
-        s.manuscript_map_stale = bool(map_reasons)
-        if map_reasons:
-            s.stale_reasons["manuscript map"] = map_reasons
-
         commitments = CommitmentsStore(project)
-        s.claims = commitments.claims_summary()
         known = {r["cite_key"] for r in rows} | {r["key"] for r in rows}
         citations = project.state_dir / "citations.json"
         if citations.exists():

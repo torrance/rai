@@ -2,9 +2,8 @@
 
 ``CommitmentsStore`` (``.rai/ledger/commitments.jsonl``) holds authoritative
 writer state: explicit ``Decision`` records, writer-only ``WriterReadingRecord``
-entries (keyed by immutable ``source_key``), draft-anchored ``DraftAnchor``
-entries (unifying critic objections and claim checks), and assessed
-``CandidateRecord`` proposals.
+entries (keyed by immutable ``source_key``), critic objection ``DraftAnchor``
+entries, and assessed ``CandidateRecord`` proposals.
 """
 
 from __future__ import annotations
@@ -14,14 +13,12 @@ import json
 import re
 import sqlite3
 import threading
-from collections import Counter
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
-from rapidfuzz import fuzz
 
 from .config import Project
 from .provenance import (
@@ -38,13 +35,6 @@ from .store import Store, now
 
 # Constants -------------------------------------------------------------------
 OBJECTION_STATUSES = ("open", "will_address", "answered", "dismissed")
-CLAIM_STATUSES = (
-    "unchecked",
-    "supported",
-    "partly supported",
-    "contradicted",
-    "unsupported",
-)
 READING_STATUSES = ("not read", "skimmed", "read", "studied")
 CANDIDATE_DECISIONS = ("shortlisted", "maybe", "dismissed")
 LIBRARY_JUDGEMENTS = ("same", "different")
@@ -112,12 +102,6 @@ def normalise_bib(
     }
 
 
-MATCH_THRESHOLD = 80
-# Below this similarity a re-extracted claim counts as a different claim and its
-# check is discarded; between this and 95 its check is kept but flagged.
-LIGHT_EDIT_BELOW = 85
-
-
 # Typed schemas ---------------------------------------------------------------
 class Authorship(BaseModel):
     """Who authored a durable record, who recorded it, and whether the writer
@@ -157,26 +141,17 @@ class WriterReadingRecord(Authorship):
 
 class DraftAnchor(Authorship):
     id: str
-    kind: Literal["objection", "claim_check"]
+    kind: Literal["objection"]
     draft_path: str
-    chapter: str = ""
-    para: int | None = None
     para_range: str = ""
-    opening: str = ""
     content_hash: str = ""
     summary_or_claim: str
-    claim_type: str = ""
-    cited: str | None = None
     status: str
-    evidence: list[dict[str, Any]] = Field(default_factory=list)
     note: str = ""
     raised: str = ""
     decided: str = ""
     active: bool = True
     draft_changed_since: bool = False
-    # The claim's wording changed a little since it was last checked: its status
-    # is kept, but worth checking again.
-    text_changed_since_check: bool = False
     provenance: Provenance
     # An objection is the Critic's point; what the writer made of it is theirs.
     # Kept apart so a later "I'll fix it" or reopening neither hands the objection
@@ -792,7 +767,7 @@ class CommitmentsStore:
             }
         return out
 
-    # Draft anchors (objections + claim checks) -------------------------------
+    # Draft anchors (objections) ----------------------------------------------
     def _anchors_state(self) -> dict[str, DraftAnchor]:
         return dict(
             _cached_state("anchors", self.path, None, self._compute_anchors_state)
@@ -810,7 +785,6 @@ class CommitmentsStore:
                     id=aid,
                     kind="objection",
                     draft_path=str(e.get("file", "")),
-                    chapter=Path(str(e.get("file", ""))).stem,
                     para_range=str(e.get("paras", "")),
                     content_hash=str(e.get("file_hash", "")),
                     summary_or_claim=str(e.get("summary", "")),
@@ -838,56 +812,7 @@ class CommitmentsStore:
                 anchor.disposition_provenance = provenance_for(
                     auth["author"], confirmed_by_writer=auth["confirmed_by_writer"]
                 )
-            elif ev == "upsert_claim" and aid:
-                up_auth = _authorship(e)
-                up_auth["confirmed_by_writer"] = False
-                state[aid] = DraftAnchor(
-                    id=aid,
-                    kind="claim_check",
-                    draft_path=str(e.get("draft_path", "")),
-                    chapter=str(e.get("chapter", "")),
-                    para=e.get("para"),
-                    para_range=str(e.get("para") or ""),
-                    opening=str(e.get("opening", "")),
-                    content_hash=str(e.get("chapter_hash", "")),
-                    summary_or_claim=str(e.get("claim", "")),
-                    claim_type=str(e.get("claim_type", "")),
-                    cited=e.get("cited"),
-                    status=str(e.get("status", "unchecked")),
-                    evidence=list(e.get("evidence") or []),
-                    decided=str(e.get("checked_at", "")),
-                    active=bool(e.get("active", True)),
-                    text_changed_since_check=bool(
-                        e.get("text_changed_since_check", False)
-                    ),
-                    # The claim text is a pipeline model's paraphrase of the
-                    # writer's prose. A status carried over from an earlier
-                    # check (re-mapping copies it forward) is the agent's
-                    # reading of the library, not the pipeline's.
-                    provenance=provenance_for(
-                        up_auth["author"],
-                        confirmed_by_writer=False,
-                        stage="chapter_note",
-                    ),
-                    **up_auth,
-                )
-            elif ev == "update_claim" and aid in state:
-                anchor = state[aid]
-                anchor.status = str(e.get("status", anchor.status))
-                anchor.evidence = list(e.get("evidence") or [])
-                anchor.text_changed_since_check = False  # a fresh check
-                anchor.decided = str(e.get("checked_at", e.get("ts", "")))
-                # A claim check is the agent's reading of the library, not
-                # the writer's word.
-                auth = _authorship(e)
-                auth["confirmed_by_writer"] = False
-                for key, value in auth.items():
-                    setattr(anchor, key, value)
-                anchor.provenance = provenance_for(
-                    auth["author"], confirmed_by_writer=False
-                )
-            elif ev == "deactivate_claim" and aid in state:
-                state[aid].active = False
+
         return state
 
     def raise_objections(
@@ -1015,271 +940,6 @@ class CommitmentsStore:
                 }
             )
         return out
-
-    # Claims (as claim_check DraftAnchors) ------------------------------------
-    def sync_draft_claims(
-        self,
-        chapter: str,
-        draft_path: str,
-        chapter_hash: str,
-        extracted: list[dict[str, Any]],
-        paragraphs: dict[int, dict[str, Any]],
-    ) -> list[str]:
-        with ledger_lock(self.path):
-            all_anchors = self._anchors_state()
-            chapter_all = [
-                a
-                for a in all_anchors.values()
-                if a.kind == "claim_check" and a.chapter == chapter
-            ]
-            existing = [a for a in chapter_all if a.active]
-            numbers = [
-                int(m.group(1))
-                for a in chapter_all
-                if (m := re.search(r"-c(\d+)$", a.id))
-            ]
-            next_n = max(numbers, default=0) + 1
-            used: set[str] = set()
-            ids: list[str] = []
-
-            for claim in extracted:
-                para = paragraphs.get(claim["para"], {})
-                cited = "; ".join(para.get("citations", [])) or None
-                opening = " ".join(para.get("text", "").split()[:8])
-                best: DraftAnchor | None = None
-                best_score = 0.0
-                for anchor in existing:
-                    if anchor.id in used:
-                        continue
-                    score = fuzz.token_set_ratio(
-                        claim["claim"], anchor.summary_or_claim
-                    )
-                    if score > best_score:
-                        best, best_score = anchor, score
-                if best is not None and best_score >= MATCH_THRESHOLD:
-                    used.add(best.id)
-                    # A different citation, or a claim reworded beyond recognition,
-                    # needs checking from scratch. A light rewording keeps the
-                    # status and evidence but is flagged for another look.
-                    changed = (
-                        best_score < LIGHT_EDIT_BELOW or (best.cited or None) != cited
-                    )
-                    reworded = not changed and best_score < 95
-                    status = "unchecked" if changed else best.status
-                    evidence = [] if changed else best.evidence
-                    text_changed = (
-                        best.text_changed_since_check or reworded
-                    ) and status != "unchecked"
-                    # A carried-over status is still its checker's, not the pipeline's.
-                    carried = (
-                        _stamp(best.author, recorded_by=best.recorded_by)
-                        if not changed and status != "unchecked"
-                        else _stamp(Author.PIPELINE.value)
-                    )
-                    unchanged = (
-                        best.draft_path == draft_path
-                        and best.para == claim["para"]
-                        and best.opening == opening
-                        and best.summary_or_claim == claim["claim"]
-                        and best.claim_type == claim["type"]
-                        and (best.cited or None) == cited
-                        and best.status == status
-                        and best.evidence == evidence
-                        and best.text_changed_since_check == text_changed
-                    )
-                    if unchanged:
-                        # Re-mapping a chapter must not fill the git-tracked ledger
-                        # with events that say nothing new.
-                        ids.append(best.id)
-                        continue
-                    self._append(
-                        {
-                            **carried,
-                            "entity": "anchor",
-                            "event": "upsert_claim",
-                            "id": best.id,
-                            "draft_path": draft_path,
-                            "chapter": chapter,
-                            "para": claim["para"],
-                            "opening": opening,
-                            "claim": claim["claim"],
-                            "claim_type": claim["type"],
-                            "cited": cited,
-                            "status": status,
-                            "evidence": evidence,
-                            "chapter_hash": chapter_hash,
-                            "active": True,
-                            "text_changed_since_check": text_changed,
-                        }
-                    )
-                    ids.append(best.id)
-                else:
-                    cid = f"{chapter}-c{next_n:02d}"
-                    next_n += 1
-                    self._append(
-                        {
-                            **_stamp(Author.PIPELINE.value),
-                            "entity": "anchor",
-                            "event": "upsert_claim",
-                            "id": cid,
-                            "draft_path": draft_path,
-                            "chapter": chapter,
-                            "para": claim["para"],
-                            "opening": opening,
-                            "claim": claim["claim"],
-                            "claim_type": claim["type"],
-                            "cited": cited,
-                            "status": "unchecked",
-                            "evidence": [],
-                            "chapter_hash": chapter_hash,
-                            "active": True,
-                        }
-                    )
-                    ids.append(cid)
-
-            for anchor in existing:
-                if anchor.id not in used:
-                    self._append(
-                        {
-                            "entity": "anchor",
-                            "event": "deactivate_claim",
-                            "id": anchor.id,
-                        }
-                    )
-            return ids
-
-    def deactivate_missing_chapters(self, live_chapters: set[str]) -> None:
-        for anchor in self._anchors_state().values():
-            if (
-                anchor.kind == "claim_check"
-                and anchor.active
-                and anchor.chapter not in live_chapters
-            ):
-                self._append(
-                    {"entity": "anchor", "event": "deactivate_claim", "id": anchor.id}
-                )
-
-    def update_claim(
-        self,
-        claim_id: str,
-        status: str,
-        evidence: list[dict[str, Any]],
-        *,
-        agent: str = "",
-        session: str = "",
-    ) -> dict[str, Any]:
-        if status not in CLAIM_STATUSES:
-            return {"error": f"status must be one of {', '.join(CLAIM_STATUSES)}"}
-        with ledger_lock(self.path):
-            anchor = self._anchors_state().get(claim_id)
-            if anchor is None or anchor.kind != "claim_check":
-                return {"error": f"No claim {claim_id}."}
-            self._append(
-                {
-                    "entity": "anchor",
-                    "event": "update_claim",
-                    "id": claim_id,
-                    "status": status,
-                    "evidence": evidence,
-                    "checked_at": now(),
-                    **_stamp(
-                        agent_author(agent) if agent else Author.PEER.value,
-                        recorded_by=agent,
-                        session=session,
-                    ),
-                }
-            )
-        self.render_claims()
-        return {"ok": True, "id": claim_id, "status": status}
-
-    def claims_for(self, chapter: str | None = None) -> list[dict[str, Any]]:
-        rows = [
-            a
-            for a in self._anchors_state().values()
-            if a.kind == "claim_check"
-            and a.active
-            and (chapter is None or a.chapter == chapter)
-        ]
-        rows.sort(key=lambda a: (a.chapter, a.para or 0, a.id))
-        return [
-            {
-                "id": a.id,
-                "draft_path": a.draft_path,
-                "chapter": a.chapter,
-                "para": a.para or 0,
-                "opening": a.opening,
-                "claim": a.summary_or_claim,
-                "type": a.claim_type,
-                "cited": a.cited,
-                "status": a.status,
-                "evidence": a.evidence,
-                "text_changed_since_check": a.text_changed_since_check,
-                "checked_at": a.decided,
-                "chapter_hash": a.content_hash,
-                "active": 1 if a.active else 0,
-            }
-            for a in rows
-        ]
-
-    def claims_summary(self) -> dict[str, Any]:
-        rows = self.claims_for()
-        by_status = Counter(r["status"] for r in rows)
-        uncited_empirical = [
-            r["id"] for r in rows if r["type"] == "empirical" and not r["cited"]
-        ]
-        single_source = []
-        for r in rows:
-            evidence = r["evidence"] or []
-            if (
-                r["status"] == "supported"
-                and len({e.get("source") for e in evidence}) == 1
-            ):
-                single_source.append(r["id"])
-        return {
-            "total": len(rows),
-            "by_status": dict(by_status),
-            "uncited_empirical": uncited_empirical,
-            "contradicted": [r["id"] for r in rows if r["status"] == "contradicted"],
-            "single_source": single_source,
-        }
-
-    def render_claims(self) -> str:
-        rows = self.claims_for()
-        s = self.claims_summary()
-        lines = [
-            "# Claims ledger",
-            "",
-            "Generated by rai from the drafts; statuses are set by claim checks.",
-            "",
-            "## Summary",
-            f"- {s['total']} claims: "
-            + ", ".join(f"{n} {k}" for k, n in sorted(s["by_status"].items())),
-            "- Uncited empirical claims: "
-            + (", ".join(s["uncited_empirical"]) or "none"),
-            f"- Contradicted: {', '.join(s['contradicted']) or 'none'}",
-            "- Supported by one source only: "
-            + (", ".join(s["single_source"]) or "none"),
-            "",
-            "## Claims",
-            "| ID | Where | Claim | Type | Cited | Status | Evidence |",
-            "| --- | --- | --- | --- | --- | --- | --- |",
-        ]
-        for r in rows:
-            evidence = "; ".join(
-                f"{e.get('citation', e.get('source', ''))} {e.get('note', '')}".strip()
-                for e in (r["evidence"] or [])
-            )
-            claim = str(r["claim"]).replace("|", "/")
-            lines.append(
-                f"| {r['id']} | {r['chapter']} para {r['para']} | {claim} | "
-                f"{r['type']} | {r['cited'] or '-'} | "
-                f"{r['status']}{' (re-check)' if r['text_changed_since_check'] else ''}"
-                f" | {evidence or '-'} |"
-            )
-        text = "\n".join(lines) + "\n"
-        self.project.claims_path.parent.mkdir(parents=True, exist_ok=True)
-        self.project.claims_path.write_text(text, encoding="utf-8")
-        return text
 
     # Candidates --------------------------------------------------------------
     def _candidates_state(self) -> dict[str, dict[str, Any]]:

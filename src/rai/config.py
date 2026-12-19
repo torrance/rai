@@ -317,10 +317,6 @@ class Project:
         return self.state_dir / "brief.md"
 
     @property
-    def claims_path(self) -> Path:
-        return self.state_dir / "claims.md"
-
-    @property
     def reports_dir(self) -> Path:
         return self.root / "reports"
 

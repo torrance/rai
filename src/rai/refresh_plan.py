@@ -28,13 +28,6 @@ from .corpus_map import (
     map_hashes,
 )
 from .history_digest import DEFAULT_MAX_DIGESTS
-from .manuscript import (
-    CHAPTER_NOTE_MODEL_CHANGED_REASON,
-    MANUSCRIPT_MAP_MODEL_CHANGED_REASON,
-    draft_files,
-    manuscript_map_stale_reasons,
-    stale_chapter_details,
-)
 from .store import Store
 
 
@@ -50,18 +43,14 @@ class CardCost:
 class RefreshPlan:
     cards: list[CardCost] = field(default_factory=list)
     project_notes: list[tuple[str, list[str]]] = field(default_factory=list)
-    chapters: list[tuple[str, list[str]]] = field(default_factory=list)
     corpus_map: list[str] = field(default_factory=list)
-    manuscript_map: list[str] = field(default_factory=list)
     reading_calls: int = 0
     summarising_calls: int = 0
     # Model-only stale items a changed-only pass would defer, and the
     # history-digest counts the CLI fills in (see cli.refresh --dry-run).
     deferred_cards: int = 0
     deferred_project_notes: int = 0
-    deferred_chapters: int = 0
     deferred_corpus_map: bool = False
-    deferred_manuscript_map: bool = False
     digest_waiting: int = 0
     digest_deferred: int = 0
     digest_cap: int = DEFAULT_MAX_DIGESTS
@@ -71,14 +60,10 @@ class RefreshPlan:
         return not (
             self.cards
             or self.project_notes
-            or self.chapters
             or self.corpus_map
-            or self.manuscript_map
             or self.deferred_cards
             or self.deferred_project_notes
-            or self.deferred_chapters
             or self.deferred_corpus_map
-            or self.deferred_manuscript_map
             or self.digest_waiting
             or self.digest_deferred
         )
@@ -148,19 +133,10 @@ def compute_refresh_plan(
                 continue
             plan.project_notes.append((source["cite_key"], reasons))
             plan.summarising_calls += 1 if has_questions else 0
-        chapter_details = stale_chapter_details(project, store)
-        if changed_only:
-            chapter_details, deferred_chapters = partition_model_only(
-                chapter_details, CHAPTER_NOTE_MODEL_CHANGED_REASON
-            )
-            plan.deferred_chapters = len(deferred_chapters)
-        for path, reasons in chapter_details:
-            plan.chapters.append((project.rel(path), reasons))
-            plan.summarising_calls += 1
         rebuilt_inputs = bool(plan.cards or plan.project_notes)
         corpus_reasons = corpus_map_stale_reasons(project, store)
         # An absent corpus map rebuilds even if a surviving build record
-        # makes its reasons exactly [model changed] (mirrors manuscript).
+        # makes its reasons exactly [model changed].
         corpus_inputs_present = bool(map_hashes(project, store))
         corpus_absent = (
             corpus_inputs_present and not (project.corpus_dir / "map.json").exists()
@@ -179,40 +155,8 @@ def compute_refresh_plan(
                 if rebuilt_inputs and corpus_inputs_present
                 else []
             )
-        manuscript_reasons = manuscript_map_stale_reasons(project, store)
-        drafts = draft_files(project)
-        absent_manuscript_map = (
-            bool(drafts) and not (project.manuscript_dir / "map.json").exists()
-        )
-        if absent_manuscript_map:
-            plan.manuscript_map = ["no manuscript map yet"]
-        elif not drafts:
-            if (
-                changed_only
-                and (project.manuscript_dir / "map.json").exists()
-                and manuscript_reasons == [MANUSCRIPT_MAP_MODEL_CHANGED_REASON]
-            ):
-                # Existing orphaned map, model-only stale: the builder
-                # defers it; mirror that here.
-                plan.deferred_manuscript_map = True
-            else:
-                # No drafts and no existing map: build_manuscript only
-                # cleans up a stale record/files — no model call.
-                plan.manuscript_map = []
-        elif (
-            changed_only
-            and (project.manuscript_dir / "map.json").exists()
-            and manuscript_reasons == [MANUSCRIPT_MAP_MODEL_CHANGED_REASON]
-            and not plan.chapters
-        ):
-            plan.deferred_manuscript_map = True
-        else:
-            plan.manuscript_map = manuscript_reasons or (
-                ["a chapter note will be rebuilt"] if plan.chapters else []
-            )
         # At least one call each; a large library takes several for the corpus map.
         plan.summarising_calls += 1 if plan.corpus_map else 0
-        plan.summarising_calls += 1 if plan.manuscript_map else 0
     finally:
         store.close()
     return plan
@@ -226,19 +170,9 @@ def format_refresh_plan(plan: RefreshPlan, changed_only: bool = False) -> str:
         deferred_parts.append(f"{plan.deferred_cards} cards")
     if plan.deferred_project_notes:
         deferred_parts.append(f"{plan.deferred_project_notes} project notes")
-    if plan.deferred_chapters:
-        deferred_parts.append(f"{plan.deferred_chapters} chapter notes")
     if plan.deferred_corpus_map:
         deferred_parts.append("the corpus map")
-    if plan.deferred_manuscript_map:
-        deferred_parts.append("the manuscript map")
-    has_targets = bool(
-        plan.cards
-        or plan.project_notes
-        or plan.chapters
-        or plan.corpus_map
-        or plan.manuscript_map
-    )
+    has_targets = bool(plan.cards or plan.project_notes or plan.corpus_map)
     digest_line = None
     if plan.digest_waiting:
         remedy = (
@@ -258,7 +192,7 @@ def format_refresh_plan(plan: RefreshPlan, changed_only: bool = False) -> str:
             "not in the model-call estimate)."
         )
     if not has_targets:
-        # No cards/notes/chapters/maps to rebuild now: say so plainly
+        # No cards/notes/maps to rebuild now: say so plainly
         # instead of a rebuild header over an empty list.
         lines = []
         digest_changed = max(0, plan.digest_waiting - plan.digest_deferred)
@@ -321,16 +255,8 @@ def format_refresh_plan(plan: RefreshPlan, changed_only: bool = False) -> str:
         )
         for key, reasons in plan.project_notes:
             lines.append(f"    {key} ({'; '.join(reasons)})")
-    if plan.chapters:
-        lines.append(f"  Chapter notes: {len(plan.chapters)}")
-        for path, reasons in plan.chapters:
-            lines.append(f"    {path} ({'; '.join(reasons)})")
-    for label, reasons in (
-        ("Corpus map", plan.corpus_map),
-        ("Manuscript map", plan.manuscript_map),
-    ):
-        if reasons:
-            lines.append(f"  {label}: yes ({'; '.join(reasons)})")
+    if plan.corpus_map:
+        lines.append(f"  Corpus map: yes ({'; '.join(plan.corpus_map)})")
     if deferred_parts:
         lines.append(
             "  Deferred (stale only because the model changed; "

@@ -3,7 +3,7 @@
 Every MCP tool call appends one line to ``.rai/logs/tools.jsonl`` (never the
 arguments or results, only the tool's name, the time, which server process made
 the call, and for `read_notes` which view). `rai status` summarises it per
-session, alongside how well the checked claims are backed.
+session.
 """
 
 from __future__ import annotations
@@ -14,7 +14,6 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from .config import Project
-from .memory import CommitmentsStore
 from .opencode_sessions import OpenCodeUnavailable, project_sessions
 
 # Which server process made a call. This is NOT a session: OpenCode's background
@@ -125,43 +124,29 @@ def usage_summary(
     entries = [e for e in _read_log(project) if str(e.get("ts", "")) >= since]
     labels, estimated = _attribute(project, entries)
     sessions = {s for s in labels if s != UNATTRIBUTED}
-    claims = CommitmentsStore(project).claims_for()
-    checked = [c for c in claims if c["status"] != "unchecked"]
     return {
         "days": days,
         "calls": len(entries),
         "sessions": len(sessions),
         "sessions_estimated": estimated,
         "unattributed_calls": labels.count(UNATTRIBUTED),
-        "claims_total": len(claims),
-        "claims_checked": len(checked),
-        "claims_with_evidence": sum(1 for c in checked if c["evidence"]),
     }
 
 
 def format_usage(s: dict[str, Any]) -> list[str]:
-    if not s["calls"] and not s["claims_total"]:
+    if not s["calls"]:
         return []
-    lines = []
-    if s["calls"]:
+    lines = [
+        f"Last {s['days']} days: {s['calls']} tool calls in {s['sessions']} session(s)."
+    ]
+    if s["sessions_estimated"]:
         lines.append(
-            f"Last {s['days']} days: {s['calls']} tool calls in {s['sessions']} "
-            f"session(s)."
+            "  (sessions estimated from gaps in activity: OpenCode could not "
+            "be asked for its session list)"
         )
-        if s["sessions_estimated"]:
-            lines.append(
-                "  (sessions estimated from gaps in activity: OpenCode could not "
-                "be asked for its session list)"
-            )
-        elif s["unattributed_calls"]:
-            lines.append(
-                f"  ({s['unattributed_calls']} call(s) fall outside any OpenCode "
-                "session and are not counted in the per-session figures)"
-            )
-    if s["claims_checked"]:
-        share = 100 * s["claims_with_evidence"] / s["claims_checked"]
+    elif s["unattributed_calls"]:
         lines.append(
-            f"Claims: {s['claims_checked']} of {s['claims_total']} checked, "
-            f"{share:.0f}% of those with evidence cited."
+            f"  ({s['unattributed_calls']} call(s) fall outside any OpenCode "
+            "session and are not counted in the per-session figures)"
         )
     return lines
