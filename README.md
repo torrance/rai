@@ -502,7 +502,7 @@ You will use a handful of these constantly and the rest rarely. Commands that ru
 | Command | What it does |
 | --- | --- |
 | `rai open` | Bring recent conversations in, rebuild the briefing, and start OpenCode in the project |
-| `rai refresh [--no-ingest] [--dry-run] [--all-stale]` | Bring new and changed material up to date: ingest sources, import recent conversations, indexes drafts, rebuild changed cards and maps, write waiting digests, and rebuild the briefing. Summaries out of date only because the reading/summarising model changed are deferred and reported; `--all-stale` rebuilds them too (history digests at most 20 per run). `--dry-run` shows what would be rebuilt now (and what would be deferred) from the current index and how many model calls it would make; new or changed sources are counted only after ingest runs |
+| `rai refresh [--no-ingest] [--dry-run] [--all-stale]` | Bring new and changed material up to date: ingest sources, import recent conversations, index drafts, rebuild changed cards and maps, write waiting digests, and rebuild the briefing. Summaries out of date only because the reading/summarising model changed are deferred and reported; `--all-stale` rebuilds them too (history digests at most 20 per run). `--dry-run` shows what would be rebuilt now (and what would be deferred) from the current index and how many model calls it would make; new or changed sources are counted only after ingest runs |
 | `rai status` | What is flagged or out of date, objections at a glance, the history's size and waiting digests, and how the tools are being used |
 
 **Your records and history**
