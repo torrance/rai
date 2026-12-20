@@ -1318,7 +1318,7 @@ def test_ambiguous_part_qualified_chapter_titles_error(project):
     assert resolve_location(store, source_id, "Part 2 > Chapter 1") == (1, 1)
     result = locate(store, source_id, "Chapter 1")
     assert result.span is None
-    assert "matches multiple sections" in result.error
+    assert "matches multiple chapters" in result.error
     assert "Part 1 > Chapter 1" in result.error and "Part 2 > Chapter 1" in result.error
     assert locate(store, source_id, "ch. 1").span is None
     store.close()
@@ -1962,4 +1962,84 @@ def test_word_chapter_numbers_over_ninety_nine(project):
     assert resolve_location(store, source_id, "ch. 101") == (0, 0)
     assert resolve_location(store, source_id, "Chapter One Hundred One") == (0, 0)
     assert resolve_location(store, source_id, "Chapter One Hundred and One") == (0, 0)
+    store.close()
+
+
+def test_unheaded_chapter_blocks_use_seq_labels_and_shallow_chapter_wins(project):
+    from rai.chunk import marked_text
+    from rai.store import loc_label
+
+    store = Store(project)
+    source_id = _chaptered_source(
+        store,
+        [
+            (0, "paragraph", "", "Front matter one.", 3, 50),
+            (1, "paragraph", "", "Front matter two.", 3, 51),
+            (
+                2,
+                "paragraph",
+                "3 Topic > Chapter 3 Topic",
+                "Actual body chapter.",
+                4,
+                1,
+            ),
+            (
+                3,
+                "paragraph",
+                "References > References > Chapter 3",
+                "Reference list item.",
+                5,
+                1,
+            ),
+            (
+                4,
+                "paragraph",
+                "Further reading > Further reading > Chapter 3",
+                "Further reading item.",
+                6,
+                1,
+            ),
+        ],
+        key="unheaded-chapter",
+    )
+    blocks = store.blocks(source_id)
+    front = blocks[:2]
+    assert loc_label(front) == "seq:0-1"
+    assert resolve_location(store, source_id, loc_label(front)) == (0, 1)
+    assert loc_label(blocks[:1]) == "seq:0"
+    assert resolve_location(store, source_id, "seq:0") == (0, 0)
+    markers = marked_text(front)
+    assert "[seq:0]" in markers and "[seq:1]" in markers
+    assert "ch." not in markers
+
+    # The body chapter is shallower than back-matter Chapter 3 subheadings,
+    # so canonical chapter queries resolve to it, not to References/Further reading.
+    assert resolve_location(store, source_id, "Chapter 3") == (2, 2)
+    assert resolve_location(store, source_id, "ch. 3") == (2, 2)
+    assert resolve_location(store, source_id, "Chapter 3, para 1") == (2, 2)
+    body = read_location(store, source_id, "Chapter 3")
+    assert "error" not in body and "Actual body chapter." in body["text"]
+    assert resolve_location(
+        store, source_id, "References > References > Chapter 3"
+    ) == (3, 3)
+    store.close()
+
+
+def test_unheaded_legacy_chapter_labels_still_resolve_by_sequence(project):
+    from rai.store import loc_label
+
+    store = Store(project)
+    source_id = _chaptered_source(
+        store,
+        [
+            (10, "paragraph", "", "Legacy one.", 5, 1),
+            (11, "paragraph", "", "Legacy two.", 5, 2),
+        ],
+        key="unheaded-legacy",
+    )
+    blocks = store.blocks(source_id)
+    assert loc_label(blocks) == "seq:10-11"
+    assert resolve_location(store, source_id, "seq:10-11") == (10, 11)
+    # Manual legacy chapter queries still work when there are no canonical chapters.
+    assert resolve_location(store, source_id, "ch. 5, paras 1-2") == (10, 11)
     store.close()

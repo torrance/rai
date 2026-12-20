@@ -739,10 +739,16 @@ def loc_label(blocks: Iterable[sqlite3.Row | dict[str, Any]]) -> str:
             if label:
                 scope = label
                 break
-        scope = scope or f"ch. {ch}"
         seqs = [
             int(_field(b, "seq")) for b in same_chapter if _field(b, "seq") is not None
         ]
+        if not scope:
+            # An internal spine chapter number is not a canonical location;
+            # emit an exact seq range that always round-trips.
+            if seqs:
+                first, last = min(seqs), max(seqs)
+                return f"seq:{first}" if first == last else f"seq:{first}-{last}"
+            return f"ch. {ch}"
         if len(scope.encode("utf-8")) > 80 and seqs:
             first, last = min(seqs), max(seqs)
             return f"seq:{first}" if first == last else f"seq:{first}-{last}"

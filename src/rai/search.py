@@ -569,6 +569,30 @@ def _source_sections(store: Store, source_id: int) -> tuple[Section, ...]:
     return tuple(sections)
 
 
+def _find_exact_path_matches(sections: tuple[Section, ...], name: str) -> list[Section]:
+    aliases = _heading_aliases(name)
+    if not aliases or not sections:
+        return []
+    lowered = [(s, s.path.casefold() if s.path else "") for s in sections]
+    for alias in aliases:
+        wanted = alias.casefold()
+        matches = [section for section, path in lowered if path == wanted]
+        if matches:
+            return matches
+    return []
+
+
+def _resolve_exact_path_section(
+    sections: tuple[Section, ...], name: str
+) -> tuple[Section | None, str, bool]:
+    matches = _find_exact_path_matches(sections, name)
+    if len(matches) == 1:
+        return matches[0], "", True
+    if len(matches) > 1:
+        return None, _ambiguous_sections_error(name, matches), True
+    return None, "", False
+
+
 def _find_exact_section_matches(
     sections: tuple[Section, ...], name: str
 ) -> list[Section]:
@@ -722,7 +746,17 @@ def _chapter_groups(
         if key not in groups:
             groups[key] = (label, [])
         groups[key][1].append(section)
-    return list(groups.values())
+    values = list(groups.values())
+    if len(values) <= 1:
+        return values
+    min_level = min(
+        min(section.level for section in matched) for _label, matched in values
+    )
+    return [
+        (label, matched)
+        for label, matched in values
+        if min(section.level for section in matched) == min_level
+    ]
 
 
 def _chapter_target(
@@ -1091,13 +1125,19 @@ def locate(store: Store, source_id: int, loc: str) -> LocationMatch:
         if lo > hi:
             return LocationMatch(None, error=f"Paragraph range {lo}-{hi} is reversed.")
         sections = _source_sections(store, source_id)
+        has_chapters = _has_canonical_chapters(sections)
         heading_candidates = [heading]
         if hm := SECTION_RE.match(heading):
             inner = hm.group(1).strip()
             if inner and inner not in heading_candidates:
                 heading_candidates.append(inner)
         for candidate in heading_candidates:
-            section, exact_error, found = _resolve_exact_section(sections, candidate)
+            chapter = _chapter_directive(candidate) if has_chapters else None
+            if chapter is None:
+                continue
+            section, exact_error, found = _resolve_exact_path_section(
+                sections, candidate
+            )
             if exact_error:
                 return LocationMatch(None, error=exact_error)
             if found and section is not None:
@@ -1110,21 +1150,32 @@ def locate(store: Store, source_id: int, loc: str) -> LocationMatch:
                     total_paras=section.para_count or None,
                     scope_span=span,
                 )
+            error, label, span, total_paras = _chapter_target(
+                sections, chapter, candidate
+            )
+            if error is not None:
+                return error
+            assert span is not None
+            return _match_para_range(
+                store.blocks(source_id, span[0], span[1]),
+                lo=lo,
+                hi=hi,
+                label=label,
+                total_paras=total_paras,
+                scope_span=span,
+            )
         for candidate in heading_candidates:
-            chapter = _chapter_directive(candidate)
-            if chapter is not None and _has_canonical_chapters(sections):
-                error, label, span, total_paras = _chapter_target(
-                    sections, chapter, candidate
-                )
-                if error is not None:
-                    return error
-                assert span is not None
+            section, exact_error, found = _resolve_exact_section(sections, candidate)
+            if exact_error:
+                return LocationMatch(None, error=exact_error)
+            if found and section is not None:
+                span = (section.first_seq, section.last_seq)
                 return _match_para_range(
-                    store.blocks(source_id, span[0], span[1]),
+                    _sections_in(store, source_id, span),
                     lo=lo,
                     hi=hi,
-                    label=label,
-                    total_paras=total_paras,
+                    label=section.path or section.title,
+                    total_paras=section.para_count or None,
                     scope_span=span,
                 )
         for candidate in heading_candidates:
@@ -1147,16 +1198,25 @@ def locate(store: Store, source_id: int, loc: str) -> LocationMatch:
                 return _chapter_para_match(store, source_id, chapter, lo, hi)
     if m := SECTION_RE.match(cleaned):
         sections = _source_sections(store, source_id)
-        for candidate in (loc, cleaned, m.group(1)):
+        has_chapters = _has_canonical_chapters(sections)
+        section_candidates = (loc, cleaned, m.group(1))
+        for candidate in section_candidates:
+            chapter = _parse_chapter_query(candidate) if has_chapters else None
+            if chapter is None:
+                continue
+            section, error, found = _resolve_exact_path_section(sections, candidate)
+            if error:
+                return LocationMatch(None, error=error)
+            if found and section is not None:
+                return _match_section(section)
+            return _chapter_match(sections, chapter, candidate)
+        for candidate in section_candidates:
             section, error, found = _resolve_exact_section(sections, candidate)
             if error:
                 return LocationMatch(None, error=error)
             if found and section is not None:
                 return _match_section(section)
-            if _has_canonical_chapters(sections):
-                chapter = _parse_chapter_query(candidate)
-                if chapter is not None:
-                    return _chapter_match(sections, chapter, candidate)
+        for candidate in section_candidates:
             section, error = _resolve_named_section(sections, candidate)
             if error:
                 return LocationMatch(None, error=error)
@@ -1217,25 +1277,32 @@ def locate(store: Store, source_id: int, loc: str) -> LocationMatch:
             clamped=clamped,
         )
     sections = _source_sections(store, source_id)
+    has_chapters = _has_canonical_chapters(sections)
+    if has_chapters:
+        chapter = _parse_chapter_query(cleaned)
+        if chapter is not None:
+            for candidate in (loc, cleaned):
+                section, error, found = _resolve_exact_path_section(sections, candidate)
+                if error:
+                    return LocationMatch(None, error=error)
+                if found and section is not None:
+                    return _match_section(section)
+            return _chapter_match(sections, chapter, cleaned)
     for candidate in (loc, cleaned):
         section, error, found = _resolve_exact_section(sections, candidate)
         if error:
             return LocationMatch(None, error=error)
         if found and section is not None:
             return _match_section(section)
-    if _has_canonical_chapters(sections):
-        chapter = _parse_chapter_query(cleaned)
-        if chapter is not None:
-            return _chapter_match(sections, chapter, cleaned)
-        if re.match(r"^(?:chapter|ch\.?)\s+", cleaned, re.IGNORECASE):
-            available = _available_chapters(sections)
-            return LocationMatch(
-                None,
-                error=(
-                    f"{cleaned} does not exist in this source."
-                    + (f" Available chapters: {available}." if available else "")
-                ),
-            )
+    if has_chapters and re.match(r"^(?:chapter|ch\.?)\s+", cleaned, re.IGNORECASE):
+        available = _available_chapters(sections)
+        return LocationMatch(
+            None,
+            error=(
+                f"{cleaned} does not exist in this source."
+                + (f" Available chapters: {available}." if available else "")
+            ),
+        )
     for candidate in (loc, cleaned):
         section, error = _resolve_named_section(sections, candidate)
         if error:
