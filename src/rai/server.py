@@ -470,21 +470,26 @@ def make_server(project: Project) -> FastMCP:
 
     @mcp.tool()
     def read_location(
-        source: str, location: str, radius: int = 2, max_tokens: int = 2500
+        source: str, location: str, radius: int = 0, max_tokens: int = 2500
     ) -> dict[str, Any]:
-        """Read the exact text around a location in a source.
+        """Read the exact text at a location in a source.
 
-        source: cite key (or numeric source_id). location: as given in search
-        results, e.g. "p. 79", "pp. 79-81", "ch. 4 para 12", "paras 3-7",
-        "seq:120", or a heading's words. Use location="toc" for the source's
-        heading outline with locations (level-first; the most important headings
-        if it is long). radius widens by pages (PDF) or paragraphs.
+        source: cite key (or numeric source_id). location: a canonical section
+        title such as "Chapter 1", "Chapter 1, paras 12-20", "p. 79",
+        "pp. 79-81", "seq:120", or a heading's words. Use location="toc" for
+        the source's section outline with locations and paragraph counts.
 
-        max_tokens defaults to 2500 and is capped at 4000. Ask for the size you
-        need in one call: a single larger read costs less than several small
-        ones if you need all of it, but do not ask for more than you will use.
-        A truncated result gives resume_at and an exact next call; follow it
-        only if you need the rest. Wrapped in a ToolResult envelope.
+        Reads are exact by default: radius=0. Pass radius > 0 to add surrounding
+        pages or paragraphs; coverage reports the requested location and the
+        wider span actually shown. max_tokens defaults to 2500 and is capped at
+        4000 for agent reads. Successful location results carry coverage with
+        the resolved section, start/end paragraph or page when available,
+        total_paras when the shown paragraph span remains within the resolved
+        section, truncated, and clamped. A truncated result gives resume_at and
+        an exact next call when a next range exists; a clip-consumed block may
+        have neither. A clamped or truncated result also appears in warnings. An
+        impossible range returns an error naming the section's real bounds,
+        never a substitute from search. Wrapped in a ToolResult envelope.
         """
         s = store()
         try:
@@ -506,6 +511,8 @@ def make_server(project: Project) -> FastMCP:
                 s, source, location, radius, eff_tokens, max_bytes=AGENT_MAX_BYTES
             )
             err = res.get("error") if isinstance(res, dict) else None
+            notice = res.get("notice") if isinstance(res, dict) else None
+            warnings = [str(err)] if err else ([str(notice)] if notice else None)
             return _wrap_result(
                 writer_prose_provenance()
                 if _source_role(src) == "writer_notes"
@@ -513,7 +520,7 @@ def make_server(project: Project) -> FastMCP:
                     source_key=source_key, verified=err is None
                 ),
                 res,
-                warnings=[str(err)] if err else None,
+                warnings=warnings,
             )
         finally:
             s.close()
@@ -556,6 +563,8 @@ def make_server(project: Project) -> FastMCP:
         location_or_section: str = "",
         query: str = "",
         question: str = "",
+        passage_only: bool = False,
+        max_passages: int = 0,
     ) -> dict[str, Any]:
         """Bounded deep reading over a library source OR an external candidate.
 
@@ -564,9 +573,34 @@ def make_server(project: Project) -> FastMCP:
         automatically.
 
         target: library cite_key / numeric source_id, candidate ID (C1, C2...),
-        DOI, or URL. location_or_section: optional chapter, page range, or
-        candidate heading. query: optional keyword focus. question: specific
-        analytical question to answer from the text. Returns a ToolResult.
+        DOI, or URL. location_or_section: optional canonical section title (for
+        example "Chapter 1"), paragraph/page range, or candidate heading.
+        Explicit locations are read exactly and never silently replaced by
+        search. query: optional keyword focus. question: specific analytical
+        question to answer from the text. Targeted library reads omit the TOC
+        and report structured coverage/read_depth; an impossible explicit
+        location returns a bounds error without calling the reading model.
+
+        passage_only: return verified passages, coverage, caveats and further
+        reading only; summary/claims/table_of_contents are empty. Use for
+        extraction or sweeps. max_passages: 0 = mode default (passage_only 30,
+        max 100; synthesis is fixed at 8). For targeted library reads, when
+        passages remain `next` gives an exact deep_read call for the next source
+        range; candidate and broad unit reads give prose/skipped sections.
+
+        Only passages with verified=True are rai-verified source wording (for
+        external candidates, verified only in the inspected excerpt). The
+        summary and claims are the reading model's synthesis.
+        claims[].location_resolves only says the claimed location exists;
+        claims[].evidence is checked against the supplied excerpt, and
+        evidence_verified=True means it matches that excerpt verbatim, ignoring
+        case and whitespace differences (not library-wide verification). For
+        external candidates, evidence_verified=True means that match in the
+        inspected excerpt and location_resolves is false because there is no
+        library source. To quote claim evidence, confirm it with verify_quote
+        or use a verified passage.
+
+        Returns a ToolResult.
         """
         return _deep_read(
             project,
@@ -574,6 +608,8 @@ def make_server(project: Project) -> FastMCP:
             location_or_section=location_or_section,
             query=query,
             question=question,
+            passage_only=passage_only,
+            max_passages=max_passages,
         ).model_dump(mode="json")
 
     @mcp.tool()

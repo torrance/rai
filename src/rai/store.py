@@ -702,6 +702,13 @@ def _field(block: sqlite3.Row | dict[str, Any], key: str) -> Any:
         return None
 
 
+def heading_path_label(path: str) -> str:
+    """Normalise a heading path for display and location matching."""
+    return " > ".join(
+        part.strip() for part in (path or "").split(" > ") if part.strip()
+    )
+
+
 def loc_label(blocks: Iterable[sqlite3.Row | dict[str, Any]]) -> str:
     """Human-readable location for a run of blocks, used in citations."""
     items = list(blocks)
@@ -711,17 +718,47 @@ def loc_label(blocks: Iterable[sqlite3.Row | dict[str, Any]]) -> str:
     if labels:
         first, last = labels[0], labels[-1]
         return f"p. {first}" if first == last else f"pp. {first}-{last}"
-    chapters = [_field(b, "chapter") for b in items if _field(b, "chapter") is not None]
-    paras = [_field(b, "para") for b in items if _field(b, "para") is not None]
+    chapters = {_field(b, "chapter") for b in items if _field(b, "chapter") is not None}
     if chapters:
-        ch = chapters[0]
+        if len(chapters) > 1:
+            seqs = [
+                int(_field(b, "seq")) for b in items if _field(b, "seq") is not None
+            ]
+            if seqs:
+                first, last = min(seqs), max(seqs)
+                return f"seq:{first}" if first == last else f"seq:{first}-{last}"
+        ch = _field(items[0], "chapter")
+        if ch is None:
+            ch = next(
+                _field(b, "chapter") for b in items if _field(b, "chapter") is not None
+            )
+        same_chapter = [b for b in items if _field(b, "chapter") == ch]
+        scope = ""
+        for b in same_chapter:
+            label = heading_path_label(str(_field(b, "heading_path") or ""))
+            if label:
+                scope = label
+                break
+        scope = scope or f"ch. {ch}"
+        seqs = [
+            int(_field(b, "seq")) for b in same_chapter if _field(b, "seq") is not None
+        ]
+        if len(scope.encode("utf-8")) > 80 and seqs:
+            first, last = min(seqs), max(seqs)
+            return f"seq:{first}" if first == last else f"seq:{first}-{last}"
+        paras = [
+            int(_field(b, "para"))
+            for b in same_chapter
+            if _field(b, "para") is not None
+        ]
         if paras:
-            lo, hi = paras[0], paras[-1]
+            lo, hi = min(paras), max(paras)
             span = f"para {lo}" if lo == hi else f"paras {lo}-{hi}"
-            return f"ch. {ch}, {span}"
-        return f"ch. {ch}"
+            return f"{scope}, {span}"
+        return scope
+    paras = [_field(b, "para") for b in items if _field(b, "para") is not None]
     if paras:
-        lo, hi = paras[0], paras[-1]
+        lo, hi = min(int(p) for p in paras), max(int(p) for p in paras)
         return f"para {lo}" if lo == hi else f"paras {lo}-{hi}"
     anchors = [_field(b, "anchor") for b in items if _field(b, "anchor")]
     return f"section '{anchors[0]}'" if anchors else ""

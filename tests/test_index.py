@@ -9,6 +9,7 @@ from rai.notes import read_notes
 from rai.output import AGENT_MAX_BYTES, MAX_TOOL_OUTPUT_BYTES, tool_result_bytes
 from rai.provenance import ToolResult, primary_excerpt_provenance
 from rai.search import (
+    locate,
     outline,
     read_location,
     resolve_location,
@@ -357,10 +358,10 @@ def test_bare_heading_titles_win_over_directive_words(project):
         ],
     )
     store.conn.commit()
-    assert resolve_location(store, source_id, "Section Overview") == (1, 21)
-    assert resolve_location(store, source_id, "section 'Chapter Overview'") == (0, 20)
+    assert resolve_location(store, source_id, "Section Overview") == (1, 1)
+    assert resolve_location(store, source_id, "section 'Chapter Overview'") == (0, 0)
     # LIKE wildcards in a title must be literal.
-    assert resolve_location(store, source_id, "100% Renewable") == (3, 23)
+    assert resolve_location(store, source_id, "100% Renewable") == (3, 3)
     store.close()
 
 
@@ -728,8 +729,8 @@ def test_read_location_maximal_cjk_title_and_citation_fit_max_bytes(project):
     result = read_location(
         store, source_id, "seq:0", radius=0, max_tokens=9000, max_bytes=20_000
     )
-    assert len(result["title"]) == 200
-    assert len(result["citation"]) == 300
+    assert len(result["title"].encode("utf-8")) <= 200
+    assert len(result["citation"].encode("utf-8")) <= 300
     assert result["truncated"] is True
     assert "resume_at" not in result
     assert len(json.dumps(result, ensure_ascii=False).encode("utf-8")) <= 20_000
@@ -1073,3 +1074,892 @@ def test_key_change_in_zotero_moves_card_and_note(project, fake_ollama):
 
     (project.state_dir / "citations.json").write_text('{"writer2024": {"d.md": 1}}')
     assert compute(project).unknown_citations == ["writer2024"]
+
+
+def test_heading_path_sections_are_canonical_and_report_coverage(project):
+    from rai.search import locate
+    from rai.store import loc_label
+
+    store = Store(project)
+    cur = store.conn.execute(
+        "INSERT INTO sources(key, title, cite_key) "
+        "VALUES('local:chapters', 'C', 'chapters')"
+    )
+    source_id = cur.lastrowid
+    store.conn.executemany(
+        "INSERT INTO blocks(source_id, seq, kind, heading_path, text, chapter, para) "
+        "VALUES(?,?,?,?,?,?,?)",
+        [
+            (source_id, 0, "paragraph", "", "Front matter.", 1, 1),
+            (source_id, 1, "paragraph", "Chapter 1", "First.", 2, 1),
+            (source_id, 2, "paragraph", "Chapter 1", "Second.", 2, 2),
+            (source_id, 3, "paragraph", "Chapter 2", "Other chapter.", 3, 1),
+        ],
+    )
+    store.conn.commit()
+
+    toc = read_location(store, source_id, "toc", radius=0)
+    titles = [h["title"] for h in toc["headings"]]
+    assert "Chapter 1" in titles and "Chapter 2" in titles
+    ch1 = next(h for h in toc["headings"] if h["title"] == "Chapter 1")
+    assert ch1["paragraphs"] == 2 and ch1["para_range"] == "1-2"
+    assert ch1["location"] == "Chapter 1"
+    assert loc_label(store.blocks(source_id, 1, 1)) == "Chapter 1, para 1"
+
+    assert resolve_location(store, source_id, "Chapter 1") == (1, 2)
+    assert resolve_location(store, source_id, "ch. 1") == (1, 2)
+    assert resolve_location(store, source_id, "ch. 1, para 2") == (2, 2)
+    assert resolve_location(store, source_id, "Chapter 1, paragraphs 1-2") == (1, 2)
+    assert resolve_location(store, source_id, "seq:999") is None
+
+    read = read_location(store, source_id, "Chapter 1", radius=0)
+    cov = read["coverage"]
+    assert cov["mode"] == "location" and cov["section"] == "Chapter 1"
+    assert (cov["start_para"], cov["end_para"], cov["total_paras"]) == (1, 2, 2)
+    assert cov["truncated"] is False and cov["clamped"] is False
+
+    short = read_location(store, source_id, "Chapter 1", radius=0, max_tokens=1)
+    assert short["coverage"]["truncated"] is True
+    assert short["resume_at"] and short["next"]
+    assert "Read only" in short["notice"]
+
+    clamped = read_location(store, source_id, "Chapter 1, paras 2-50", radius=0)
+    cov = clamped["coverage"]
+    assert cov["clamped"] is True and cov["truncated"] is False
+    assert (cov["start_para"], cov["end_para"]) == (2, 2)
+    assert "Requested paras 2-50" in clamped["notice"]
+
+    missing = read_location(store, source_id, "Chapter 9, paras 1-2", radius=0)
+    assert "error" in missing and "Chapter 9" in missing["error"]
+
+    malformed = locate(store, source_id, "seq:-5-10")
+    assert malformed.span is None and malformed.error
+    assert resolve_location(store, source_id, "seq:2-1") is None
+    store.close()
+
+
+def _chaptered_source(store, rows, *, key="chaptered"):
+    cur = store.conn.execute(
+        "INSERT INTO sources(key, title, cite_key) VALUES(?, 'C', ?)",
+        (f"local:{key}", key),
+    )
+    source_id = cur.lastrowid
+    store.conn.executemany(
+        "INSERT INTO blocks(source_id, seq, kind, heading_path, text, chapter, para) "
+        "VALUES(?,?,?,?,?,?,?)",
+        [(source_id, *row) for row in rows],
+    )
+    store.conn.commit()
+    return source_id
+
+
+def test_bare_paragraph_is_rejected_on_chaptered_source_and_markers_resolve(project):
+    from rai.chunk import marked_text
+    from rai.search import locate
+
+    store = Store(project)
+    source_id = _chaptered_source(
+        store,
+        [
+            (0, "paragraph", "Chapter 1", "One.", 2, 1),
+            (1, "paragraph", "Chapter 1", "Two.", 2, 2),
+            (2, "paragraph", "Chapter 2", "Also one.", 3, 1),
+            (3, "paragraph", "Chapter 2", "Also two.", 3, 2),
+        ],
+    )
+    assert locate(store, source_id, "para 2").span is None
+    assert "per chapter" in locate(store, source_id, "para 2").error
+    assert resolve_location(store, source_id, "Chapter 1, para 2") == (1, 1)
+    blocks = store.blocks(source_id)
+    text = marked_text(blocks)
+    assert "[Chapter 1, para 1]" in text and "[Chapter 2, para 2]" in text
+    for marker in ("Chapter 1, para 1", "Chapter 1, para 2", "Chapter 2, para 1"):
+        assert resolve_location(store, source_id, marker) is not None
+    store.close()
+
+
+def test_bare_heading_punctuation_and_word_boundaries(project):
+    store = Store(project)
+    source_id = _chaptered_source(
+        store,
+        [
+            (0, "paragraph", "Chapter 10", "Ten.", 2, 1),
+            (1, "paragraph", "Chapter 1", "One.", 3, 1),
+            (2, "paragraph", "Part 1 > Chapter 1", "Part one.", 4, 1),
+        ],
+    )
+    assert resolve_location(store, source_id, "Chapter 1") == (1, 1)
+    assert resolve_location(store, source_id, "Chapter 1.") == (1, 1)
+    assert resolve_location(store, source_id, "ch. 1,") == (1, 1)
+    assert resolve_location(store, source_id, "Chapter 10") == (0, 0)
+    # A numbered leaf under a Part counts as a canonical chapter title.
+    assert resolve_location(store, source_id, "Part 1 > Chapter 1") == (2, 2)
+    store.close()
+
+
+def test_repeated_heading_path_is_not_merged_into_first_span(project):
+    store = Store(project)
+    source_id = _chaptered_source(
+        store,
+        [
+            (0, "paragraph", "Intro", "First intro.", 1, 1),
+            (1, "paragraph", "Intro > Sub", "Sub text.", 1, 2),
+            (2, "paragraph", "Other", "Other text.", 1, 3),
+            (3, "paragraph", "Intro", "Second intro.", 1, 4),
+        ],
+    )
+    from rai.search import _source_sections
+
+    sections = _source_sections(store, source_id)
+    intros = [s for s in sections if s.path == "Intro"]
+    assert len(intros) == 2
+    assert (intros[0].first_seq, intros[0].last_seq) == (0, 1)
+    assert (intros[1].first_seq, intros[1].last_seq) == (3, 3)
+    store.close()
+
+
+def test_outline_long_path_explicit_heading_prefers_unique_path(project):
+    store = Store(project)
+    long_title = (
+        "A very long chapter heading that exceeds the eighty byte location cap easily"
+    )
+    cur = store.conn.execute(
+        "INSERT INTO sources(key, title, cite_key) VALUES('local:longhead', 'L', 'lh')"
+    )
+    source_id = cur.lastrowid
+    store.conn.executemany(
+        "INSERT INTO blocks(source_id, seq, kind, heading_path, text, chapter, para) "
+        "VALUES(?,?,?,?,?,?,?)",
+        [
+            (source_id, 0, "heading", f"Part > {long_title}", long_title, 1, None),
+            (source_id, 1, "paragraph", f"Part > {long_title}", "Body.", 1, 1),
+        ],
+    )
+    store.conn.commit()
+    toc = read_location(store, source_id, "toc")
+    heading = toc["headings"][0]
+    assert not heading["location"].startswith("seq:")
+    read = read_location(store, source_id, heading["location"])
+    assert "error" not in read and "Body." in read["text"]
+    store.close()
+
+
+def test_outline_repeated_explicit_and_synthetic_sections_use_safe_ranges(project):
+    store = Store(project)
+    source_id = _chaptered_source(
+        store,
+        [
+            (0, "heading", "Introduction", "Introduction", 1, None),
+            (1, "paragraph", "Introduction", "First intro.", 1, 1),
+            (2, "heading", "Other", "Other", 2, None),
+            (3, "paragraph", "Other", "Other body.", 2, 1),
+            (4, "heading", "Introduction", "Introduction", 3, None),
+            (5, "paragraph", "Introduction", "Second intro.", 3, 1),
+        ],
+        key="repeat-headings",
+    )
+    toc = read_location(store, source_id, "toc")
+    locations = [h["location"] for h in toc["headings"]]
+    assert locations == ["seq:0-1", "Other", "seq:4-5"]
+    first = read_location(store, source_id, locations[0])
+    second = read_location(store, source_id, locations[2])
+    assert "First intro." in first["text"]
+    assert "Second intro." in second["text"]
+    ambiguous = locate(store, source_id, "Introduction")
+    assert ambiguous.span is None and "matches multiple sections" in ambiguous.error
+
+    synthetic_id = _chaptered_source(
+        store,
+        [
+            (0, "paragraph", "Intro", "One.", 1, 1),
+            (1, "paragraph", "Intro", "Two.", 1, 2),
+            (2, "paragraph", "Other", "Other.", 2, 1),
+            (3, "paragraph", "Intro", "Three.", 3, 1),
+            (4, "paragraph", "Intro", "Four.", 3, 2),
+        ],
+        key="repeat-synthetic",
+    )
+    synthetic_toc = read_location(store, synthetic_id, "toc")
+    locations = [h["location"] for h in synthetic_toc["headings"]]
+    assert locations == ["seq:0-1", "Other", "seq:3-4"]
+    second_intro = read_location(store, synthetic_id, locations[2])
+    assert "Three." in second_intro["text"] and "Four." in second_intro["text"]
+    store.close()
+
+
+def test_raw_heading_precedence_over_cleaned_headings(project):
+    store = Store(project)
+    source_id = _chaptered_source(
+        store,
+        [
+            (0, "paragraph", "Introduction", "Plain.", 1, 1),
+            (1, "paragraph", "Introduction.", "With period.", 2, 1),
+            (2, "paragraph", "Intro", "Short.", 3, 1),
+            (3, "paragraph", "Intro (Revised)", "Revised.", 4, 1),
+        ],
+        key="raw-precedence",
+    )
+    assert resolve_location(store, source_id, "Introduction.") == (1, 1)
+    assert resolve_location(store, source_id, "Intro (Revised)") == (3, 3)
+    store.close()
+
+
+def test_ambiguous_part_qualified_chapter_titles_error(project):
+    store = Store(project)
+    source_id = _chaptered_source(
+        store,
+        [
+            (0, "paragraph", "Part 1 > Chapter 1", "First part.", 2, 1),
+            (1, "paragraph", "Part 2 > Chapter 1", "Second part.", 3, 1),
+        ],
+        key="ambiguous-parts",
+    )
+    assert resolve_location(store, source_id, "Part 1 > Chapter 1") == (0, 0)
+    assert resolve_location(store, source_id, "Part 2 > Chapter 1") == (1, 1)
+    result = locate(store, source_id, "Chapter 1")
+    assert result.span is None
+    assert "matches multiple sections" in result.error
+    assert "Part 1 > Chapter 1" in result.error and "Part 2 > Chapter 1" in result.error
+    assert locate(store, source_id, "ch. 1").span is None
+    store.close()
+
+
+def test_word_and_roman_chapter_titles_are_canonical_not_internal(project):
+    store = Store(project)
+    rows = [
+        (seq, "paragraph", "Chapter One", f"One {seq}.", 10, seq + 1)
+        for seq in range(12)
+    ] + [
+        (12, "paragraph", "Chapter Two", "Two 1.", 11, 1),
+        (13, "paragraph", "Chapter Two", "Two 2.", 11, 2),
+    ]
+    source_id = _chaptered_source(store, rows, key="word-chapters")
+    assert resolve_location(store, source_id, "Chapter One") == (0, 11)
+    assert resolve_location(store, source_id, "ch. 1") == (0, 11)
+    assert resolve_location(store, source_id, "Chapter 1") == (0, 11)
+    for query in ("Chapter One", "Chapter 1", "ch. 1"):
+        read = read_location(store, source_id, query, max_tokens=1)
+        assert read["coverage"]["total_paras"] == 12
+        assert "of 12" in read["notice"]
+    assert resolve_location(store, source_id, "ch. 2, para 1") == (12, 12)
+    clamped = locate(store, source_id, "Chapter One, paragraphs 10-20")
+    assert clamped.span == (9, 11) and clamped.clamped and clamped.notice
+    assert locate(store, source_id, "Chapter One, paragraphs 10-12.").span == (9, 11)
+    missing = locate(store, source_id, "Chapter 16")
+    assert missing.span is None
+    assert "Chapter One" in missing.error and "Chapter Two" in missing.error
+    assert resolve_location(store, source_id, "Chapter 16") is None
+
+    roman_id = _chaptered_source(
+        store,
+        [
+            (0, "paragraph", "Chapter I", "First.", 6, 1),
+            (1, "paragraph", "Chapter II", "Second.", 7, 1),
+        ],
+        key="roman-chapters",
+    )
+    assert resolve_location(store, roman_id, "ch. 1") == (0, 0)
+    assert resolve_location(store, roman_id, "Chapter II") == (1, 1)
+    assert resolve_location(store, roman_id, "Chapter 1") == (0, 0)
+    store.close()
+
+
+def test_legacy_chapter_fallback_still_clamps_with_notice(project):
+    store = Store(project)
+    source_id = _chaptered_source(
+        store,
+        [(seq, "paragraph", "Intro", f"Legacy {seq}.", 5, seq + 1) for seq in range(3)],
+        key="legacy-clamp",
+    )
+    match = locate(store, source_id, "ch. 5, paras 2-99")
+    assert match.span == (1, 2)
+    assert match.clamped is True
+    assert match.notice and "Requested paras 2-99" in match.notice
+    assert match.total_paras == 3
+    assert resolve_location(store, source_id, "ch. 5, paras 2-2") == (1, 1)
+    store.close()
+
+
+def test_same_path_runs_split_at_chapter_boundaries_and_parent_scope(project):
+    store = Store(project)
+    adjacent = _chaptered_source(
+        store,
+        [
+            (0, "paragraph", "Introduction", "First chapter.", 2, 1),
+            (1, "paragraph", "Introduction", "Second chapter.", 3, 1),
+        ],
+        key="adjacent-paths",
+    )
+    from rai.search import _source_sections
+
+    sections = _source_sections(store, adjacent)
+    assert [(s.first_seq, s.last_seq) for s in sections] == [(0, 0), (1, 1)]
+
+    parent_id = _chaptered_source(
+        store,
+        [
+            (0, "paragraph", "Part", "Parent.", 2, 1),
+            (1, "paragraph", "Part > Chapter A", "Child one.", 3, 1),
+            (2, "paragraph", "Part > Chapter A", "Child two.", 3, 2),
+        ],
+        key="multi-scope-parent",
+    )
+    parent_match = locate(store, parent_id, "Part, para 1")
+    assert parent_match.span is None
+    assert "spans multiple chapters" in parent_match.error
+    toc = read_location(store, parent_id, "toc")
+    part = next(h for h in toc["headings"] if h["title"] == "Part")
+    assert part["paragraphs"] == 3 and "para_range" not in part
+    child = next(h for h in toc["headings"] if h["title"] == "Chapter A")
+    assert child["para_range"] == "1-2"
+    store.close()
+
+
+def test_loc_label_nested_cross_chapter_and_standalone_spans(project):
+    from rai.store import loc_label
+
+    store = Store(project)
+    source_id = _chaptered_source(
+        store,
+        [
+            (0, "paragraph", "Chapter 1 > Subsection", "One.", 2, 12),
+            (1, "paragraph", "Chapter 2", "Two.", 3, 1),
+        ],
+        key="labels",
+    )
+    blocks = store.blocks(source_id)
+    assert loc_label(blocks[:1]) == "Chapter 1 > Subsection, para 12"
+    assert loc_label(blocks) == "seq:0-1"
+
+    standalone = _chaptered_source(
+        store,
+        [
+            (0, "heading", "", "First", None, None),
+            (1, "paragraph", "", "First body.", None, 1),
+            (2, "heading", "", "Second", None, None),
+            (3, "paragraph", "", "Second body.", None, 2),
+        ],
+        key="standalone",
+    )
+    toc = read_location(store, standalone, "toc")
+    assert [h["location"] for h in toc["headings"]] == ["seq:0-1", "seq:2-3"]
+    read = read_location(store, standalone, toc["headings"][0]["location"])
+    assert "First body." in read["text"]
+    synthetic = _chaptered_source(
+        store,
+        [(0, "paragraph", "Book > Part > Piece", "Deep.", 1, 1)],
+        key="synthetic-level",
+    )
+    synthetic_toc = read_location(store, synthetic, "toc")
+    assert synthetic_toc["headings"][0]["level"] == 3
+    store.close()
+
+
+def test_outline_token_budget_includes_paragraph_metadata(project):
+    from rai.config import estimate_tokens
+
+    store = Store(project)
+    rows = []
+    for index in range(1, 13):
+        base = (index - 1) * 2
+        rows.append((base, "paragraph", f"Chapter {index}", "First.", index, 1))
+        rows.append((base + 1, "paragraph", f"Chapter {index}", "Second.", index, 2))
+    source_id = _chaptered_source(store, rows, key="outline-budget")
+    toc = outline(store, source_id, max_tokens=80)
+    assert toc["truncated"] is True
+    assert toc["headings"] and len(toc["headings"]) < 12
+    assert all("paragraphs" in h and "para_range" in h for h in toc["headings"])
+    used = sum(
+        estimate_tokens(json.dumps(h, ensure_ascii=False)) for h in toc["headings"]
+    )
+    assert used <= 80
+    store.close()
+
+
+def test_exact_full_heading_precedes_shorter_aliases(project):
+    store = Store(project)
+    source_id = _chaptered_source(
+        store,
+        [
+            (0, "paragraph", "Chapter 1: Introduction", "Full chapter.", 1, 1),
+            (1, "paragraph", "Introduction", "Loose intro.", 2, 1),
+            (2, "paragraph", "Chapter 1", "Plain chapter.", 3, 1),
+            (3, "paragraph", "10 Reproductive Labor", "Numbered.", 4, 1),
+            (4, "paragraph", "Reproductive Labor", "Unnumbered.", 5, 1),
+        ],
+        key="exact-alias",
+    )
+    assert resolve_location(store, source_id, "Chapter 1: Introduction") == (0, 0)
+    assert resolve_location(store, source_id, "10 Reproductive labor") == (3, 3)
+    toc = read_location(store, source_id, "toc")
+    assert not any(
+        h["title"] == "Chapter 1: Introduction" and h["location"].startswith("seq:")
+        for h in toc["headings"]
+    )
+    store.close()
+
+
+def test_toc_seeded_chapter_paths_with_subheadings_resolve_as_chapters(project):
+    store = Store(project)
+    source_id = _chaptered_source(
+        store,
+        [
+            (0, "paragraph", "Chapter 1 > Sub A", "One A.", 10, 1),
+            (1, "paragraph", "Chapter 1 > Sub A", "One B.", 10, 2),
+            (2, "paragraph", "Chapter 1 > Sub B", "One C.", 10, 3),
+            (3, "paragraph", "Chapter 2 > Sub", "Two A.", 11, 1),
+        ],
+        key="chapter-subheads",
+    )
+    assert resolve_location(store, source_id, "Chapter 1") == (0, 2)
+    assert resolve_location(store, source_id, "ch. 1") == (0, 2)
+    assert resolve_location(store, source_id, "Chapter 1, para 2") == (1, 1)
+    assert resolve_location(store, source_id, "Chapter 2") == (3, 3)
+    missing = locate(store, source_id, "Chapter 16, para 1")
+    assert missing.span is None
+    assert "Chapter 1" in missing.error and "Chapter 2" in missing.error
+    store.close()
+
+
+def test_exact_full_title_beats_shorter_root_path_alias(project):
+    store = Store(project)
+    source_id = _chaptered_source(
+        store,
+        [
+            (0, "paragraph", "Chapter 1", "Root chapter.", 1, 1),
+            (
+                1,
+                "paragraph",
+                "Book > Chapter 1: Introduction",
+                "Nested full title.",
+                2,
+                1,
+            ),
+        ],
+        key="full-title-precedence",
+    )
+    assert resolve_location(store, source_id, "Chapter 1: Introduction") == (1, 1)
+    store.close()
+
+
+def test_radius_coverage_reports_the_wider_shown_span(project):
+    store = Store(project)
+    source_id = _chaptered_source(
+        store,
+        [
+            (seq, "paragraph", "Chapter 1", f"Para {seq + 1}.", 2, seq + 1)
+            for seq in range(10)
+        ],
+    )
+    exact = read_location(store, source_id, "Chapter 1, para 5")
+    assert exact["coverage"]["start_para"] == 5
+    assert exact["coverage"]["end_para"] == 5
+    wide = read_location(store, source_id, "Chapter 1, para 5", radius=1)
+    cov = wide["coverage"]
+    assert cov["requested"] == "Chapter 1, para 5"
+    assert cov["start_para"] < 5 < cov["end_para"]
+    assert cov["total_paras"] == 10
+    assert cov["truncated"] is False
+    store.close()
+
+
+def test_truncation_notice_formats_seq_and_unresumable_reads(project):
+    store = Store(project)
+    cur = store.conn.execute(
+        "INSERT INTO sources(key, title, cite_key) VALUES('local:seq', 'S', 'seq')"
+    )
+    source_id = cur.lastrowid
+    store.conn.executemany(
+        "INSERT INTO blocks(source_id, seq, kind, text, para) VALUES(?,?,?,?,?)",
+        [
+            (source_id, 0, "paragraph", "First paragraph. " * 20, 1),
+            (source_id, 1, "paragraph", "Second paragraph. " * 20, 2),
+        ],
+    )
+    store.conn.commit()
+    read = read_location(store, source_id, "paras 1-2", radius=0, max_tokens=20)
+    assert read["coverage"]["section"] == ""
+    assert "None" not in read["notice"]
+    assert "of " not in read["notice"]
+    assert "see next/resume_at" in read["notice"]
+
+    cur = store.conn.execute(
+        "INSERT INTO sources(key, title, cite_key) VALUES('local:huge2', 'H', 'huge2')"
+    )
+    huge_id = cur.lastrowid
+    store.conn.execute(
+        "INSERT INTO blocks(source_id, seq, kind, text, para) VALUES(?,?,?,?,?)",
+        (huge_id, 0, "paragraph", "x" * 100_000, 1),
+    )
+    store.conn.commit()
+    clipped = read_location(store, huge_id, "seq:0", radius=0, max_tokens=1)
+    assert clipped["truncated"] is True
+    assert "no continuation" in clipped["notice"]
+    assert "None" not in clipped["notice"]
+    store.close()
+
+
+def test_read_location_internal_token_budget_is_not_clamped(project, monkeypatch):
+    from rai import search as search_module
+
+    store = Store(project)
+    source_id = _chaptered_source(
+        store, [(0, "paragraph", "Chapter 1", "Short.", 2, 1)]
+    )
+    seen = {}
+
+    def fake_format(blocks, max_tokens, *, max_bytes):
+        seen["tokens"] = max_tokens
+        return "x", blocks[:1], False, None, False
+
+    monkeypatch.setattr(search_module, "_format_blocks", fake_format)
+    read_location(store, source_id, "Chapter 1", radius=0, max_tokens=40_000)
+    assert seen["tokens"] == 40_000
+    store.close()
+
+
+def test_read_location_budget_clips_long_requested_notice_and_error(project):
+    store = Store(project)
+    cur = store.conn.execute(
+        "INSERT INTO sources(key, title, cite_key) VALUES('local:nop', 'N', 'nop')"
+    )
+    source_id = cur.lastrowid
+    store.conn.execute(
+        "INSERT INTO blocks(source_id, seq, kind, text) "
+        "VALUES(?, 0, 'paragraph', 'Body.')",
+        (source_id,),
+    )
+    store.conn.commit()
+    huge = "seq:0" + " " * 20_000
+    res = read_location(store, source_id, huge, radius=0, max_bytes=20_000)
+    assert len(json.dumps(res, ensure_ascii=False).encode("utf-8")) <= 20_000
+    wrapped = ToolResult(
+        provenance=primary_excerpt_provenance(source_key="local:nop"),
+        data=res,
+    )
+    assert tool_result_bytes(wrapped) <= 20_000
+
+    long_path = "Chapter " + "X" * 5_000
+    cur = store.conn.execute(
+        "INSERT INTO sources(key, title, cite_key) VALUES('local:longpath', 'L', 'lp')"
+    )
+    long_id = cur.lastrowid
+    store.conn.execute(
+        "INSERT INTO blocks(source_id, seq, kind, heading_path, text, chapter, para) "
+        "VALUES(?, 0, 'paragraph', ?, 'Text.', 1, 1)",
+        (long_id, long_path),
+    )
+    store.conn.commit()
+    clamped = read_location(
+        store, long_id, f"{long_path}, paras 1-50", radius=0, max_bytes=20_000
+    )
+    assert len(json.dumps(clamped, ensure_ascii=False).encode("utf-8")) <= 20_000
+    assert "notice" in clamped and len(clamped["notice"].encode("utf-8")) <= 1_500
+    missing = read_location(store, long_id, " " * 5_000 + "nope", max_bytes=20_000)
+    assert len(json.dumps(missing, ensure_ascii=False).encode("utf-8")) <= 20_000
+    store.close()
+
+
+def test_read_location_radius_coverage_omits_total_outside_section(project):
+    store = Store(project)
+    rows = [
+        (seq, "paragraph", "Chapter 1 > A", f"A{seq}.", 2, seq + 1) for seq in range(5)
+    ] + [
+        (seq, "paragraph", "Chapter 1 > B", f"B{seq}.", 2, seq + 1)
+        for seq in range(5, 10)
+    ]
+    source_id = _chaptered_source(store, rows, key="radius-scope")
+    exact = read_location(store, source_id, "Chapter 1 > A, para 5", radius=0)
+    assert exact["coverage"]["total_paras"] == 5
+    wide = read_location(store, source_id, "Chapter 1 > A, para 5", radius=1)
+    cov = wide["coverage"]
+    assert cov["section"] == "Chapter 1 > A"
+    assert cov["start_para"] == 2 and cov["end_para"] == 8
+    assert "total_paras" not in cov
+    store.close()
+
+
+def test_read_location_missing_para_bounds_and_scope_omissions(project):
+    store = Store(project)
+    source_id = _chaptered_source(
+        store,
+        [
+            (0, "paragraph", "Chapter 1", "One.", 2, 1),
+            (1, "paragraph", "Chapter 1", "Two.", 2, 2),
+        ],
+        key="missing-para",
+    )
+    missing = read_location(store, source_id, "Chapter 1, para 50")
+    assert "error" in missing and "paragraphs 1-2" in missing["error"]
+
+    multi = _chaptered_source(
+        store,
+        [
+            (0, "paragraph", "Chapter 1", "One.", 2, 1),
+            (1, "paragraph", "Chapter 2", "Two.", 3, 1),
+        ],
+        key="multi-coverage",
+    )
+    read = read_location(store, multi, "seq:0-1")
+    cov = read["coverage"]
+    assert "start_para" not in cov and "end_para" not in cov
+    assert "total_paras" not in cov
+
+    cur = store.conn.execute(
+        "INSERT INTO sources(key, title, cite_key) VALUES('local:lead', 'L', 'lead')"
+    )
+    lead_id = cur.lastrowid
+    store.conn.executemany(
+        "INSERT INTO blocks(source_id, seq, kind, text, chapter, para) "
+        "VALUES(?,?,?,?,?,?)",
+        [
+            (lead_id, 0, "heading", "Lead heading", 2, None),
+            (lead_id, 1, "paragraph", "Paragraph.", 2, 1),
+        ],
+    )
+    store.conn.commit()
+    lead = read_location(store, lead_id, "seq:0-1")
+    assert lead["coverage"]["start_para"] == 1
+    assert lead["coverage"]["end_para"] == 1
+    assert "total_paras" not in lead["coverage"]
+    store.close()
+
+
+def test_read_location_errors_are_clipped_and_notice_promoted_shape(project):
+    store = Store(project)
+    source_id = _chaptered_source(
+        store,
+        [(0, "paragraph", "Chapter 1", "Long " * 2_000, 2, 1)],
+        key="notice-clip",
+    )
+    read = read_location(store, source_id, "Chapter 1, para 1", radius=0, max_tokens=1)
+    assert read["truncated"] is True
+    assert len(read["notice"].encode("utf-8")) <= 1_500
+    assert "Read only" in read["notice"]
+    store.close()
+
+
+def test_read_location_page_coverage_and_json_escaped_text_budget(project):
+    store = Store(project)
+    page_id = _block_source(
+        store,
+        "local:pages",
+        "pages",
+        [
+            (0, "Page one.", 1, 0, "1"),
+            (1, "Page two.", 2, 1, "2"),
+        ],
+    )
+    read = read_location(store, page_id, "pp. 1-2", radius=0)
+    cov = read["coverage"]
+    assert cov["start_page"] == "1" and cov["end_page"] == "2"
+    assert "total_paras" not in cov
+
+    quote_rows = [(seq, '"' * 1_000, seq + 1, None, None) for seq in range(12)]
+    quote_id = _block_source(store, "local:quotes", "quotes", quote_rows)
+    quoted = read_location(store, quote_id, "seq:0-11", radius=0, max_bytes=20_000)
+    assert quoted["truncated"] is True
+    assert len(json.dumps(quoted, ensure_ascii=False).encode("utf-8")) <= 20_000
+    wrapped = ToolResult(
+        provenance=primary_excerpt_provenance(source_key="local:quotes"),
+        data=quoted,
+    )
+    assert tool_result_bytes(wrapped) <= 20_000
+
+    one_id = _block_source(
+        store,
+        "local:onequote",
+        "onequote",
+        [(0, '"' * 30_000, 1, None, None)],
+    )
+    one = read_location(store, one_id, "seq:0", radius=0, max_bytes=20_000)
+    assert len(json.dumps(one, ensure_ascii=False).encode("utf-8")) <= 20_000
+    store.close()
+
+
+def test_clamped_truncated_notice_does_not_claim_unread_range_was_read(project):
+    store = Store(project)
+    source_id = _chaptered_source(
+        store,
+        [(seq, "paragraph", "Chapter 1", f"P{seq}.", 2, seq + 1) for seq in range(4)],
+        key="clamped-truncated",
+    )
+    read = read_location(
+        store, source_id, "Chapter 1, paras 2-50", radius=0, max_tokens=1
+    )
+    assert read["coverage"]["clamped"] is True
+    assert read["coverage"]["truncated"] is True
+    assert "available range is 2-4" in read["notice"]
+    assert "so only 2-4 were read" not in read["notice"]
+    assert "Read only" in read["notice"]
+    store.close()
+
+
+def test_missing_location_hints_prefer_chapter_level_sections(project):
+    store = Store(project)
+    source_id = _chaptered_source(
+        store,
+        [
+            (seq, "paragraph", f"Chapter 1 > Sub {seq}", f"Text {seq}.", 2, seq + 1)
+            for seq in range(4)
+        ]
+        + [(4, "paragraph", "Chapter 2 > Sub", "Other.", 3, 1)],
+        key="hint-chapters",
+    )
+    result = read_location(store, source_id, "no such place")
+    assert "Chapter 1" in result["error"]
+    assert "Chapter 2" in result["error"]
+    assert "Sub 0" not in result["error"]
+    store.close()
+
+
+def test_verify_quote_restrict_span_and_block_end_seq(project):
+    store = Store(project)
+    cur = store.conn.execute(
+        "INSERT INTO sources(key, title, cite_key) VALUES('local:rep', 'R', 'rep')"
+    )
+    source_id = cur.lastrowid
+    store.conn.executemany(
+        "INSERT INTO blocks(source_id, seq, kind, text) VALUES(?,?,?,?)",
+        [
+            (source_id, 0, "paragraph", "A refrain repeated here."),
+            (source_id, 1, "paragraph", "Middle words."),
+            (source_id, 2, "paragraph", "A refrain repeated here."),
+            (source_id, 3, "paragraph", "End words."),
+        ],
+    )
+    store.conn.commit()
+    public = verify_quote(store, source_id, "A refrain repeated here.")
+    assert public["match"] == "exact"
+    assert "block_seq" not in public and "end_block_seq" not in public
+    restricted = verify_quote(
+        store,
+        source_id,
+        "A refrain repeated here.",
+        with_block_seq=True,
+        restrict_span=(2, 2),
+    )
+    assert restricted["block_seq"] == 2 and restricted["end_block_seq"] == 2
+    # A quote crossing a block boundary reports both blocks.
+    cur = store.conn.execute(
+        "INSERT INTO sources(key, title, cite_key) VALUES('local:two', 'T', 'two')"
+    )
+    two_id = cur.lastrowid
+    store.conn.executemany(
+        "INSERT INTO blocks(source_id, seq, kind, text) VALUES(?,?,?,?)",
+        [
+            (two_id, 0, "paragraph", "Alpha beta."),
+            (two_id, 1, "paragraph", "Gamma delta."),
+        ],
+    )
+    store.conn.commit()
+    cross = verify_quote(store, two_id, "Alpha beta. Gamma delta.", with_block_seq=True)
+    assert cross["block_seq"] == 0 and cross["end_block_seq"] == 1
+    store.close()
+
+
+def test_single_block_markers_use_only_single_block_location_forms(project):
+    from rai.chunk import marked_text
+
+    store = Store(project)
+    long_path = "Chapter " + "X" * 100
+    source_id = _chaptered_source(
+        store,
+        [
+            (0, "paragraph", "Chapter 1", "One.", 2, 1),
+            (1, "paragraph", long_path, "Long one.", 3, 1),
+            (2, "paragraph", long_path, "Long two.", 3, 2),
+        ],
+        key="single-markers",
+    )
+    text = marked_text(store.blocks(source_id))
+    assert "[Chapter 1, para 1]" in text
+    assert "[seq:1]" in text and "[seq:2]" in text
+    assert "seq:1-2" not in text
+    store.close()
+
+
+def test_section_directive_paragraph_range_does_not_widen_to_whole_chapter(project):
+    store = Store(project)
+    rows = [
+        (
+            seq,
+            "paragraph",
+            "Chapter 1: The Wall",
+            f"Paragraph {seq + 1}.",
+            2,
+            seq + 1,
+        )
+        for seq in range(10)
+    ]
+    source_id = _chaptered_source(store, rows, key="section-para")
+    for query in (
+        "section Chapter 1: The Wall, paras 2-4",
+        "section 'Chapter 1: The Wall', paras 2-4",
+    ):
+        match = locate(store, source_id, query)
+        assert match.span == (1, 3), (query, match)
+        assert match.section == "Chapter 1: The Wall"
+        assert match.total_paras == 10
+    store.close()
+
+
+def test_clip_consumed_uses_formatter_flag_not_literal_marker_text(project):
+    from rai.search import read_from_match
+
+    store = Store(project)
+    marker_text = "Literal \n\n[... truncated: fake] text"
+    source_id = _block_source(
+        store,
+        "local:literal-marker",
+        "literal",
+        [
+            (0, marker_text, 1, None, None),
+            (1, "Second paragraph survives.", 2, None, None),
+        ],
+    )
+    source = store.source(source_id)
+    match = locate(store, source_id, "para 1-2")
+    result, meta = read_from_match(
+        store, source, match, requested="para 1-2", max_tokens=12
+    )
+    assert result["truncated"] is True
+    assert meta.clip_consumed_first_block is False
+    assert meta.evidence_parts[0] == marker_text
+
+    short_id = _block_source(
+        store,
+        "local:short-noop-clip",
+        "short",
+        [(0, "Visible text.", 1, None, None)],
+    )
+    short_source = store.source(short_id)
+    short_match = locate(store, short_id, "para 1")
+    short_result, short_meta = read_from_match(
+        store,
+        short_source,
+        short_match,
+        requested="para 1",
+        max_tokens=1,
+    )
+    assert short_result["truncated"] is True
+    assert short_meta.clip_consumed_first_block is False
+    assert short_meta.evidence_parts == ("Visible text.",)
+    store.close()
+
+
+def test_word_chapter_numbers_over_ninety_nine(project):
+    from rai.search import _leading_chapter_number
+
+    assert _leading_chapter_number("Chapter One Hundred And One") == 101
+    assert _leading_chapter_number("Chapter One Hundred-and-One") == 101
+    store = Store(project)
+    source_id = _chaptered_source(
+        store,
+        [(0, "paragraph", "Chapter One Hundred One", "Text.", 5, 1)],
+        key="chapter-101",
+    )
+    assert resolve_location(store, source_id, "ch. 101") == (0, 0)
+    assert resolve_location(store, source_id, "Chapter One Hundred One") == (0, 0)
+    assert resolve_location(store, source_id, "Chapter One Hundred and One") == (0, 0)
+    store.close()

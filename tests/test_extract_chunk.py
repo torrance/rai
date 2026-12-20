@@ -337,3 +337,37 @@ def test_units_and_markers():
     assert len(units) >= 1
     text = marked_text(units[0]["blocks"])
     assert "[para 1]" in text
+
+
+def test_epub_front_matter_and_toc_headings_with_div_bodies(tmp_path: Path):
+    nav_map = "".join(
+        f'<navPoint id="n{i}" playOrder="{i}"><navLabel><text>{label}</text>'
+        f'</navLabel><content src="{name}"/></navPoint>'
+        for i, (label, name) in enumerate(
+            [("Chapter One", "ch1.xhtml"), ("Chapter Two", "ch2.xhtml")], 1
+        )
+    )
+    path = _make_epub(
+        tmp_path / "front-matter.epub",
+        [
+            ("front", "front.xhtml", '<div class="body">Title page.</div>'),
+            (
+                "c1",
+                "ch1.xhtml",
+                '<div class="body">Chapter one body.</div>'
+                '<div class="body">More one.</div>',
+            ),
+            (
+                "c2",
+                "ch2.xhtml",
+                '<div class="body">Chapter two body.</div>',
+            ),
+        ],
+        nav_map=nav_map,
+    )
+    result = extract(path)
+    assert result.status == "ok"
+    by_text = {b["text"]: b for b in result.blocks}
+    assert by_text["Title page."]["heading_path"] == ""
+    assert by_text["Chapter one body."]["heading_path"] == "Chapter One"
+    assert by_text["Chapter two body."]["heading_path"] == "Chapter Two"

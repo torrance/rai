@@ -580,3 +580,14 @@ def test_the_old_craft_guidance_is_back():
         "→ `answered`",
     ):
         assert phrase in critic, phrase
+
+
+def test_peer_and_critic_share_deep_read_claim_and_extraction_guidance():
+    for path in (AGENTS / "peer.md", AGENTS / "critic.md"):
+        text = flat(path.read_text())
+        assert "location_resolves" in text and "evidence_verified" in text
+        assert (
+            "candidate passages are verified only in the inspected external excerpt"
+            in text
+        )
+        assert "passage_only=True" in text and "coverage" in text

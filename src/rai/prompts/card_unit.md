@@ -20,8 +20,9 @@ source card that research agents consult before retrieving primary passages.
   or a structural block span. Other units of the same source may exist, but you
   see only this unit.
 - **Bracketed location marker**: Deterministic coordinates injected into the text
-  by the ingest parser, such as `[p. 79]` or `[ch. 4, para 12]`. Copy the exact
-  text inside the brackets (`p. 79`, `ch. 4, para 12`).
+  by the ingest parser, such as `[p. 79]`, `[Chapter 4, para 12]`, or a `seq:N`
+  marker used when a long section path is shortened. Copy the exact text inside
+  the brackets (`p. 79`, `Chapter 4, para 12`, `seq:12`).
 - **Source card**: A structured orientation summary of a whole source built from
   these unit readings.
 </domain_glossary>

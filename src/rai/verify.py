@@ -133,25 +133,46 @@ def _search(blocks: list[Any], quote: str) -> dict[str, Any]:
     q = normalise(quote).strip("\"' ")
     if not q or not text:
         return {"status": "none", "nearest": None}
+    matched = q
     at = text.find(q)
     if at < 0:
         # Writers often include or omit a final full stop inside the quotation.
         trimmed = q.rstrip(".,;:")
         if trimmed != q:
             at = text.find(trimmed)
+            matched = trimmed
     if at >= 0:
+        end = at + len(matched)
         i = _block_at(spans, at)
-        return {"status": "exact", "block": blocks[i], "actual": None}
+        j = _block_at(spans, max(at, end - 1))
+        return {
+            "status": "exact",
+            "block": blocks[i],
+            "end_block": blocks[j],
+            "actual": None,
+        }
     span = _elided_span(text, q)
     if span:
         start, end = span
         i = _block_at(spans, start)
-        return {"status": "near", "block": blocks[i], "actual": text[start:end]}
+        j = _block_at(spans, max(start, end - 1))
+        return {
+            "status": "near",
+            "block": blocks[i],
+            "end_block": blocks[j],
+            "actual": text[start:end],
+        }
     alignment = fuzz.partial_ratio_alignment(q, text)
     if alignment and alignment.score >= NEAR_THRESHOLD:
         actual = text[alignment.dest_start : alignment.dest_end]
         i = _block_at(spans, alignment.dest_start)
-        return {"status": "near", "block": blocks[i], "actual": actual}
+        j = _block_at(spans, max(alignment.dest_start, alignment.dest_end - 1))
+        return {
+            "status": "near",
+            "block": blocks[i],
+            "end_block": blocks[j],
+            "actual": actual,
+        }
     nearest = None
     if alignment and alignment.score >= NEAREST_THRESHOLD:
         start, end = _snap(text, alignment.dest_start, alignment.dest_end)
@@ -166,12 +187,46 @@ def _search(blocks: list[Any], quote: str) -> dict[str, Any]:
 
 
 def verify_quote(
-    store: Store, source_ref: str | int, quote: str, loc: str | None = None
+    store: Store,
+    source_ref: str | int,
+    quote: str,
+    loc: str | None = None,
+    *,
+    with_block_seq: bool = False,
+    restrict_span: tuple[int, int] | None = None,
 ) -> dict[str, Any]:
     source = store.source(source_ref)
     if source is None:
         return {"status": "not_found", "error": f"No source matches {source_ref!r}."}
     sid = source["id"]
+
+    def matched(found: dict[str, Any], status: str, loc_text: str) -> dict[str, Any]:
+        result: dict[str, Any] = {
+            "status": status,
+            "citation": citation(source, loc_text),
+            "location": loc_text,
+            "actual_wording": found.get("actual"),
+        }
+        if with_block_seq:
+            result["block_seq"] = int(found["block"]["seq"])
+            end_block = found.get("end_block") or found["block"]
+            result["end_block_seq"] = int(end_block["seq"])
+        return result
+
+    if restrict_span is not None:
+        blocks = store.blocks(sid, restrict_span[0], restrict_span[1])
+        found = _search(blocks, quote)
+        if found["status"] != "none":
+            where = loc_label([found["block"]])
+            return matched(found, found["status"], where)
+        return {
+            "status": "not_found",
+            "advice": (
+                "The wording is not verbatim inside the requested range. "
+                "Check the range with read_location before concluding absence."
+            ),
+        }
+
     if loc:
         span = resolve_location(store, sid, loc)
         if span:
@@ -179,17 +234,12 @@ def verify_quote(
             found = _search(store.blocks(sid, first, last), quote)
             if found["status"] != "none":
                 where = loc_label([found["block"]])
-                return {
-                    "status": found["status"],
-                    "citation": citation(source, where),
-                    "location": where,
-                    "actual_wording": found["actual"],
-                }
+                return matched(found, found["status"], where)
     blocks = store.blocks(sid)
     found = _search(blocks, quote)
     if found["status"] == "none":
         nearest = found.get("nearest")
-        result: dict[str, Any] = {
+        result = {
             "status": "not_found",
             "advice": (
                 "The wording is not verbatim in this source. The passage may "
@@ -215,10 +265,6 @@ def verify_quote(
         return result
     where = loc_label([found["block"]])
     status = "elsewhere" if loc else found["status"]
-    return {
-        "status": status,
-        "match": found["status"],
-        "citation": citation(source, where),
-        "location": where,
-        "actual_wording": found["actual"],
-    }
+    result = matched(found, status, where)
+    result["match"] = found["status"]
+    return result

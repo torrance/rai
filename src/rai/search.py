@@ -6,6 +6,7 @@ import json
 import logging
 import re
 import sqlite3
+from dataclasses import dataclass, field
 from typing import Any
 
 import numpy as np
@@ -16,10 +17,18 @@ from .embed import embed_query
 from .output import (
     MAX_TOOL_OUTPUT_BYTES,
     MAX_TOOL_OUTPUT_TOKENS,
+    clamp_bytes,
     clip_tool_text,
     next_call,
 )
-from .store import VEC_K_MAX, Store, authors_list, citation, loc_label
+from .store import (
+    VEC_K_MAX,
+    Store,
+    authors_list,
+    citation,
+    heading_path_label,
+    loc_label,
+)
 
 log = logging.getLogger(__name__)
 
@@ -231,10 +240,16 @@ BARE_PAGE_SPAN = re.compile(
     r"^[A-Za-z0-9]+(?:\s*[-\u2013]\s*[A-Za-z0-9]+)?"
     r"(?:\s*,\s*[A-Za-z0-9]+(?:\s*[-\u2013]\s*[A-Za-z0-9]+)?)*$"
 )
-CHAPTER_RE = re.compile(r"\bch(?:apter)?\.?\s*(\d+)(?:\D+(\d+))?", re.IGNORECASE)
-CHAPTER_PARA_RANGE_RE = re.compile(
-    r"ch(?:apter)?\.?\s*(\d+)\s*,?\s*(?:para(?:graph)?)s?\.?\s*"
-    r"(\d+)\s*[-\u2013]\s*(\d+)",
+SEQ_RE = re.compile(r"^seq:\s*(\d+)(?:\s*[-\u2013]\s*(\d+))?$", re.IGNORECASE)
+CHAPTER_RE = re.compile(r"^(?:ch(?:apter)?\.?)\s*(\d+)(?:\D+(\d+))?$", re.IGNORECASE)
+HEADING_PARA_RE = re.compile(
+    r"^(?P<heading>.+?)(?:,\s*|\s+)"
+    r"(?P<label>paras?|paragraphs?)\.?\s*"
+    r"(?P<lo>\d+)(?:\s*[-\u2013]\s*(?P<hi>\d+))?$",
+    re.IGNORECASE,
+)
+GLOBAL_PARA_RE = re.compile(
+    r"^(?:paras?|paragraphs?)\.?\s*(\d+)(?:\s*[-\u2013]\s*(\d+))?$",
     re.IGNORECASE,
 )
 SECTION_RE = re.compile(
@@ -242,6 +257,40 @@ SECTION_RE = re.compile(
     r"['\"\u2018\u2019\u201c\u201d]?(.+?)['\"\u2018\u2019\u201c\u201d]?\s*$",
     re.IGNORECASE,
 )
+LOCATION_RESULT_RESERVE_BYTES = 4_000
+
+
+@dataclass(frozen=True)
+class Section:
+    title: str
+    path: str
+    level: int
+    first_seq: int
+    last_seq: int
+    first_para: int | None
+    last_para: int | None
+    para_count: int
+    heading_seq: int | None = None
+    heading_block: Any = field(default=None, repr=False, compare=False)
+
+
+@dataclass(frozen=True)
+class LocationMatch:
+    span: tuple[int, int] | None
+    section: str = ""
+    total_paras: int | None = None
+    error: str = ""
+    notice: str = ""
+    clamped: bool = False
+    scope_span: tuple[int, int] | None = None
+
+
+@dataclass
+class ReadMeta:
+    resume_seq: int | None = None
+    evidence_parts: tuple[str, ...] = ()
+    shown_span: tuple[int, int] | None = None
+    clip_consumed_first_block: bool = False
 
 
 def _heading_aliases(name: str) -> list[str]:
@@ -250,6 +299,8 @@ def _heading_aliases(name: str) -> list[str]:
     if not base:
         return []
     aliases = [base]
+    if m := re.fullmatch(r"(?:ch(?:apter)?\.?)\s*(\d+)", base, re.IGNORECASE):
+        aliases.append(f"Chapter {int(m.group(1))}")
     without_directive = re.sub(
         r"^(?:chapter|ch\.?|part|section)\s+\d+[.:)]?\s+", "", base, flags=re.I
     ).strip()
@@ -264,45 +315,593 @@ def _heading_aliases(name: str) -> list[str]:
     return list(dict.fromkeys(alias for alias in aliases if alias))
 
 
-def _heading_span(store: Store, source_id: int, name: str) -> tuple[int, int] | None:
-    aliases = _heading_aliases(name)
-    if not aliases:
+_NUMBER_WORDS = {
+    "one": 1,
+    "two": 2,
+    "three": 3,
+    "four": 4,
+    "five": 5,
+    "six": 6,
+    "seven": 7,
+    "eight": 8,
+    "nine": 9,
+    "ten": 10,
+    "eleven": 11,
+    "twelve": 12,
+    "thirteen": 13,
+    "fourteen": 14,
+    "fifteen": 15,
+    "sixteen": 16,
+    "seventeen": 17,
+    "eighteen": 18,
+    "nineteen": 19,
+    "twenty": 20,
+    "thirty": 30,
+    "forty": 40,
+    "fifty": 50,
+    "sixty": 60,
+    "seventy": 70,
+    "eighty": 80,
+    "ninety": 90,
+}
+_ROMAN_RE = re.compile(r"^m{0,3}(cm|cd|d?c{0,3})(xc|xl|l?x{0,3})(ix|iv|v?i{0,3})$")
+_ROMAN_VALUES = {"i": 1, "v": 5, "x": 10, "l": 50, "c": 100, "d": 500, "m": 1000}
+
+
+def _roman_number(text: str) -> int | None:
+    value = text.casefold()
+    if not value or not _ROMAN_RE.fullmatch(value):
         return None
+    total = 0
+    previous = 0
+    for char in reversed(value):
+        number = _ROMAN_VALUES[char]
+        if number < previous:
+            total -= number
+        else:
+            total += number
+            previous = number
+    return total
+
+
+def _word_number(text: str) -> int | None:
+    words = [
+        word for word in re.split(r"[-\s]+", text.casefold()) if word and word != "and"
+    ]
+    if not words:
+        return None
+    total = 0
+    current = 0
+    for word in words:
+        if word in _NUMBER_WORDS:
+            current += _NUMBER_WORDS[word]
+        elif word == "hundred":
+            current = max(1, current) * 100
+        elif word == "thousand":
+            total += max(1, current) * 1000
+            current = 0
+        else:
+            return None
+    return total + current
+
+
+def _parse_number_phrase(text: str) -> int | None:
+    token = text.strip().strip(".,;:")
+    if not token or any(char in token for char in ":()[]{}"):
+        return None
+    if token.isdigit():
+        return int(token)
+    if re.fullmatch(r"[ivxlcdmIVXLCDM]+", token):
+        return _roman_number(token)
+    if any(char.isdigit() for char in token):
+        return None
+    return _word_number(token)
+
+
+def _parse_chapter_query(text: str) -> int | None:
+    match = re.match(r"^(?:chapter|ch\.?)\s*(.+)$", text.strip(), re.IGNORECASE)
+    if not match:
+        return None
+    return _parse_number_phrase(match.group(1))
+
+
+def _leading_chapter_number(text: str) -> int | None:
+    match = re.match(r"^\s*chapters?\s+(.+)$", text or "", re.IGNORECASE)
+    if not match:
+        return None
+    rest = re.split(
+        r"[:;,(]|\.(?=\s|$)|[\u2013\u2014]|\s-\s", match.group(1), maxsplit=1
+    )[0].strip()
+    parts = rest.split()
+    if not parts:
+        return None
+    number_words: list[str] = []
+    for part in parts:
+        token = part.strip(".,;:")
+        pieces = [piece for piece in token.casefold().split("-") if piece]
+        if not pieces or any(
+            piece not in _NUMBER_WORDS and piece not in {"hundred", "thousand", "and"}
+            for piece in pieces
+        ):
+            break
+        number_words.append(token)
+    if number_words:
+        value = _word_number(" ".join(number_words))
+        if value is not None:
+            return value
+    return _parse_number_phrase(parts[0])
+
+
+def _chapter_number(section: Section) -> int | None:
+    return _leading_chapter_number(section.title or "")
+
+
+def _contains_alias(text: str, wanted: str) -> bool:
+    if not wanted:
+        return False
+    return bool(re.search(rf"(?<!\w){re.escape(wanted)}(?!\w)", text, re.IGNORECASE))
+
+
+def _chapter_directive(text: str) -> int | None:
+    return _parse_chapter_query(text)
+
+
+def _parse_heading_para(loc: str) -> tuple[str, int, int] | None:
+    cleaned = re.sub(r"[.,;:]+$", "", loc.strip())
+    cleaned = re.sub(r"\s*\([^)]*\)\s*$", "", cleaned).strip()
+    match = HEADING_PARA_RE.match(cleaned)
+    if not match:
+        return None
+    lo = int(match.group("lo"))
+    hi = int(match.group("hi") or lo)
+    return match.group("heading").strip(), lo, hi
+
+
+def _source_sections(store: Store, source_id: int) -> tuple[Section, ...]:
     rows = store.conn.execute(
-        "SELECT seq, text FROM blocks WHERE source_id=? AND kind='heading' "
-        "ORDER BY seq",
+        "SELECT seq, kind, heading_path, para, chapter, page_index, page_label, "
+        "anchor, CASE WHEN kind='heading' THEN text ELSE '' END AS text "
+        "FROM blocks WHERE source_id=? ORDER BY seq",
         (source_id,),
     ).fetchall()
-    if not rows:
-        return None
-    lowered = [(row["seq"], str(row["text"] or "").casefold()) for row in rows]
+    runs: list[dict[str, Any]] = []
+    standalone: dict[str, Any] | None = None
+    for row in rows:
+        path = heading_path_label(str(row["heading_path"] or ""))
+        if path:
+            standalone = None
+            if (
+                runs
+                and not runs[-1]["standalone"]
+                and runs[-1]["path"] == path
+                and runs[-1]["chapter"] == row["chapter"]
+            ):
+                run = runs[-1]
+            else:
+                leaf = path.split(" > ")[-1]
+                run = {
+                    "path": path,
+                    "title": leaf,
+                    "level": len(path.split(" > ")),
+                    "heading_seq": None,
+                    "heading_block": None,
+                    "standalone": False,
+                    "chapter": row["chapter"],
+                    "first_seq": int(row["seq"]),
+                    "last_seq": int(row["seq"]),
+                    "paras": [],
+                }
+                runs.append(run)
+        elif row["kind"] == "heading":
+            title = str(row["text"] or "").strip()
+            if not title:
+                continue
+            run = {
+                "path": "",
+                "title": title,
+                "level": 1,
+                "heading_seq": int(row["seq"]),
+                "heading_block": row,
+                "standalone": True,
+                "chapter": row["chapter"],
+                "first_seq": int(row["seq"]),
+                "last_seq": int(row["seq"]),
+                "paras": [],
+            }
+            runs.append(run)
+            standalone = run
+        elif standalone is not None and standalone["chapter"] == row["chapter"]:
+            run = standalone
+        else:
+            standalone = None
+            continue
+        run["last_seq"] = int(row["seq"])
+        if row["kind"] == "heading" and run["heading_seq"] is None:
+            title = str(row["text"] or "").strip() or run["title"]
+            run["title"] = title
+            run["heading_seq"] = int(row["seq"])
+            run["heading_block"] = row
+            path_for_level = run["path"]
+            run["level"] = (
+                max(1, path_for_level.count(" > ") + 1 - title.count(" > "))
+                if path_for_level
+                else 1
+            )
+        if row["para"] is not None:
+            run["paras"].append((int(row["para"]), row["chapter"]))
+
+    sections: list[Section] = []
+    for index, run in enumerate(runs):
+        first = run["first_seq"]
+        last = run["last_seq"]
+        paras = list(run["paras"])
+        if not run["standalone"] and run["path"]:
+            for later in runs[index + 1 :]:
+                later_path = later["path"]
+                if later["standalone"] or not later_path.startswith(
+                    run["path"] + " > "
+                ):
+                    break
+                last = max(last, later["last_seq"])
+                paras.extend(later["paras"])
+        para_values = [value for value, _chapter in paras]
+        para_chapters = {chapter for _value, chapter in paras}
+        single_para_scope = len(para_chapters) <= 1
+        sections.append(
+            Section(
+                title=run["title"],
+                path=run["path"],
+                level=run["level"],
+                first_seq=first,
+                last_seq=last,
+                first_para=(
+                    min(para_values) if para_values and single_para_scope else None
+                ),
+                last_para=(
+                    max(para_values) if para_values and single_para_scope else None
+                ),
+                para_count=len(paras),
+                heading_seq=run["heading_seq"],
+                heading_block=run["heading_block"],
+            )
+        )
+    sections.sort(key=lambda item: item.first_seq)
+    return tuple(sections)
+
+
+def _find_exact_section_matches(
+    sections: tuple[Section, ...], name: str
+) -> list[Section]:
+    aliases = _heading_aliases(name)
+    if not aliases or not sections:
+        return []
+    lowered = [
+        (s, s.path.casefold() if s.path else "", s.title.casefold()) for s in sections
+    ]
     for alias in aliases:
         wanted = alias.casefold()
-        for seq, text in lowered:
-            if wanted in text:
-                return seq, seq + 20
-    # Models often shorten or lightly reword a long heading. Accept a unique,
-    # high-confidence fuzzy match; exact/alias matches above always win. Skip
-    # one- and two-word headings and aliases: a short generic title such as
-    # "State" is contained in almost any long query and would match wrongly.
+        matches = [section for section, path, _title in lowered if path == wanted]
+        if matches:
+            return matches
+        matches = [section for section, _path, title in lowered if title == wanted]
+        if matches:
+            return matches
+    return []
+
+
+def _find_section_matches(sections: tuple[Section, ...], name: str) -> list[Section]:
+    aliases = _heading_aliases(name)
+    if not aliases or not sections:
+        return []
+    exact = _find_exact_section_matches(sections, name)
+    if exact:
+        return exact
+    lowered = [
+        (s, s.path.casefold() if s.path else "", s.title.casefold()) for s in sections
+    ]
+    for alias in aliases:
+        wanted = alias.casefold()
+        matches = [
+            section
+            for section, path, title in lowered
+            if _contains_alias(path or title, wanted)
+        ]
+        if matches:
+            return matches
     for alias in aliases:
         words = re.findall(r"\w+", alias.casefold())
         if len(words) < 3:
             continue
         wanted = " ".join(words)
         scored = []
-        for seq, text in lowered:
-            heading_words = re.findall(r"\w+", text)
+        for section, _path, title in lowered:
+            heading_words = re.findall(r"\w+", title)
             if len(heading_words) < 3:
                 continue
-            scored.append((fuzz.token_set_ratio(wanted, text), seq))
+            scored.append((fuzz.token_set_ratio(wanted, title), section.first_seq))
         scored.sort(reverse=True)
         if scored and scored[0][0] >= 92:
             best_score = scored[0][0]
             best = [seq for score, seq in scored if score == best_score]
             if len(best) == 1:
-                return best[0], best[0] + 20
+                return [next(s for s in sections if s.first_seq == best[0])]
+    return []
+
+
+def _find_section(sections: tuple[Section, ...], name: str) -> Section | None:
+    matches = _find_section_matches(sections, name)
+    return matches[0] if len(matches) == 1 else None
+
+
+def _ambiguous_sections_error(name: str, matches: list[Section]) -> str:
+    options = ", ".join(
+        f"{section.path or section.title} (seq:{section.first_seq}-{section.last_seq})"
+        for section in matches[:8]
+    )
+    return (
+        f"{name!r} matches multiple sections: {options}. "
+        "Use a qualified heading path or a seq: range."
+    )
+
+
+def _resolve_exact_section(
+    sections: tuple[Section, ...], name: str
+) -> tuple[Section | None, str, bool]:
+    matches = _find_exact_section_matches(sections, name)
+    if len(matches) == 1:
+        return matches[0], "", True
+    if len(matches) > 1:
+        return None, _ambiguous_sections_error(name, matches), True
+    return None, "", False
+
+
+def _resolve_named_section(
+    sections: tuple[Section, ...], name: str
+) -> tuple[Section | None, str]:
+    matches = _find_section_matches(sections, name)
+    if len(matches) == 1:
+        return matches[0], ""
+    if len(matches) > 1:
+        return None, _ambiguous_sections_error(name, matches)
+    return None, ""
+
+
+def _section_chapter_info(section: Section) -> tuple[int, str, str, str] | None:
+    title_number = _leading_chapter_number(section.title or "")
+    segments = [
+        segment.strip()
+        for segment in (section.path or "").split(" > ")
+        if segment.strip()
+    ]
+    for index, segment in enumerate(segments):
+        number = _leading_chapter_number(segment)
+        if number is None:
+            continue
+        prefix = " > ".join(segments[: index + 1])
+        label = (
+            section.title
+            if title_number == number and title_number is not None
+            else segment
+        )
+        return number, f"path:{prefix.casefold()}", label, prefix
+    if title_number is not None:
+        label = section.title or ""
+        return (
+            title_number,
+            f"title:{re.sub(r'\s+', ' ', label).strip().casefold()}",
+            label,
+            label,
+        )
     return None
+
+
+def _has_canonical_chapters(sections: tuple[Section, ...]) -> bool:
+    return any(_section_chapter_info(section) is not None for section in sections)
+
+
+def _available_chapters(sections: tuple[Section, ...]) -> str:
+    titles: list[str] = []
+    for section in sections:
+        info = _section_chapter_info(section)
+        if info is not None and info[2] not in titles:
+            titles.append(info[2])
+    if not titles:
+        return ""
+    return ", ".join(titles[:20]) + (", ..." if len(titles) > 20 else "")
+
+
+def _chapter_groups(
+    sections: tuple[Section, ...], number: int
+) -> list[tuple[str, list[Section]]]:
+    groups: dict[str, tuple[str, list[Section]]] = {}
+    for section in sections:
+        info = _section_chapter_info(section)
+        if info is None or info[0] != number:
+            continue
+        key, label = info[1], info[2]
+        if key not in groups:
+            groups[key] = (label, [])
+        groups[key][1].append(section)
+    return list(groups.values())
+
+
+def _chapter_target(
+    sections: tuple[Section, ...], number: int, heading: str
+) -> tuple[LocationMatch | None, str, tuple[int, int] | None, int | None]:
+    groups = _chapter_groups(sections, number)
+    if not groups:
+        available = _available_chapters(sections)
+        return (
+            LocationMatch(
+                None,
+                error=(
+                    f"{heading} does not exist in this source."
+                    + (f" Available chapters: {available}." if available else "")
+                ),
+            ),
+            "",
+            None,
+            None,
+        )
+    if len(groups) > 1:
+        options = ", ".join(
+            f"{matched[0].path or label} "
+            f"(seq:{min(s.first_seq for s in matched)}-"
+            f"{max(s.last_seq for s in matched)})"
+            for label, matched in groups[:8]
+        )
+        return (
+            LocationMatch(
+                None,
+                error=(
+                    f"Chapter {number} matches multiple chapters: {options}. "
+                    "Use a qualified heading path or a seq: range."
+                ),
+            ),
+            "",
+            None,
+            None,
+        )
+    label, matched = groups[0]
+    top_level = [
+        section
+        for section in matched
+        if not any(
+            other is not section
+            and other.first_seq <= section.first_seq
+            and section.last_seq <= other.last_seq
+            for other in matched
+        )
+    ]
+    span = (
+        min(section.first_seq for section in top_level),
+        max(section.last_seq for section in top_level),
+    )
+    total_paras = sum(section.para_count for section in top_level) or None
+    return None, label, span, total_paras
+
+
+def _chapter_match(
+    sections: tuple[Section, ...], number: int, heading: str
+) -> LocationMatch:
+    error, label, span, total_paras = _chapter_target(sections, number, heading)
+    if error is not None:
+        return error
+    return LocationMatch(span, section=label, total_paras=total_paras, scope_span=span)
+
+
+def _sections_in(
+    store: Store, source_id: int, span: tuple[int, int]
+) -> list[sqlite3.Row]:
+    return store.blocks(source_id, span[0], span[1])
+
+
+def _match_section(section: Section) -> LocationMatch:
+    label = section.path or section.title
+    span = (section.first_seq, section.last_seq)
+    return LocationMatch(
+        span,
+        section=label,
+        total_paras=section.para_count or None,
+        scope_span=span,
+    )
+
+
+def _match_para_range(
+    rows: list[sqlite3.Row],
+    *,
+    lo: int,
+    hi: int,
+    label: str,
+    total_paras: int | None,
+    scope_span: tuple[int, int] | None = None,
+) -> LocationMatch:
+    if lo > hi:
+        return LocationMatch(
+            None, section=label, error=f"Paragraph range {lo}-{hi} is reversed."
+        )
+    para_rows = [r for r in rows if r["para"] is not None]
+    if not para_rows:
+        return LocationMatch(
+            None, section=label, error=f"{label} has no paragraph markers."
+        )
+    chapters = {r["chapter"] for r in para_rows}
+    if len(chapters) > 1:
+        return LocationMatch(
+            None,
+            section=label,
+            error=(
+                f"{label} spans multiple chapters whose paragraph numbers restart; "
+                "use a narrower section or a seq: range."
+            ),
+        )
+    available = [int(r["para"]) for r in para_rows]
+    min_p, max_p = min(available), max(available)
+    if lo > max_p or hi < min_p:
+        return LocationMatch(
+            None,
+            section=label,
+            error=(
+                f"{label} has paragraphs {min_p}-{max_p}; requested paras {lo}-{hi}."
+            ),
+        )
+    clamped = lo < min_p or hi > max_p
+    a, b = max(lo, min_p), min(hi, max_p)
+    selected = [r for r in para_rows if a <= int(r["para"]) <= b]
+    if not selected:
+        return LocationMatch(
+            None, section=label, error=f"{label} has no paragraphs in {lo}-{hi}."
+        )
+    notice = ""
+    if clamped:
+        notice = (
+            f"Requested paras {lo}-{hi}; {label} has paragraphs {min_p}-{max_p}, "
+            f"available range is {a}-{b}."
+        )
+    span = (
+        min(int(r["seq"]) for r in selected),
+        max(int(r["seq"]) for r in selected),
+    )
+    return LocationMatch(
+        span,
+        section=label,
+        total_paras=total_paras if total_paras is not None else len(para_rows),
+        notice=notice,
+        clamped=clamped,
+        scope_span=scope_span if scope_span is not None else span,
+    )
+
+
+def _chapter_para_match(
+    store: Store, source_id: int, chapter: int, lo: int, hi: int
+) -> LocationMatch:
+    label = f"ch. {chapter}"
+    rows = store.blocks(source_id)
+    chapter_rows = [
+        r for r in rows if r["chapter"] == chapter and r["para"] is not None
+    ]
+    if not chapter_rows:
+        return LocationMatch(
+            None, section=label, error=f"No chapter {chapter} in this source."
+        )
+    # Prefer a heading path label from the chapter blocks.
+    for r in chapter_rows:
+        path = heading_path_label(str(r["heading_path"] or ""))
+        if path:
+            label = f"{label} ({path})"
+            break
+    span = (
+        min(int(r["seq"]) for r in chapter_rows),
+        max(int(r["seq"]) for r in chapter_rows),
+    )
+    return _match_para_range(
+        chapter_rows,
+        lo=lo,
+        hi=hi,
+        label=label,
+        total_paras=len(chapter_rows),
+        scope_span=span,
+    )
 
 
 def _page_parts(loc: str) -> list[tuple[str, str]] | None:
@@ -453,67 +1052,290 @@ def _page_span(store: Store, source_id: int, loc: str) -> tuple[int, int] | None
     return ranges[0][2], ranges[0][3]
 
 
-def resolve_location(store: Store, source_id: int, loc: str) -> tuple[int, int] | None:
-    """Turn a location string into a (first_seq, last_seq) range of blocks."""
+def _clean_location(loc: str) -> str:
+    cleaned = re.sub(r"[.,;:]+$", "", loc.strip())
+    return re.sub(r"\s*\([^)]*\)\s*$", "", cleaned).strip()
+
+
+def locate(store: Store, source_id: int, loc: str) -> LocationMatch:
+    """Resolve a human location to blocks, with section-aware bounds errors."""
     loc = (loc or "").strip()
-    conn = store.conn
-    if loc.startswith("seq:"):
-        parts = loc[4:].split("-")
-        first = int(parts[0])
-        return first, int(parts[1]) if len(parts) > 1 else first
-    if m := SECTION_RE.match(loc):
-        # A real heading can itself begin with "Section"/"Heading"/"Anchor";
-        # try the full string before treating the word as a directive.
-        span = _heading_span(store, source_id, loc)
-        if span is None:
-            span = _heading_span(store, source_id, m.group(1))
-        if span is not None:
-            return span
-    if m := CHAPTER_PARA_RANGE_RE.search(loc):
-        chapter = int(m.group(1))
-        row = conn.execute(
+    if not loc:
+        return LocationMatch(None, error="Location is empty.")
+    if m := SEQ_RE.match(loc):
+        first = int(m.group(1))
+        last = int(m.group(2) or first)
+        if first > last:
+            return LocationMatch(None, error=f"seq range {first}-{last} is reversed.")
+        row = store.conn.execute(
             "SELECT min(seq) a, max(seq) b FROM blocks WHERE source_id=? "
-            "AND chapter=? AND para BETWEEN ? AND ?",
-            (source_id, chapter, int(m.group(2)), int(m.group(3))),
+            "AND seq BETWEEN ? AND ?",
+            (source_id, first, last),
         ).fetchone()
-        # Do not fall through to the single-paragraph parser: a reversed or
-        # absent range must fail rather than silently return another passage.
-        return (row["a"], row["b"]) if row and row["a"] is not None else None
-    if m := CHAPTER_RE.search(loc):
-        chapter = int(m.group(1))
-        sql = (
-            "SELECT min(seq) a, max(seq) b FROM blocks WHERE source_id=? AND chapter=?"
+        if row is None or row["a"] is None:
+            return LocationMatch(
+                None, error=f"seq:{first}-{last} has no blocks in this source."
+            )
+        return LocationMatch((int(row["a"]), int(row["b"])))
+    if loc.casefold().startswith("seq:"):
+        return LocationMatch(
+            None,
+            error=(
+                f"Malformed seq location {loc!r}; use seq:N or seq:A-B with "
+                "non-negative numbers."
+            ),
         )
-        args: list[Any] = [source_id, chapter]
-        if m.group(2):
-            sql += " AND para=?"
-            args.append(int(m.group(2)))
-        row = conn.execute(sql, args).fetchone()
-        if row and row["a"] is not None:
-            return row["a"], row["b"]
-    span = _page_span(store, source_id, loc)
+    cleaned = _clean_location(loc)
+    if parsed := _parse_heading_para(cleaned):
+        heading, lo, hi = parsed
+        if lo > hi:
+            return LocationMatch(None, error=f"Paragraph range {lo}-{hi} is reversed.")
+        sections = _source_sections(store, source_id)
+        heading_candidates = [heading]
+        if hm := SECTION_RE.match(heading):
+            inner = hm.group(1).strip()
+            if inner and inner not in heading_candidates:
+                heading_candidates.append(inner)
+        for candidate in heading_candidates:
+            section, exact_error, found = _resolve_exact_section(sections, candidate)
+            if exact_error:
+                return LocationMatch(None, error=exact_error)
+            if found and section is not None:
+                span = (section.first_seq, section.last_seq)
+                return _match_para_range(
+                    _sections_in(store, source_id, span),
+                    lo=lo,
+                    hi=hi,
+                    label=section.path or section.title,
+                    total_paras=section.para_count or None,
+                    scope_span=span,
+                )
+        for candidate in heading_candidates:
+            chapter = _chapter_directive(candidate)
+            if chapter is not None and _has_canonical_chapters(sections):
+                error, label, span, total_paras = _chapter_target(
+                    sections, chapter, candidate
+                )
+                if error is not None:
+                    return error
+                assert span is not None
+                return _match_para_range(
+                    store.blocks(source_id, span[0], span[1]),
+                    lo=lo,
+                    hi=hi,
+                    label=label,
+                    total_paras=total_paras,
+                    scope_span=span,
+                )
+        for candidate in heading_candidates:
+            section, error = _resolve_named_section(sections, candidate)
+            if error:
+                return LocationMatch(None, error=error)
+            if section is not None:
+                span = (section.first_seq, section.last_seq)
+                return _match_para_range(
+                    _sections_in(store, source_id, span),
+                    lo=lo,
+                    hi=hi,
+                    label=section.path or section.title,
+                    total_paras=section.para_count or None,
+                    scope_span=span,
+                )
+        for candidate in heading_candidates:
+            chapter = _chapter_directive(candidate)
+            if chapter is not None:
+                return _chapter_para_match(store, source_id, chapter, lo, hi)
+    if m := SECTION_RE.match(cleaned):
+        sections = _source_sections(store, source_id)
+        for candidate in (loc, cleaned, m.group(1)):
+            section, error, found = _resolve_exact_section(sections, candidate)
+            if error:
+                return LocationMatch(None, error=error)
+            if found and section is not None:
+                return _match_section(section)
+            if _has_canonical_chapters(sections):
+                chapter = _parse_chapter_query(candidate)
+                if chapter is not None:
+                    return _chapter_match(sections, chapter, candidate)
+            section, error = _resolve_named_section(sections, candidate)
+            if error:
+                return LocationMatch(None, error=error)
+            if section is not None:
+                return _match_section(section)
+    span = _page_span(store, source_id, cleaned)
     if span is not None:
-        return span
-    if m := re.match(r"^paras?\.?\s*(\d+)(?:\s*[-\u2013]\s*(\d+))?$", loc):
-        lo, hi = int(m.group(1)), int(m.group(2) or m.group(1))
-        row = conn.execute(
+        return LocationMatch(span)
+    if m := GLOBAL_PARA_RE.match(cleaned):
+        chaptered = store.conn.execute(
+            "SELECT 1 FROM blocks WHERE source_id=? AND chapter IS NOT NULL LIMIT 1",
+            (source_id,),
+        ).fetchone()
+        if chaptered is not None:
+            return LocationMatch(
+                None,
+                error=(
+                    "Paragraph locations on this source are per chapter; use "
+                    "'Chapter X, para N' or seq:N."
+                ),
+            )
+        lo = int(m.group(1))
+        hi = int(m.group(2) or lo)
+        if lo > hi:
+            return LocationMatch(None, error=f"Paragraph range {lo}-{hi} is reversed.")
+        row = store.conn.execute(
+            "SELECT min(para) a, max(para) b FROM blocks WHERE source_id=? "
+            "AND para IS NOT NULL",
+            (source_id,),
+        ).fetchone()
+        if row is None or row["a"] is None:
+            return LocationMatch(None, error="This source has no paragraph markers.")
+        min_p, max_p = int(row["a"]), int(row["b"])
+        if lo > max_p or hi < min_p:
+            return LocationMatch(
+                None,
+                error=(
+                    f"Source has paragraphs {min_p}-{max_p}; requested paras {lo}-{hi}."
+                ),
+            )
+        clamped = lo < min_p or hi > max_p
+        selected = store.conn.execute(
             "SELECT min(seq) a, max(seq) b FROM blocks WHERE source_id=? "
             "AND para BETWEEN ? AND ?",
-            (source_id, lo, hi),
+            (source_id, max(lo, min_p), min(hi, max_p)),
         ).fetchone()
-        if row and row["a"] is not None:
-            return row["a"], row["b"]
-    if loc:
-        span = _heading_span(store, source_id, loc)
-        if span is not None:
-            return span
-    return None
+        if selected is None or selected["a"] is None:
+            return LocationMatch(None, error=f"No paragraphs in range {lo}-{hi}.")
+        notice = ""
+        if clamped:
+            notice = (
+                f"Requested paras {lo}-{hi}; source has paragraphs {min_p}-{max_p}, "
+                f"available range is {max(lo, min_p)}-{min(hi, max_p)}."
+            )
+        return LocationMatch(
+            (int(selected["a"]), int(selected["b"])),
+            notice=notice,
+            clamped=clamped,
+        )
+    sections = _source_sections(store, source_id)
+    for candidate in (loc, cleaned):
+        section, error, found = _resolve_exact_section(sections, candidate)
+        if error:
+            return LocationMatch(None, error=error)
+        if found and section is not None:
+            return _match_section(section)
+    if _has_canonical_chapters(sections):
+        chapter = _parse_chapter_query(cleaned)
+        if chapter is not None:
+            return _chapter_match(sections, chapter, cleaned)
+        if re.match(r"^(?:chapter|ch\.?)\s+", cleaned, re.IGNORECASE):
+            available = _available_chapters(sections)
+            return LocationMatch(
+                None,
+                error=(
+                    f"{cleaned} does not exist in this source."
+                    + (f" Available chapters: {available}." if available else "")
+                ),
+            )
+    for candidate in (loc, cleaned):
+        section, error = _resolve_named_section(sections, candidate)
+        if error:
+            return LocationMatch(None, error=error)
+        if section is not None:
+            return _match_section(section)
+    if m := CHAPTER_RE.match(cleaned):
+        chapter = int(m.group(1))
+        if _has_canonical_chapters(sections):
+            available = _available_chapters(sections)
+            return LocationMatch(
+                None,
+                error=(
+                    f"Chapter {chapter} does not exist in this source."
+                    + (f" Available chapters: {available}." if available else "")
+                ),
+            )
+        if m.group(2):
+            return _chapter_para_match(
+                store, source_id, chapter, int(m.group(2)), int(m.group(2))
+            )
+        rows = [r for r in store.blocks(source_id) if r["chapter"] == chapter]
+        if not rows:
+            return LocationMatch(None, error=f"No chapter {chapter} in this source.")
+        label = f"ch. {chapter}"
+        for r in rows:
+            path = heading_path_label(str(r["heading_path"] or ""))
+            if path:
+                label = f"{label} ({path})"
+                break
+        span = (min(int(r["seq"]) for r in rows), max(int(r["seq"]) for r in rows))
+        return LocationMatch(
+            span,
+            section=label,
+            total_paras=sum(1 for r in rows if r["para"] is not None) or None,
+            scope_span=span,
+        )
+    return LocationMatch(None)
+
+
+def resolve_location(store: Store, source_id: int, loc: str) -> tuple[int, int] | None:
+    """Turn a location string into a (first_seq, last_seq) range of blocks."""
+    return locate(store, source_id, loc).span
+
+
+def _location_error(
+    store: Store,
+    source_ref: str | int,
+    source: Any,
+    loc: str,
+    match: LocationMatch,
+) -> str:
+    identify = clamp_bytes(str(source["cite_key"] or source_ref), 200, " [...]")
+    if match.error:
+        return clamp_bytes(
+            f"{match.error} Use a page, paragraph, chapter, seq: number or heading "
+            f"title; 'toc' lists them with their locations.",
+            1_000,
+            " [...]",
+        )
+    sections = _source_sections(store, source["id"])
+    chapter_examples: list[tuple[str, str]] = []
+    seen_chapters: set[str] = set()
+    for section in sections:
+        info = _section_chapter_info(section)
+        if info is None or info[1] in seen_chapters:
+            continue
+        seen_chapters.add(info[1])
+        chapter_examples.append((info[2], info[3]))
+    if chapter_examples:
+        examples = chapter_examples
+    else:
+        fallback = [section for section in sections if section.level == 1]
+        if not fallback:
+            fallback = list(sections)
+        examples = [
+            (section.title, section.path or section.title) for section in fallback
+        ]
+    examples_text = ", ".join(
+        f"{clamp_bytes(title, 120, ' [...]')!r} "
+        f"({clamp_bytes(location, 160, ' [...]')})"
+        for title, location in examples[:5]
+    )
+    shown_loc = clamp_bytes(str(loc), 300, " [...]")
+    hint = (
+        f"Couldn't find location {shown_loc!r} in {identify}. "
+        "Use a page, paragraph, chapter, seq: number or heading title; "
+        "'toc' lists them with their locations."
+    )
+    if examples_text:
+        hint += f" Some headings: {examples_text}."
+    return clamp_bytes(hint, 1_500, " [...]")
 
 
 def widen(
     store: Store, source_id: int, first: int, last: int, radius: int
 ) -> tuple[int, int]:
     """Extend a range by ``radius`` pages (PDF) or ``radius * 3`` blocks."""
+    if radius <= 0:
+        return first, last
     conn = store.conn
     edge = conn.execute(
         "SELECT page_index FROM blocks WHERE source_id=? AND seq IN (?, ?)",
@@ -530,6 +1352,67 @@ def widen(
     return max(0, first - radius * 3), last + radius * 3
 
 
+def _format_blocks(
+    blocks: list[sqlite3.Row],
+    max_tokens: int,
+    *,
+    max_bytes: int = MAX_TOOL_OUTPUT_BYTES,
+) -> tuple[str, list[sqlite3.Row], bool, int | None, bool]:
+    """Render blocks to budget; return (text, shown, truncated, next_seq, clipped)."""
+
+    def escaped_len(text: str) -> int:
+        return len(json.dumps(text, ensure_ascii=False).encode("utf-8")) - 2
+
+    def clip_line(line: str, budget: int) -> str:
+        limit = budget
+        while True:
+            clipped, _omitted = clip_tool_text(
+                line,
+                limit_bytes=max(1, limit),
+                hint="Ask for a narrower range.",
+            )
+            size = escaped_len(clipped)
+            if size <= budget or limit <= 1:
+                return clipped
+            limit = max(1, limit - (size - budget) - 1)
+
+    out: list[str] = []
+    shown: list[sqlite3.Row] = []
+    used = 0
+    used_bytes = 0
+    truncated = False
+    next_seq: int | None = None
+    clip_consumed = False
+    last_marker = None
+    for index, b in enumerate(blocks):
+        marker = loc_label([b])
+        line = ("## " if b["kind"] == "heading" else "") + b["text"]
+        if marker and marker != last_marker:
+            line = f"[{marker}] {line}"
+            last_marker = marker
+        line_bytes = escaped_len(line) + (4 if out else 0)
+        if (
+            used + estimate_tokens(line) > max_tokens
+            or used_bytes + line_bytes > max_bytes
+        ):
+            truncated = True
+            if not shown:
+                budget = min(max_bytes, max(512, max_tokens * 4))
+                clipped = clip_line(line, budget)
+                out.append(clipped)
+                shown.append(b)
+                clip_consumed = clipped != line
+                next_seq = blocks[index + 1]["seq"] if index + 1 < len(blocks) else None
+            else:
+                next_seq = b["seq"]
+            break
+        used += estimate_tokens(line)
+        used_bytes += line_bytes
+        out.append(line)
+        shown.append(b)
+    return "\n\n".join(out), shown, truncated, next_seq, clip_consumed
+
+
 def format_blocks(
     blocks: list[sqlite3.Row],
     max_tokens: int,
@@ -542,47 +1425,46 @@ def format_blocks(
     page). A first block that alone exceeds the budget is clip-consumed
     (its tail is lost) so paging always makes progress.
     """
-    out: list[str] = []
-    shown: list[sqlite3.Row] = []
-    used = 0
-    used_bytes = 0
-    truncated = False
-    next_seq: int | None = None
-    last_marker = None
-    for index, b in enumerate(blocks):
-        marker = loc_label([b])
-        line = ("## " if b["kind"] == "heading" else "") + b["text"]
-        if marker and marker != last_marker:
-            line = f"[{marker}] {line}"
-            last_marker = marker
-        line_bytes = len(line.encode("utf-8")) + (2 if out else 0)
-        if (
-            used + estimate_tokens(line) > max_tokens
-            or used_bytes + line_bytes > max_bytes
-        ):
-            truncated = True
-            if not shown:
-                budget = min(max_bytes, max(512, max_tokens * 4))
-                clipped, _omitted = clip_tool_text(
-                    line,
-                    limit_bytes=budget,
-                    hint="Ask for a narrower range.",
-                )
-                out.append(clipped)
-                shown.append(b)
-                next_seq = blocks[index + 1]["seq"] if index + 1 < len(blocks) else None
-            else:
-                next_seq = b["seq"]
-            break
-        used += estimate_tokens(line)
-        used_bytes += line_bytes
-        out.append(line)
-        shown.append(b)
-    return "\n\n".join(out), shown, truncated, next_seq
+    text, shown, truncated, next_seq, _clip_consumed = _format_blocks(
+        blocks, max_tokens, max_bytes=max_bytes
+    )
+    return text, shown, truncated, next_seq
 
 
 def is_toc(loc: str) -> bool:
     return (loc or "").strip().casefold() == "toc"
+
+
+def _section_location(sections: tuple[Section, ...], section: Section) -> str:
+    fallback = (
+        f"seq:{section.first_seq}"
+        if section.first_seq == section.last_seq
+        else f"seq:{section.first_seq}-{section.last_seq}"
+    )
+
+    def resolves_to_section(location: str) -> bool:
+        cleaned = _clean_location(location)
+        if m := SECTION_RE.match(cleaned):
+            name = m.group(1)
+        else:
+            name = cleaned
+        matches = _find_section_matches(sections, name)
+        return len(matches) == 1 and matches[0] == section
+
+    label = section.path or section.title
+    if section.heading_block is not None:
+        heading_loc = loc_label([section.heading_block])
+        if section.heading_block["page_label"]:
+            return heading_loc or fallback
+        if heading_loc and not heading_loc.startswith("seq:"):
+            if resolves_to_section(heading_loc):
+                return heading_loc
+        elif heading_loc and label and resolves_to_section(label):
+            return label
+        return fallback
+    if label and resolves_to_section(label):
+        return label
+    return fallback
 
 
 def outline(
@@ -592,30 +1474,24 @@ def outline(
     *,
     max_bytes: int = MAX_TOOL_OUTPUT_BYTES,
 ) -> dict[str, Any]:
-    """A bounded outline of the source's headings."""
+    """A bounded outline of the source's sections."""
     source = store.source(source_ref)
     if source is None:
         return {"error": f"No source matches {source_ref!r}."}
-    rows = store.conn.execute(
-        "SELECT * FROM blocks WHERE source_id=? AND kind='heading' ORDER BY seq",
-        (source["id"],),
-    ).fetchall()
+    sections = _source_sections(store, source["id"])
     all_headings: list[dict[str, Any]] = []
-    for row in rows:
-        path = row["heading_path"] or ""
-        title = row["text"] or ""
-        if path:
-            level = path.count(" > ") + 1 - title.count(" > ")
-        else:
-            level = 1
-        all_headings.append(
-            {
-                "level": max(1, level),
-                "title": title,
-                "location": loc_label([row]) or f"seq:{row['seq']}",
-                "seq": row["seq"],
-            }
-        )
+    for section in sections:
+        entry: dict[str, Any] = {
+            "level": section.level,
+            "title": section.title,
+            "location": _section_location(sections, section),
+            "seq": section.first_seq,
+        }
+        if section.para_count:
+            entry["paragraphs"] = section.para_count
+            if section.first_para is not None and section.last_para is not None:
+                entry["para_range"] = f"{section.first_para}-{section.last_para}"
+        all_headings.append(entry)
 
     selected: list[dict[str, Any]] = []
     lines: list[str] = []
@@ -627,39 +1503,33 @@ def outline(
                 f"{'  ' * (heading['level'] - 1)}- "
                 f"{heading['title']} ({heading['location']})"
             )
-            entry = {key: heading[key] for key in ("level", "title", "location", "seq")}
-            entry_bytes = len(json.dumps(entry, ensure_ascii=False).encode("utf-8")) + 2
+            entry_json = json.dumps(heading, ensure_ascii=False)
+            entry_bytes = len(entry_json.encode("utf-8")) + 2
+            entry_tokens = max(estimate_tokens(line), estimate_tokens(entry_json))
             if (
-                used + estimate_tokens(line) > max_tokens
+                used + entry_tokens > max_tokens
                 # -2,000 pop/envelope headroom, -500 for the other result fields
                 or used_bytes + entry_bytes > max_bytes - 2_500
             ):
                 break
             selected.append(heading)
             lines.append(line)
-            used += estimate_tokens(line)
+            used += entry_tokens
             used_bytes += entry_bytes
         if len(selected) < len([h for h in all_headings if h["level"] <= level]):
             break
 
     selected.sort(key=lambda h: h["seq"])
-    headings = [
-        {key: heading[key] for key in ("level", "title", "location", "seq")}
-        for heading in selected
-    ]
     truncated = len(selected) < len(all_headings)
     result: dict[str, Any] = {
         "source_id": source["id"],
         "cite_key": source["cite_key"],
         "title": source["title"],
         "range": "toc",
-        "headings": headings,
+        "headings": selected,
         "total_headings": len(all_headings),
         "truncated": truncated,
     }
-    # `headings` already carries every selected heading; a rendered `text`
-    # duplicate would only repeat it. Keep `text` only where it is the
-    # sole explanation (nothing selected / no headings at all).
     if not selected and all_headings:
         result["text"] = (
             "The outline is too large to show. Ask for a specific chapter or "
@@ -705,11 +1575,145 @@ def outline(
     return result
 
 
+def _clip_field(value: str, limit: int = 300) -> str:
+    return clamp_bytes(value, limit)
+
+
+def _coverage_for(
+    *,
+    requested: str,
+    match: LocationMatch,
+    shown: list[sqlite3.Row | dict[str, Any]],
+    truncated: bool,
+) -> dict[str, Any]:
+    coverage: dict[str, Any] = {
+        "mode": "location",
+        "section": _clip_field(match.section),
+        "requested": _clip_field(requested),
+        "truncated": bool(truncated),
+        "clamped": bool(match.clamped),
+    }
+    para_blocks = [block for block in shown if block["para"] is not None]
+    if para_blocks:
+        chapters = {block["chapter"] for block in para_blocks}
+        if len(chapters) == 1:
+            paras = [int(block["para"]) for block in para_blocks]
+            coverage.update(start_para=min(paras), end_para=max(paras))
+            scope = match.scope_span
+            total_known = match.total_paras is not None and scope is not None
+            within_section = total_known and all(
+                scope[0] <= int(block["seq"]) <= scope[1] for block in para_blocks
+            )
+            if total_known and within_section:
+                coverage["total_paras"] = match.total_paras
+    pages = [str(block["page_label"]) for block in shown if block["page_label"]]
+    if pages:
+        coverage.update(start_page=pages[0], end_page=pages[-1])
+    return coverage
+
+
+def _safe_citation(source: Any, where: str) -> str:
+    full = citation(source, where)
+    if len(full.encode("utf-8")) <= 300:
+        return full
+    return clamp_bytes(full, 300, suffix="]")
+
+
+def read_from_match(
+    store: Store,
+    source: Any,
+    match: LocationMatch,
+    *,
+    requested: str,
+    radius: int = 0,
+    max_tokens: int = 8000,
+    max_bytes: int = MAX_TOOL_OUTPUT_BYTES,
+) -> tuple[dict[str, Any], ReadMeta]:
+    if match.span is None:
+        return {
+            "error": _location_error(
+                store, str(source["cite_key"] or source["id"]), source, requested, match
+            )
+        }, ReadMeta()
+    first, last = match.span
+    if radius > 0:
+        first, last = widen(store, source["id"], first, last, radius=radius)
+    blocks = store.blocks(source["id"], first, last)
+    text_bytes = max_bytes - LOCATION_RESULT_RESERVE_BYTES
+    text, shown, truncated, next_seq, clip_consumed = _format_blocks(
+        blocks, max_tokens, max_bytes=text_bytes
+    )
+    coverage = _coverage_for(
+        requested=requested, match=match, shown=shown, truncated=truncated
+    )
+    result: dict[str, Any] = {
+        "citation": _safe_citation(source, loc_label(shown)),
+        "source_id": source["id"],
+        "title": clamp_bytes(str(source["title"] or ""), 200, " [...]"),
+        "range": f"seq:{blocks[0]['seq']}-{shown[-1]['seq']}" if shown else "",
+        "coverage": coverage,
+        "truncated": truncated,
+        "text": text,
+    }
+    notices: list[str] = []
+    if match.notice:
+        notices.append(clamp_bytes(str(match.notice), 800, " [...]"))
+    if truncated:
+        label = str(coverage.get("section") or "")
+        if coverage.get("start_para") is not None:
+            part = f"paras {coverage['start_para']}-{coverage['end_para']}"
+            if coverage.get("total_paras") is not None:
+                part += f" of {coverage['total_paras']}"
+            span_text = f"{label}, {part}" if label else part
+        elif coverage.get("start_page") is not None:
+            part = f"pages {coverage['start_page']}-{coverage['end_page']}"
+            span_text = f"{label}, {part}" if label else part
+        else:
+            span_text = label or str(coverage.get("requested") or "")
+        if next_seq is not None:
+            tail = "see next/resume_at."
+        else:
+            tail = "the remaining text was clipped and has no continuation."
+        notices.append(f"Read only {span_text}; {tail}")
+    if notices:
+        result["notice"] = clamp_bytes(" ".join(notices), 1_500, " [...]")
+    if truncated and next_seq is not None:
+        resume_at = f"seq:{next_seq}-{blocks[-1]['seq']}"
+        result["resume_at"] = resume_at
+        result["next"] = next_call(
+            "read_location",
+            source=str(source["cite_key"] or source["id"]),
+            location=resume_at,
+            radius=0,
+            max_tokens=max_tokens,
+            fallback=f"Call read_location with location={resume_at}, radius=0.",
+        )
+    size = len(json.dumps(result, ensure_ascii=False).encode("utf-8"))
+    if size > max_bytes:
+        log.warning(
+            "read_location result for %s is %s bytes, above %s budget",
+            source["cite_key"],
+            size,
+            max_bytes,
+        )
+    # A clip-consumed first block has hidden text that was not supplied to the
+    # reading model, so exclude it from the raw evidence parts.
+    evidence_blocks = shown[1:] if clip_consumed else shown
+    evidence_parts = tuple(str(block["text"]) for block in evidence_blocks)
+    shown_span = (int(shown[0]["seq"]), int(shown[-1]["seq"])) if shown else None
+    return result, ReadMeta(
+        resume_seq=next_seq if truncated else None,
+        evidence_parts=evidence_parts,
+        shown_span=shown_span,
+        clip_consumed_first_block=clip_consumed,
+    )
+
+
 def read_location(
     store: Store,
     source_ref: str | int,
     loc: str,
-    radius: int = 2,
+    radius: int = 0,
     max_tokens: int = 8000,
     *,
     max_bytes: int = MAX_TOOL_OUTPUT_BYTES,
@@ -724,60 +1728,14 @@ def read_location(
             max_tokens=min(max_tokens, MAX_TOOL_OUTPUT_TOKENS),
             max_bytes=max_bytes,
         )
-    span = resolve_location(store, source["id"], loc)
-    if span is None:
-        headings = outline(store, source_ref, max_tokens=MAX_TOOL_OUTPUT_TOKENS).get(
-            "headings", []
-        )[:5]
-        examples = ", ".join(f"{h['title']!r} ({h['location']})" for h in headings)
-        hint = (
-            f"Couldn't find location {loc!r} in {source['cite_key']}. "
-            "Use a page, paragraph, chapter, seq: number or heading title; "
-            "'toc' lists them with their locations."
-        )
-        if examples:
-            hint += f" Some headings: {examples}."
-        return {"error": hint}
-    # Resuming a seq: range at radius 0 must not widen: widen() expands a
-    # bare seq: to its whole PDF page, which would repeat the same text.
-    if radius == 0 and (loc or "").strip().startswith("seq:"):
-        first, last = span
-    else:
-        first, last = widen(store, source["id"], *span, radius=radius)
-    blocks = store.blocks(source["id"], first, last)
-    max_tokens = min(max_tokens, MAX_TOOL_OUTPUT_TOKENS)
-    # Reserve room for citation/title/range/resume_at/next plus the
-    # ToolResult envelope, so no post-hoc clipping is ever needed (which
-    # would corrupt the cursor: next_seq is computed from shown blocks).
-    text_bytes = max_bytes - 3_500
-    text, shown, truncated, next_seq = format_blocks(
-        blocks, max_tokens, max_bytes=text_bytes
+    match = locate(store, source["id"], loc)
+    result, _meta = read_from_match(
+        store,
+        source,
+        match,
+        requested=loc,
+        radius=radius,
+        max_tokens=max_tokens,
+        max_bytes=max_bytes,
     )
-    result: dict[str, Any] = {
-        "citation": citation(source, loc_label(shown))[:300],
-        "source_id": source["id"],
-        "title": str(source["title"] or "")[:200],
-        "range": f"seq:{blocks[0]['seq']}-{shown[-1]['seq']}" if shown else "",
-        "truncated": truncated,
-        "text": text,
-    }
-    if truncated and next_seq is not None:
-        resume_at = f"seq:{next_seq}-{blocks[-1]['seq']}"
-        result["resume_at"] = resume_at
-        result["next"] = next_call(
-            "read_location",
-            source=str(source["cite_key"] or source_ref),
-            location=resume_at,
-            radius=0,
-            max_tokens=max_tokens,
-            fallback=f"Call read_location with location={resume_at}, radius=0.",
-        )
-    size = len(json.dumps(result, ensure_ascii=False).encode("utf-8"))
-    if size > max_bytes:
-        log.warning(
-            "read_location result for %s is %s bytes, above %s budget",
-            source["cite_key"],
-            size,
-            max_bytes,
-        )
     return result

@@ -1119,6 +1119,10 @@ def test_read_location_defaults_and_toc_tokens(project, monkeypatch):
     server = make_server(project)
     tool = next(t for t in anyio.run(server.list_tools) if t.name == "read_location")
     assert tool.input_schema["properties"]["max_tokens"]["default"] == 2500
+    assert tool.input_schema["properties"]["radius"]["default"] == 0
+    deep_tool = next(t for t in anyio.run(server.list_tools) if t.name == "deep_read")
+    assert deep_tool.input_schema["properties"]["passage_only"]["default"] is False
+    assert deep_tool.input_schema["properties"]["max_passages"]["default"] == 0
     seen = {}
 
     def fake_read(store_, source, location, radius, tokens, **kwargs):
@@ -1563,3 +1567,68 @@ def test_read_history_last_resort_skip_never_points_the_agent_at_the_cli(
     warnings = " ".join(env.get("warnings") or [])
     assert "Turn 7" in warnings and "skipped" in warnings
     assert "rai history show" not in warnings
+
+
+def test_read_location_notice_is_promoted_to_warnings(project, monkeypatch):
+    server = make_server(project)
+
+    def fake_read(store_, source, location, radius, tokens, **kwargs):
+        return {
+            "text": "x",
+            "truncated": False,
+            "coverage": {"mode": "location", "clamped": True},
+            "notice": "Requested range clamped.",
+        }
+
+    from .test_deep_read import _ingest_sample
+
+    _ingest_sample(project)
+    monkeypatch.setattr(server_module, "_read_location", fake_read)
+    env = payload(call(server, "read_location", source="writer2024", location="para 1"))
+    assert any("clamped" in w for w in env["warnings"])
+
+
+def test_read_location_truncated_notice_is_promoted_and_bounded(project, monkeypatch):
+    server = make_server(project)
+
+    def fake_read(store_, source, location, radius, tokens, **kwargs):
+        return {
+            "text": "x",
+            "truncated": True,
+            "coverage": {"mode": "location", "truncated": True},
+            "notice": "Read only Chapter 1, paras 1-20 of 50; see next/resume_at.",
+        }
+
+    from .test_deep_read import _ingest_sample
+
+    _ingest_sample(project)
+    monkeypatch.setattr(server_module, "_read_location", fake_read)
+    env = payload(
+        call(server, "read_location", source="writer2024", location="Chapter 1")
+    )
+    assert env["data"]["notice"].startswith("Read only")
+    assert any("Read only" in w for w in env["warnings"])
+    assert len(json.dumps(env, ensure_ascii=False).encode("utf-8")) <= AGENT_MAX_BYTES
+
+
+def test_deep_read_tool_description_explains_claim_flags(project):
+    server = make_server(project)
+    tools = anyio.run(server.list_tools)
+    desc = next(t for t in tools if t.name == "deep_read").description
+    assert "location_resolves" in desc
+    assert "evidence_verified" in desc
+    assert "verified=True" in desc
+    assert "ignoring" in desc and "case" in desc and "whitespace" in desc
+
+
+def test_read_location_tool_description_explains_coverage_and_conditions(project):
+    server = make_server(project)
+    tools = anyio.run(server.list_tools)
+    desc = " ".join(
+        next(t for t in tools if t.name == "read_location").description.split()
+    )
+    assert "radius=0" in desc
+    assert "coverage" in desc and "total_paras" in desc
+    assert "remains within the resolved section" in desc
+    assert "when a next range exists" in desc
+    assert "clip-consumed" in desc

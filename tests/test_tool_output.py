@@ -216,3 +216,12 @@ def test_slice_page_takes_one_character_when_nothing_fits():
 def test_slice_page_past_the_end_is_empty():
     assert slice_page("abc", 10, 5) == ("", 3)
     assert slice_page("abc", -4, 100) == ("abc", 3)
+
+
+def test_clamp_bytes_respects_limit_and_oversized_suffix():
+    from rai.output import clamp_bytes
+
+    assert clamp_bytes("abc", 10) == "abc"
+    assert clamp_bytes("a" * 20, 10, " [...]") == "a" * 4 + " [...]"
+    assert len(clamp_bytes("a" * 20, 5, "long-suffix").encode()) <= 5
+    assert len(clamp_bytes("漢" * 20, 10).encode("utf-8")) <= 10

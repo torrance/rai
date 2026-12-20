@@ -25,6 +25,19 @@ AGENT_MAX_BYTES = 20_000
 AGENT_MAX_TOKENS = 4_000
 
 
+def clamp_bytes(value: str, limit_bytes: int, suffix: str = "") -> str:
+    """Clamp ``value`` to at most ``limit_bytes`` UTF-8 bytes, including suffix."""
+    raw = value.encode("utf-8")
+    if len(raw) <= limit_bytes:
+        return value
+    suffix_bytes = suffix.encode("utf-8")
+    if len(suffix_bytes) >= limit_bytes:
+        return suffix_bytes[:limit_bytes].decode("utf-8", errors="ignore")
+    budget = limit_bytes - len(suffix_bytes)
+    prefix = raw[:budget].decode("utf-8", errors="ignore").rstrip()
+    return prefix + suffix
+
+
 def clip_tool_text(
     text: str,
     *,

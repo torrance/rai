@@ -26,6 +26,7 @@ EXPECTED_PROMPTS = {
     "corpus_theme",
     "corpus_map",
     "deep_read",
+    "deep_read_passages",
     "history_digest",
 }
 
@@ -34,7 +35,7 @@ def test_every_artefact_prompt_exists_and_none_is_forgotten():
     named = {name for names in llm.ARTEFACT_PROMPTS.values() for name in names}
     assert named <= EXPECTED_PROMPTS
     # Prompts no stored artefact is built from: editing them invalidates nothing.
-    assert EXPECTED_PROMPTS - named == {"deep_read"}
+    assert EXPECTED_PROMPTS - named == {"deep_read", "deep_read_passages"}
 
 
 def test_prompt_version_depends_only_on_the_named_prompts(tmp_path, monkeypatch):
@@ -227,7 +228,7 @@ def test_prompt_glossaries_only_name_things_the_stage_handles():
         "[models]",
         "ruiz2021platform",
     )
-    stages = ("deep_read", "corpus_map", "corpus_theme")
+    stages = ("deep_read", "deep_read_passages", "corpus_map", "corpus_theme")
     for name in stages:
         text = (PROMPT_DIR / f"{name}.md").read_text(encoding="utf-8")
         for word in internal:
@@ -244,3 +245,10 @@ def test_an_artefact_is_current_only_at_its_exact_prompt_version(monkeypatch):
     monkeypatch.setattr(llm, "PROMPT_VERSION", "99")
     assert not llm.prompt_current(version, "unit")
     assert llm.prompt_current(llm.artefact_prompt_version("unit"), "unit")
+
+
+def test_card_unit_prompts_only_advertise_single_block_markers():
+    for name in ("card_unit", "card_unit_primary"):
+        text = (PROMPT_DIR / f"{name}.md").read_text(encoding="utf-8")
+        assert "seq:N" in text and "seq:12" in text
+        assert "seq:A-B" not in text and "seq:12-15" not in text
