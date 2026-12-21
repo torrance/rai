@@ -7,6 +7,7 @@ import os
 import re
 import shutil
 import subprocess
+from functools import wraps
 from pathlib import Path
 from typing import Annotated
 
@@ -32,6 +33,12 @@ from .history import IngestReport
 from .history_digest import DEFAULT_MAX_DIGESTS
 from .logs import setup_logging
 from .notes import read_notes
+from .progress import (
+    Output,
+)
+from .progress import (
+    step as progress_step,
+)
 from .providers import Provider, ProviderError, provider_for
 from .render import render, sync_project, template_values
 
@@ -79,8 +86,18 @@ def _project() -> Project:
     return project
 
 
-def say(message: str) -> None:
-    typer.echo(message)
+say = Output(typer.echo)
+
+
+def with_progress(fn):
+    """Run a pipeline command with a quiet-period progress heartbeat."""
+
+    @wraps(fn)
+    def wrapped(*args, **kwargs):
+        with say.progress():
+            return fn(*args, **kwargs)
+
+    return wrapped
 
 
 OPENCODE_INSTALL = (
@@ -445,6 +462,7 @@ def show_config() -> None:
 
 # ingest ----------------------------------------------------------------------
 @app.command()
+@with_progress
 def reembed() -> None:
     """Recompute all vectors after changing the embedding model or its dimensions."""
     from .reembed import reembed as do_reembed
@@ -462,6 +480,7 @@ def reembed() -> None:
 
 
 @app.command()
+@with_progress
 def ingest(
     tag: Annotated[
         list[str] | None,
@@ -518,14 +537,11 @@ def _print_report(report, dry_run: bool) -> None:  # noqa: ANN001
         for line in report.planned:
             say(f"  {line}")
         return
-    for label, items in (
-        ("added", report.added),
-        ("updated", report.updated),
-        ("removed", report.removed),
-    ):
-        if items:
-            say(f"{label}: {', '.join(items)}")
-    say(f"unchanged: {len(report.unchanged)}")
+    say(
+        f"  Ingest summary: {len(report.added)} added, "
+        f"{len(report.updated)} updated, {len(report.removed)} removed, "
+        f"{len(report.unchanged)} unchanged, {len(report.skipped)} skipped."
+    )
     for old, new in report.renamed:
         say(f"citation key changed in Zotero: {old} -> {new} (card and note moved)")
     if report.generated_keys:
@@ -548,6 +564,8 @@ def _print_report(report, dry_run: bool) -> None:  # noqa: ANN001
         typer.secho(f"skipped {key}: {why}", fg="yellow")
     for key, status, detail in report.flagged:
         typer.secho(f"flagged {key} [{status}]: {detail}", fg="yellow")
+    for problem in report.annotation_problems:
+        typer.secho(f"annotation warning: {problem}", fg="yellow")
     if report.metadata_only:
         keys = report.metadata_only[:10]
         more = ", …" if len(report.metadata_only) > len(keys) else ""
@@ -762,6 +780,7 @@ def check(
 
 # notes -----------------------------------------------------------------------
 @app.command()
+@with_progress
 def cards(
     cite_keys: Annotated[
         list[str] | None, typer.Argument(help="Specific sources")
@@ -779,8 +798,8 @@ def cards(
     from .cards import (
         CARD_MODEL_CHANGED_REASON,
         PROJECT_NOTE_MODEL_CHANGED_REASON,
-        build_card,
-        build_project_note,
+        build_cards,
+        build_project_notes,
         card_diff,
         card_json_path,
         has_card,
@@ -788,6 +807,7 @@ def cards(
         partition_model_only,
         stale_card_details,
         stale_project_note_details,
+        unique_sources,
     )
     from .store import Store
 
@@ -811,9 +831,8 @@ def cards(
             )
             targets = [s for s, _ in rebuild]
             deferred_notes = len(deferred)
-        for source in targets:
-            say(f"{source['cite_key']}: project note")
-            build_project_note(project, store, source, say=say)
+        if targets:
+            build_project_notes(project, store, targets, say=say)
         say(f"{len(targets)} project note(s) refreshed.")
         if deferred_notes:
             typer.secho(
@@ -837,18 +856,20 @@ def cards(
         deferred_cards = len(deferred)
     for source in [s for s in targets if not has_card(s)]:
         say(no_card_message(str(source["cite_key"]), source))
-    targets = [s for s in targets if has_card(s)]
-    for n, source in enumerate(targets, start=1):
-        say(f"[{n}/{len(targets)}] {source['cite_key']}")
-        build_card(project, store, source, say=say)
+    targets = unique_sources(s for s in targets if has_card(s))
+    if targets:
+        build_cards(project, store, targets, say=say)
+        build_project_notes(project, store, targets, say=say)
     note_details = stale_project_note_details(project, store)
     if not all_sources:
         note_details, deferred = partition_model_only(
             note_details, PROJECT_NOTE_MODEL_CHANGED_REASON
         )
         deferred_notes = len(deferred)
-    for source, _reasons in note_details:
-        build_project_note(project, store, source, say=say)
+    if note_details:
+        build_project_notes(
+            project, store, [source for source, _ in note_details], say=say
+        )
     say(f"{len(targets)} card(s) built.")
     if deferred_cards or deferred_notes:
         parts = []
@@ -866,6 +887,7 @@ def cards(
 
 
 @app.command(name="map")
+@with_progress
 def corpus_map(
     rebuild: Annotated[bool, typer.Option(help="Rewrite every theme")] = False,
 ) -> None:
@@ -882,6 +904,7 @@ def corpus_map(
 
 
 @app.command()
+@with_progress
 def manuscript(
     file: Annotated[Path | None, typer.Argument(help="One draft file")] = None,
 ) -> None:
@@ -939,6 +962,7 @@ def brief(
 
 
 @app.command()
+@with_progress
 def refresh(
     ingest_sources: Annotated[
         bool, typer.Option("--ingest/--no-ingest", help="Ingest first")
@@ -969,8 +993,8 @@ def refresh(
     from .cards import (
         CARD_MODEL_CHANGED_REASON,
         PROJECT_NOTE_MODEL_CHANGED_REASON,
-        build_card,
-        build_project_note,
+        build_cards,
+        build_project_notes,
         partition_model_only,
         remove_cards_without_a_card,
         stale_card_details,
@@ -1038,9 +1062,9 @@ def refresh(
         )
         deferred_cards = len(deferred)
     stale = [source for source, _ in card_details]
-    for n, source in enumerate(stale, start=1):
-        say(f"card [{n}/{len(stale)}] {source['cite_key']}")
-        build_card(project, store, source, say=say)
+    if stale:
+        build_cards(project, store, stale, say=say)
+        build_project_notes(project, store, stale, say=say)
     note_details = stale_project_note_details(project, store)
     deferred_notes = 0
     if defer:
@@ -1049,15 +1073,16 @@ def refresh(
         )
         deferred_notes = len(deferred)
     built_notes = [source for source, _ in note_details]
-    for source in built_notes:
-        say(f"project note {source['cite_key']}")
-        build_project_note(project, store, source, say=say)
+    if built_notes:
+        build_project_notes(project, store, built_notes, say=say)
     corpus_inputs_present = bool(map_hashes(project, store))
     corpus_missing = (
         corpus_inputs_present and not (project.corpus_dir / "map.json").exists()
     )
     store.close()
+    say.section("Rendering the reading list...")
     render_reading_list(project)
+    progress_step(say, 1, 1, "reading list updated")
     after = {
         candidate["id"]: candidate["in_library"]
         for candidate in with_library_status(
@@ -1071,6 +1096,7 @@ def refresh(
     )
     for cid in new_ids:
         say(f"{cid} is now in your library as {after[cid]}")
+    say.status("checking library state")
     snapshot = compute(project)
     corpus_deferred = False
     # Defer the corpus map only when its sole reason is the summarising
@@ -1093,12 +1119,14 @@ def refresh(
             corpus_deferred = True
         else:
             build_map(project, say=say)
-    build_brief(project)
     from .history_digest import run_background
 
-    result = run_background(project, defer_model_only=defer)
+    result = run_background(project, defer_model_only=defer, say=say)
     if result.get("skipped"):
         say(str(result["skipped"]))
+        say.section("Rebuilding the briefing...")
+        build_brief(project)
+        progress_step(say, 1, 1, "briefing rebuilt")
     elif result["digested"]:
         say(f"Wrote {result['digested']} history digest(s).")
     deferred_digests = 0 if result.get("skipped") else result.get("deferred", 0)
@@ -1182,6 +1210,7 @@ def history_sync(
 
 
 @history_app.command("digest")
+@with_progress
 def history_digest(
     max_digests: Annotated[
         int,
@@ -1242,6 +1271,7 @@ def history_digest(
         max_digests=max_digests,
         quiet=quiet,
         defer_model_only=not all_stale,
+        say=say,
     )
     if result.get("skipped"):
         say(str(result["skipped"]))

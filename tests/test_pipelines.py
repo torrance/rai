@@ -162,13 +162,9 @@ def test_card_drops_bad_locations_and_quotes(project, scripted):
     assert "impossible location in the combine step" not in text
     assert "hallucinated in the combine step" not in text
     assert "Bogus part" not in text
+    assert any("[1/1] writer2024: card built" in message for message in messages)
     assert any(
-        re.search(
-            r"unit \d+/\d+: \d+ locations verified, \d+ dropped "
-            r"\(\d+\.\ds model\+check: model \d+\.\ds, check \d+\.\d\ds\)",
-            message,
-        )
-        for message in messages
+        "[1/1] writer2024: project note built" in message for message in messages
     )
     unit = store.conn.execute("SELECT output_json FROM units").fetchone()[0]
     assert "Bogus" not in unit and "not in the source at all" not in unit
@@ -349,17 +345,9 @@ def test_unit_reads_run_concurrently_but_the_card_keeps_unit_order(
     assert summaries == ["unit 1", "unit 2", "unit 3"]
     assert len(set(threads)) == 3
     assert checked_units == ["U3", "U2", "U1"]
-    starts = [m for m in messages if "reading unit" in m]
-    results = [m for m in messages if "locations verified" in m]
-    assert [re.search(r"reading unit (\d+)/", m).group(1) for m in starts] == [
-        "1",
-        "2",
-        "3",
-    ]
-    assert [re.search(r"unit (\d+)/", m).group(1) for m in results] == ["3", "2", "1"]
-    first_result = messages.index(results[0])
-    assert messages.index(starts[-1]) < first_result
-    assert not any("reading unit" in m for m in messages[first_result:])
+    assert not any("reading unit" in m for m in messages)
+    assert "Rebuilding 1 card" in messages[0]
+    assert any("[1/1] writer2024: card built" in m for m in messages)
     rows = store.conn.execute(
         "SELECT output_json FROM units WHERE source_id=? ORDER BY unit_no",
         (source["id"],),
@@ -559,6 +547,416 @@ def test_finished_unit_reads_are_cached_when_another_unit_fails(
     monkeypatch.setattr(cards, "chat_json", working)
     cards.build_card(project, store, source, say=lambda _: None)
     assert calls == [2]
+    store.close()
+
+
+def _ingest_named_sources(project, *keys):
+    project.project_md.write_text("# T\n\n## Open questions\n- Is it flexible?\n")
+    for key in keys:
+        title = key.removesuffix("2024").capitalize()
+        (project.sources_local_dir / f"{key}.md").write_text(SAMPLE)
+        (project.sources_local_dir / f"{key}.md.yaml").write_text(
+            f"cite_key: {key}\ntitle: {title}\n"
+        )
+    ingest_local(project, say=lambda _: None)
+    store = Store(project)
+    return store, [store.source(key) for key in keys]
+
+
+def _batch_chat(
+    *,
+    unit_chat=None,
+    combine_chat=None,
+):
+    def chat(project, system, user, schema, retries=1, *, stage=""):
+        props = schema["properties"]
+        if "summary" in props and "claims" in props:
+            if unit_chat is not None:
+                return unit_chat(project, system, user)
+            return _unit_output(1)
+        if "thesis" in props:
+            if combine_chat is not None:
+                return combine_chat(project, system, user)
+            return _combined_card()
+        raise AssertionError(f"unexpected schema {list(props)}")
+
+    return chat
+
+
+def test_build_cards_reads_units_across_cards_concurrently(
+    project, fake_ollama, monkeypatch
+):
+    store, sources = _ingest_named_sources(project, "alpha2024", "beta2024")
+    project.limits.unit_read_workers = 2
+    monkeypatch.setattr(cards, "_index_card", lambda *args, **kwargs: None)
+    barrier = threading.Barrier(2, timeout=5)
+    active = peak = 0
+    lock = threading.Lock()
+
+    def unit_chat(_project, _system, _user):
+        nonlocal active, peak
+        with lock:
+            active += 1
+            peak = max(peak, active)
+        try:
+            barrier.wait()
+        finally:
+            with lock:
+                active -= 1
+        return _unit_output(1)
+
+    monkeypatch.setattr(cards, "chat_json", _batch_chat(unit_chat=unit_chat))
+    paths = cards.build_cards(project, store, sources, say=lambda _: None)
+    assert len(paths) == 2
+    assert all(path.exists() for path in paths)
+    assert peak == 2
+    store.close()
+
+
+def test_build_cards_combines_cards_concurrently(project, fake_ollama, monkeypatch):
+    store, sources = _ingest_named_sources(project, "alpha2024", "beta2024")
+    project.limits.unit_read_workers = 2
+    monkeypatch.setattr(cards, "_index_card", lambda *args, **kwargs: None)
+    barrier = threading.Barrier(2, timeout=5)
+    active = peak = 0
+    lock = threading.Lock()
+    status_threads: list[threading.Thread] = []
+
+    class TrackingSay:
+        def __call__(self, _message: str) -> None:
+            pass
+
+        def section(self, _message: str) -> None:
+            pass
+
+        def item(self, _message: str) -> None:
+            pass
+
+        def status(self, _message: str) -> None:
+            status_threads.append(threading.current_thread())
+
+    def combine_chat(_project, _system, _user):
+        nonlocal active, peak
+        with lock:
+            active += 1
+            peak = max(peak, active)
+        try:
+            barrier.wait()
+        finally:
+            with lock:
+                active -= 1
+        return _combined_card()
+
+    monkeypatch.setattr(cards, "chat_json", _batch_chat(combine_chat=combine_chat))
+    paths = cards.build_cards(project, store, sources, say=TrackingSay())
+    assert len(paths) == 2
+    assert peak == 2
+    assert status_threads
+    assert all(thread is threading.main_thread() for thread in status_threads)
+    store.close()
+
+
+def test_batch_unit_failure_keeps_completed_units_and_drops_cards(
+    project, fake_ollama, monkeypatch
+):
+    store, sources = _ingest_named_sources(project, "alpha2024", "beta2024")
+    project.limits.unit_read_workers = 2
+    monkeypatch.setattr(cards, "_index_card", lambda *args, **kwargs: None)
+
+    def failing(_project, _system, user):
+        if "Beta" in user:
+            raise RuntimeError("model failed")
+        return _unit_output(1)
+
+    monkeypatch.setattr(cards, "chat_json", _batch_chat(unit_chat=failing))
+    with pytest.raises(RuntimeError, match="model failed") as err:
+        cards.build_cards(project, store, sources, say=lambda _: None)
+    notes = getattr(err.value, "__notes__", [])
+    assert any("while reading beta2024 unit 1/1" in note for note in notes)
+    rows = store.conn.execute("SELECT source_id FROM units").fetchall()
+    assert [int(row[0]) for row in rows] == [int(sources[0]["id"])]
+    assert not cards.card_path(project, "alpha2024").exists()
+    assert not cards.card_path(project, "beta2024").exists()
+
+    # A rerun reuses Alpha's completed unit and only reads Beta.
+    unit_calls: list[str] = []
+
+    def working(_project, _system, user):
+        unit_calls.append("Beta" if "Beta" in user else "Alpha")
+        return _unit_output(1)
+
+    monkeypatch.setattr(cards, "chat_json", _batch_chat(unit_chat=working))
+    cards.build_cards(project, store, sources, say=lambda _: None)
+    assert unit_calls == ["Beta"]
+    assert cards.card_path(project, "alpha2024").exists()
+    assert cards.card_path(project, "beta2024").exists()
+    store.close()
+
+
+def test_batch_combine_failure_keeps_completed_card(project, fake_ollama, monkeypatch):
+    store, sources = _ingest_named_sources(project, "alpha2024", "beta2024")
+    project.limits.unit_read_workers = 2
+    monkeypatch.setattr(cards, "_index_card", lambda *args, **kwargs: None)
+    barrier = threading.Barrier(2, timeout=5)
+
+    def failing(_project, _system, user):
+        barrier.wait()
+        if "Beta" in user:
+            raise RuntimeError("combine failed")
+        return _combined_card()
+
+    monkeypatch.setattr(cards, "chat_json", _batch_chat(combine_chat=failing))
+    with pytest.raises(RuntimeError, match="combine failed") as err:
+        cards.build_cards(project, store, sources, say=lambda _: None)
+    assert any("while combining beta2024" in note for note in err.value.__notes__)
+    assert cards.card_path(project, "alpha2024").exists()
+    assert not cards.card_path(project, "beta2024").exists()
+    store.close()
+
+
+def test_build_cards_deduplicates_sources(project, fake_ollama, monkeypatch):
+    store, sources = _ingest_named_sources(project, "alpha2024")
+    calls = {"unit": 0, "combine": 0}
+
+    def unit_chat(_project, _system, _user):
+        calls["unit"] += 1
+        return _unit_output(1)
+
+    def combine_chat(_project, _system, _user):
+        calls["combine"] += 1
+        return _combined_card()
+
+    monkeypatch.setattr(
+        cards,
+        "chat_json",
+        _batch_chat(unit_chat=unit_chat, combine_chat=combine_chat),
+    )
+    paths = cards.build_cards(
+        project, store, [sources[0], sources[0]], say=lambda _: None
+    )
+    assert len(paths) == 1
+    assert calls == {"unit": 1, "combine": 1}
+    assert len(store.conn.execute("SELECT * FROM units").fetchall()) == 1
+    store.close()
+
+
+def test_build_cards_validates_before_embedding_check(
+    project, fake_ollama, monkeypatch
+):
+    store, sources = _ingest_named_sources(project, "alpha2024")
+    store.set_source_role(sources[0]["key"], "writer_notes")
+    store.conn.commit()
+    source = store.source("alpha2024")
+    called = False
+
+    def boom(*args, **kwargs):
+        nonlocal called
+        called = True
+        raise AssertionError("embedding check should not run")
+
+    monkeypatch.setattr(store, "check_embedding_model", boom)
+    with pytest.raises(ValueError, match="writer's own writing"):
+        cards.build_cards(project, store, [source], say=lambda _: None)
+    assert called is False
+    store.close()
+
+
+def test_batch_store_failure_closes_stage_map(project, fake_ollama, monkeypatch):
+    store, sources = _ingest_named_sources(
+        project, "alpha2024", "beta2024", "gamma2024", "delta2024"
+    )
+    project.limits.unit_read_workers = 1
+    yielded = 0
+    closed = [False]
+
+    def fake_map(_project, _func, items, **kwargs):
+        nonlocal yielded
+        try:
+            for index, _item in enumerate(items):
+                yielded += 1
+                yield index, _unit_output(1)
+        finally:
+            closed[0] = True
+
+    def fail_store(*args, **kwargs):
+        raise RuntimeError("store failed")
+
+    monkeypatch.setattr(cards, "map_model_calls", fake_map)
+    monkeypatch.setattr(cards, "_store_unit", fail_store)
+    with pytest.raises(RuntimeError, match="store failed") as err:
+        cards.build_cards(project, store, sources, say=lambda _: None)
+    assert any("while reading alpha2024 unit 1/1" in n for n in err.value.__notes__)
+    assert yielded == 1
+    assert closed == [True]
+    store.close()
+
+
+def _build_cards_for_notes(project, monkeypatch, *keys):
+    store, sources = _ingest_named_sources(project, *keys)
+    monkeypatch.setattr(cards, "_index_card", lambda *args, **kwargs: None)
+
+    def chat(_project, _system, _user, schema, retries=1, *, stage=""):
+        props = schema["properties"]
+        if "summary" in props and "claims" in props:
+            return _unit_output(1)
+        if "thesis" in props:
+            return _combined_card()
+        raise AssertionError(f"unexpected schema {list(props)}")
+
+    monkeypatch.setattr(cards, "chat_json", chat)
+    cards.build_cards(project, store, sources, say=lambda _: None)
+    return store, sources
+
+
+def test_build_project_notes_relates_cards_concurrently(
+    project, fake_ollama, monkeypatch
+):
+    store, sources = _build_cards_for_notes(
+        project, monkeypatch, "alpha2024", "beta2024"
+    )
+    project.limits.unit_read_workers = 2
+    barrier = threading.Barrier(2, timeout=5)
+    active = peak = 0
+    lock = threading.Lock()
+
+    def chat(_project, _system, _user, schema, retries=1, *, stage=""):
+        nonlocal active, peak
+        assert "relevance" in schema["properties"]
+        with lock:
+            active += 1
+            peak = max(peak, active)
+        try:
+            barrier.wait()
+        finally:
+            with lock:
+                active -= 1
+        return {
+            "relevance": [
+                {"question": "Q1", "role": "central", "note": "n", "read": "para 3"}
+            ],
+            "overall": "Useful.",
+        }
+
+    monkeypatch.setattr(cards, "chat_json", chat)
+    paths = cards.build_project_notes(project, store, sources, say=lambda _: None)
+    assert len(paths) == 2
+    assert all(path.exists() for path in paths)
+    assert peak == 2
+    store.close()
+
+
+def test_build_project_notes_skips_llm_for_reuse_and_no_questions(
+    project, fake_ollama, monkeypatch
+):
+    store, sources = _build_cards_for_notes(project, monkeypatch, "alpha2024")
+    project.project_md.write_text("# T\n")
+    calls = 0
+
+    def fail(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        raise AssertionError("project note should not call a model")
+
+    monkeypatch.setattr(cards, "chat_json", fail)
+    messages: list[str] = []
+    cards.build_project_notes(project, store, sources, say=messages.append)
+    text = cards.project_note_path(project, "alpha2024").read_text()
+    assert "Open questions" in text
+    assert calls == 0
+    assert any("alpha2024: project note updated" in m for m in messages)
+    store.close()
+
+    # A current note with open questions is reused without another model call.
+    project.project_md.write_text("# T\n\n## Open questions\n- Is it flexible?\n")
+    store2, sources2 = _build_cards_for_notes(project, monkeypatch, "gamma2024")
+    monkeypatch.setattr(
+        cards,
+        "chat_json",
+        lambda *args, **kwargs: {
+            "relevance": [
+                {"question": "Q1", "role": "central", "note": "n", "read": "para 3"}
+            ],
+            "overall": "Useful.",
+        },
+    )
+    cards.build_project_notes(project, store2, sources2, say=lambda _: None)
+    calls = 0
+    monkeypatch.setattr(cards, "chat_json", fail)
+    messages.clear()
+    cards.build_project_notes(project, store2, sources2, say=messages.append)
+    assert calls == 0
+    assert any("gamma2024: project note reused" in m for m in messages)
+    store2.close()
+
+
+def test_build_project_notes_failure_keeps_completed_note(
+    project, fake_ollama, monkeypatch
+):
+    store, sources = _build_cards_for_notes(
+        project, monkeypatch, "alpha2024", "beta2024"
+    )
+    project.limits.unit_read_workers = 2
+    barrier = threading.Barrier(2, timeout=5)
+
+    def chat(_project, _system, user, schema, retries=1, *, stage=""):
+        assert "relevance" in schema["properties"]
+        barrier.wait()
+        if "beta2024" in user:
+            raise RuntimeError("relevance failed")
+        return {
+            "relevance": [
+                {"question": "Q1", "role": "central", "note": "n", "read": "para 3"}
+            ],
+            "overall": "Useful.",
+        }
+
+    monkeypatch.setattr(cards, "chat_json", chat)
+    with pytest.raises(RuntimeError, match="relevance failed") as err:
+        cards.build_project_notes(project, store, sources, say=lambda _: None)
+    assert any("while relating beta2024" in note for note in err.value.__notes__)
+    assert cards.project_note_path(project, "alpha2024").exists()
+    assert not cards.project_note_path(project, "beta2024").exists()
+    store.close()
+
+
+def test_build_project_notes_deduplicates_sources(project, fake_ollama, monkeypatch):
+    store, sources = _build_cards_for_notes(project, monkeypatch, "alpha2024")
+    calls = 0
+
+    def chat(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return {
+            "relevance": [
+                {"question": "Q1", "role": "central", "note": "n", "read": "para 3"}
+            ],
+            "overall": "Useful.",
+        }
+
+    monkeypatch.setattr(cards, "chat_json", chat)
+    paths = cards.build_project_notes(
+        project, store, [sources[0], sources[0]], say=lambda _: None
+    )
+    assert len(paths) == 1
+    assert calls == 1
+    store.close()
+
+
+def test_citations_snapshot_preserves_malformed_entry_fallback(
+    project, fake_ollama, monkeypatch
+):
+    store, sources = _build_cards_for_notes(project, monkeypatch, "alpha2024")
+    project.project_md.write_text("# T\n")
+    citations = project.state_dir / "citations.json"
+    citations.write_text(json.dumps({"alpha2024": ["malformed"]}))
+    cited, digest = cards._citations_snapshot(project, "alpha2024")
+    assert cited == {}
+    assert digest == cards.text_hash(json.dumps(["malformed"], sort_keys=True))
+    cards.build_project_notes(project, store, sources, say=lambda _: None)
+    note = json.loads(cards.project_note_json_path(project, "alpha2024").read_text())
+    assert note["cited_in_drafts"] == {}
+    assert note["citations_hash"] == digest
+    assert "Not cited yet" in cards.project_note_path(project, "alpha2024").read_text()
     store.close()
 
 
@@ -1236,6 +1634,78 @@ def test_whitespace_in_the_relevance_sections_does_not_matter(built):
         FULL_PROJECT.replace("Gig work only.", "Gig   work\nonly.\n\n")
     )
     assert not _stale_everything(built)["project_notes"]
+
+
+def test_refresh_submits_stale_cards_through_batch_builders(
+    project, scripted, monkeypatch
+):
+    from typer.testing import CliRunner
+
+    from rai.cli import app
+
+    store, _sources = _ingest_named_sources(project, "alpha2024", "beta2024")
+    store.close()
+    calls: list[tuple[str, list[str]]] = []
+    real_cards = cards.build_cards
+    real_notes = cards.build_project_notes
+
+    def spy_cards(project, store, sources, **kwargs):
+        sources = list(sources)
+        calls.append(("cards", [s["cite_key"] for s in sources]))
+        return real_cards(project, store, sources, **kwargs)
+
+    def spy_notes(project, store, sources, **kwargs):
+        sources = list(sources)
+        calls.append(("notes", [s["cite_key"] for s in sources]))
+        return real_notes(project, store, sources, **kwargs)
+
+    monkeypatch.setattr(cards, "build_cards", spy_cards)
+    monkeypatch.setattr(cards, "build_project_notes", spy_notes)
+    out = CliRunner().invoke(
+        app, ["--project", str(project.root), "refresh", "--no-ingest"]
+    )
+    assert out.exit_code == 0, out.output
+    assert calls == [
+        ("cards", ["alpha2024", "beta2024"]),
+        ("notes", ["alpha2024", "beta2024"]),
+    ]
+    assert "Rebuilding 2 cards" in out.output
+    assert "Combining and writing 2 cards..." in out.output
+    assert re.search(r"\[[12]/2\] alpha2024: card built", out.output)
+    assert re.search(r"\[[12]/2\] beta2024: card built", out.output)
+    assert "Updating 2 project notes" in out.output
+    assert re.search(r"\[[12]/2\] alpha2024: project note built", out.output)
+    assert re.search(r"\[[12]/2\] beta2024: project note built", out.output)
+    assert "Importing recent conversation history..." in out.output
+    assert "Updating history index and embeddings..." in out.output
+    assert "[2/2] briefing rebuilt" in out.output
+
+
+def test_cards_command_deduplicates_repeated_cite_keys(project, scripted, monkeypatch):
+    from typer.testing import CliRunner
+
+    from rai.cli import app
+
+    store, _sources = _ingest_named_sources(project, "alpha2024")
+    store.close()
+    seen: list[list[str]] = []
+    real_cards = cards.build_cards
+
+    def spy(project, store, sources, **kwargs):
+        sources = list(sources)
+        seen.append([s["cite_key"] for s in sources])
+        return real_cards(project, store, sources, **kwargs)
+
+    monkeypatch.setattr(cards, "build_cards", spy)
+    out = CliRunner().invoke(
+        app,
+        ["--project", str(project.root), "cards", "alpha2024", "alpha2024"],
+    )
+    assert out.exit_code == 0, out.output
+    assert seen == [["alpha2024"]]
+    assert "Rebuilding 1 card" in out.output
+    assert "[1/1] alpha2024: card built" in out.output
+    assert "1 card(s) built." in out.output
 
 
 def test_refresh_dry_run_prices_the_rebuild_without_calling_a_model(built):

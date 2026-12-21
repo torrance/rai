@@ -12,16 +12,14 @@ from .cards import (
     CARD_MODEL_CHANGED_REASON,
     COMBINE_BATCH_UNITS,
     PROJECT_NOTE_MODEL_CHANGED_REASON,
-    card_prompt_kinds,
-    card_role,
     open_questions,
     partition_model_only,
     stale_card_details,
     stale_project_note_details,
-    unit_cache_valid,
+    unit_cache_hit,
 )
 from .chunk import make_units
-from .config import Project, same_model
+from .config import Project
 from .corpus_map import (
     CORPUS_MAP_MODEL_CHANGED_REASON,
     corpus_map_stale_reasons,
@@ -82,15 +80,7 @@ def _cached_units(project: Project, store: Store, source) -> tuple[int, int]:
         row = store.conn.execute(
             "SELECT * FROM units WHERE source_id=? AND unit_no=?", (source["id"], n)
         ).fetchone()
-        if (
-            row
-            and unit_cache_valid(
-                row["prompt_version"], card_prompt_kinds(source)[0], card_role(source)
-            )
-            and same_model(row["model"], project.models.reading)
-            and row["first_block"] == unit["first_block"]
-            and row["last_block"] == unit["last_block"]
-        ):
+        if unit_cache_hit(project, row, unit, source):
             cached += 1
     return len(units), cached
 

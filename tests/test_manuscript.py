@@ -7,6 +7,19 @@ from rai.manuscript import chapter_id, parse_draft
 needs_pandoc = pytest.mark.skipif(not shutil.which("pandoc"), reason="pandoc missing")
 
 
+def test_manuscript_cli_reports_progress(project):
+    from typer.testing import CliRunner
+
+    from rai.cli import app
+
+    path = project.drafts_dir / "article.md"
+    path.write_text("# Introduction\n\nOpening prose.\n")
+    out = CliRunner().invoke(app, ["--project", str(project.root), "manuscript"])
+    assert out.exit_code == 0, out.output
+    assert "Indexing 1 draft file..." in out.output
+    assert "[1/1] drafts/article.md: indexed" in out.output
+
+
 @needs_pandoc
 def test_markdown_citations_and_numbering(project):
     path = project.drafts_dir / "01-intro.md"

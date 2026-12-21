@@ -235,6 +235,7 @@ digest indexes it afterwards.
 | `refs.py` | Canonical DOI/OpenAlex/ISBN/URL reference keys shared by candidates and records; ISBN-10/13 validation and conversion |
 | `logs.py` | Rotating project log files and quiet HTTP client logging |
 | `provenance.py` | `Origin`, `EpistemicStatus`, `VoiceOwner`, `Provenance`, `ToolResult[T]`, XML helpers |
+| `progress.py` | Pipeline terminal progress: section headings, indented per-item completion lines, quiet-period heartbeat with current activity and elapsed time; callable fallback for plain `say` callbacks |
 | `providers.py` | Provider registry and transport adapters for rai's own model calls: OpenCode Go, OpenCode Console, Command Code and Ollama; chat and embedding capabilities, credentials, model lists, shared OpenCode key |
 | `llm.py` | Provider-resolved OpenAI-compatible chat, transient-failure retries with backoff, a 600 s read timeout and a 900 s per-call deadline, read timeouts reported rather than retried, per-model response_format memoization, defensive JSON extraction, invalid-JSON retry |
 | `cli.py` | Typer CLI (`new`, `doctor`, `config`, `sync`, `ingest`, `cards`, `map`, `manuscript`, `brief`, `refresh`, `status`, `check`, `show`, `inspect`, `history`, `refs`, `audit`, `open`, `selftest`, `serve`) |
@@ -252,7 +253,7 @@ digest indexes it afterwards.
 | `store.py` | SQLite schema and queries for sources, source identifiers, blocks, chunks, annotations, references and notes |
 | `search.py` | Hybrid RRF search; canonical section index from `heading_path`; location parser (`p.`, `ch. para`, headings, `seq:`, `toc`) with bounds/clamping; coverage-bearing `read_location` and bounded `outline` |
 | `verify.py` | Verbatim, elided, & RapidFuzz quote verifier; optional block-seq range and restricted-span matching for `deep_read` |
-| `cards.py` | Canonical JSON card & project note builders + Markdown renderers; `has_card` excludes writer notes and metadata-only sources; `read_card` returns the full rendered string (the server pages it) |
+| `cards.py` | Canonical JSON card & project note builders via global unit-read/combine/relevance stage maps + Markdown renderers; `has_card` excludes writer notes and metadata-only sources; `read_card` returns the full rendered string (the server pages it) |
 | `corpus_map.py` | Single-pass or scikit-learn clustered corpus map builder (JSON + rendered view) |
 | `manuscript.py` | Pandoc-based Markdown/Typst draft parser with regex fallback, deterministic section index (line/para ranges, citations, opening text from the raw draft), `citations.json` |
 | `candidates.py` | OpenAlex/Unpaywall/arXiv candidate fetching with recorded access attempts, citation-graph snowballing (`trace_citations`), section extraction, bibliographic metadata capture, readable `reading-list.md` rendering; bounds candidate text, profiles and citation lists |
@@ -467,6 +468,22 @@ inline for its own commands. Overlapping hook runs can still contend for
 
 ---
 
+## Card build concurrency
+
+Card and project-note builds use three sequential global stage maps, each capped by `[limits] unit_read_workers` (default 4):
+
+1. `build_cards()` prepares every stale source (deduplicated by source id) and runs all unit reads in one `map_model_calls()` pool. Each finished unit is checked and cached on the main thread; combine/merge/relevance prompts are loaded on the main thread, and worker threads only make model calls or construct pure prompt text.
+2. Still in `build_cards()`, all card combines run in a second global map. Each finished card is checked, written, recorded and indexed on the main thread; project notes are not built here.
+3. `build_project_notes()` runs one global relevance map for all notes whose card, open questions or project spec changed. Reused notes and projects with no open questions make no model call, and project-level question/spec digests are computed once per batch. A citations-only change reuses the existing relevance and only refreshes the citation map/hash without a model call.
+
+The stages are barriers, not a DAG: concurrent chat model calls never exceed `unit_read_workers`; local `_index_card()` embedding runs on the main thread while combine workers may be active. Single-source calls (`build_card()`, `build_project_note()`, and MCP `refresh_card`) reuse the same helpers with direct main-thread combine/relevance calls where they previously ran synchronously.
+
+Partial progress is stage-granular: completed unit readings remain cached if another unit fails; cards from the combine stage are written as each combine completes; completed project notes are written as each relevance call completes. If a unit-read stage fails, no cards from that batch are written, but a rerun resumes from cached units. If a combine or relevance stage fails, earlier completed cards/notes remain and the next `rai refresh` completes the missing work. `rai cards` and `rai refresh` both use these batch builders; model-only deferral and corpus-map gating stay in the CLI.
+
+Pipeline commands (`refresh`, `ingest`, `cards`, `map`, `manuscript`, `history digest`, `reembed`) use `progress.py` to print a section heading with the work summary before starting, then an indented completion line per source/card/note/theme/digest with the progress counter at the start, e.g. `[2/4] note: built`. Nothing is printed when jobs are merely queued for the worker pool. If a stage is quiet for 30 seconds, a heartbeat line gives the current activity and elapsed time; callbacks that are plain functions still work and simply receive the section/item strings.
+
+---
+
 ## MCP timeouts
 
 A broad `deep_read` makes one reading-model call per chosen chapter (up to
@@ -487,8 +504,8 @@ for the `rai` server only:
 ```
 
 Fifteen minutes of `execution` covers `deep_read` and most `refresh_card` calls; if one
-still times out no work is lost, since `build_card` commits each unit reading as it
-goes and a rerun resumes. Two minutes of `startup` allows for `uv run` resolving the
+still times out no work is lost, since card builds commit each unit reading as it is
+checked and a rerun resumes (see Card build concurrency above). Two minutes of `startup` allows for `uv run` resolving the
 environment on a cold start. `zotero` and `papers` are unchanged. `rai sync` delivers
 this to projects whose file is as rai last wrote it; a hand-edited `opencode.jsonc`
 gets `opencode.jsonc.rai-new` beside it. This exact file was not loaded by OpenCode

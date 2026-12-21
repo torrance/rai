@@ -39,6 +39,34 @@ def test_local_ingest_skips_readme_and_is_idempotent(project, fake_ollama):
     assert again.unchanged == ["writer2024"] and not again.added
 
 
+def test_local_ingest_prints_section_and_item_progress(project, fake_ollama):
+    (project.sources_local_dir / "riders.md").write_text(SAMPLE)
+    (project.sources_local_dir / "riders.md.yaml").write_text("cite_key: writer2024\n")
+    messages: list[str] = []
+    ingest_local(project, say=messages.append)
+    assert messages[0].startswith("Ingesting 1 local source from ")
+    assert messages[0].endswith("...")
+    assert any(line.startswith("  [1/1] writer2024: added") for line in messages)
+    messages.clear()
+    ingest_local(project, say=messages.append)
+    assert any(line == "  [1/1] writer2024: unchanged" for line in messages)
+
+
+def test_local_ingest_reports_removed_sources(project, fake_ollama):
+    for name in ("one", "two"):
+        (project.sources_local_dir / f"{name}.md").write_text(SAMPLE)
+        (project.sources_local_dir / f"{name}.md.yaml").write_text(
+            f"cite_key: {name}2024\n"
+        )
+    ingest_local(project, say=lambda _: None)
+    (project.sources_local_dir / "two.md").unlink()
+    (project.sources_local_dir / "two.md.yaml").unlink()
+    messages: list[str] = []
+    report = ingest_local(project, say=messages.append)
+    assert report.removed == ["two2024"]
+    assert "  [1/1] two2024: removed" in messages
+
+
 def test_reembed_can_change_the_model_and_dimensions(project, fake_ollama, monkeypatch):
     _ingest(project)
     project.models.embedding = "ollama/e2"

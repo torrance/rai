@@ -26,6 +26,18 @@ from .cards import (
 )
 from .config import Project, model_identity, parse_ref, same_model
 from .llm import artefact_prompt_version, chat_json, load_prompt
+from .progress import (
+    plural,
+)
+from .progress import (
+    section as progress_section,
+)
+from .progress import (
+    status as progress_status,
+)
+from .progress import (
+    step as progress_step,
+)
 from .provenance import (
     CORPUS_MAP_PROVENANCE,
     EpistemicStatus,
@@ -355,6 +367,28 @@ def build_map(
     if not cards:
         store.close()
         raise RuntimeError("No cards yet. Run `rai cards` first.")
+    single_pass = len(cards) <= project.limits.corpus_single_pass_cards
+    if single_pass:
+        progress_section(
+            say,
+            f"Building the corpus map from {plural(len(cards), 'card')} in one pass...",
+        )
+        groups: list[dict[str, Any]] = []
+        total_steps = 1
+    else:
+        progress_section(
+            say,
+            f"Building the corpus map from {plural(len(cards), 'card')} "
+            "(clustering themes)...",
+        )
+        progress_status(say, f"clustering {plural(len(cards), 'card')} into themes")
+        groups = _groups(project, store, cards)
+        total_steps = len(groups) + 1
+        progress_status(
+            say,
+            f"building corpus map ({plural(len(groups), 'theme')} + synthesis)",
+        )
+    progress_status(say, "preparing corpus map inputs")
     questions = open_questions(project)
     project_text = relevance_spec(project)
     input_hashes = _hashes(
@@ -395,8 +429,8 @@ def build_map(
     )
 
     cards_prov = pipeline_summary_provenance(stage="combining")
-    if len(cards) <= project.limits.corpus_single_pass_cards:
-        say(f"Building the corpus map from {len(cards)} cards in one pass")
+    if single_pass:
+        progress_status(say, "summarising the corpus map in one pass")
         cards_json = json.dumps(
             [_format_card_payload(c) for c in cards], indent=2, ensure_ascii=False
         )
@@ -411,7 +445,6 @@ def build_map(
         )
         new_cache: dict[str, Any] = {}
     else:
-        groups = _groups(project, store, cards)
         themes = []
         new_cache = {}
         for n, group in enumerate(groups, start=1):
@@ -420,8 +453,18 @@ def build_map(
             if digest in theme_cache:
                 themes.append(theme_cache[digest])
                 new_cache[digest] = theme_cache[digest]
+                progress_step(
+                    say,
+                    n,
+                    total_steps,
+                    f"theme ({plural(len(keys), 'source')}): reused from cache",
+                )
                 continue
-            say(f"  theme {n}/{len(groups)}: {len(keys)} sources")
+            progress_status(
+                say,
+                f"[{n}/{total_steps}] building corpus map theme "
+                f"({plural(len(keys), 'source')})",
+            )
             theme = chat_json(
                 project,
                 load_prompt("corpus_theme"),
@@ -438,7 +481,15 @@ def build_map(
             )
             themes.append(theme)
             new_cache[digest] = theme
-        say("  synthesising overview, debates, coverage and gaps")
+            progress_step(
+                say,
+                n,
+                total_steps,
+                f"theme ({plural(len(keys), 'source')}): built",
+            )
+        progress_status(
+            say, "synthesising corpus map overview, debates, coverage and gaps"
+        )
         summary_cards = [_claims_and_interlocutors(c) for c in cards]
         result = chat_json(
             project,
@@ -478,6 +529,10 @@ def build_map(
             "theme_cache": new_cache,
         },
     )
+    if single_pass:
+        progress_step(say, 1, 1, "corpus map built")
+    else:
+        progress_step(say, total_steps, total_steps, "synthesis: built")
     store.record_note(
         project.rel(json_path),
         "corpus_map",

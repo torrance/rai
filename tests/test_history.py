@@ -1853,7 +1853,111 @@ def test_reembed_reports_history_embedding_failures(project, monkeypatch):
 
     assert result["warnings"] == ["index warning", "embedding down"]
     assert any("Re-embedded 0 history turn parts" in line for line in said)
+    assert any("history embeddings failed" in line for line in said)
     assert result["history_turns"] == 0 and result["history_digests"] == 0
+
+
+def test_background_run_reports_stage_failures_instead_of_success(project, monkeypatch):
+    from types import SimpleNamespace
+
+    import rai.brief
+    import rai.history
+    import rai.history_index
+
+    monkeypatch.setattr(
+        rai.history,
+        "ingest_sessions",
+        lambda project: SimpleNamespace(
+            unavailable="OpenCode unavailable", mismatched=[]
+        ),
+    )
+    monkeypatch.setattr(
+        rai.history_index,
+        "sync_history_index",
+        lambda *a, **k: {"warning": "embedding down"},
+    )
+    monkeypatch.setattr(
+        rai.history_index,
+        "sync_links",
+        lambda project: (_ for _ in ()).throw(RuntimeError("links failed")),
+    )
+    monkeypatch.setattr(
+        rai.brief,
+        "build_brief",
+        lambda project: (_ for _ in ()).throw(RuntimeError("brief failed")),
+    )
+    monkeypatch.setattr(history_digest, "digest_candidates", lambda *a, **k: [])
+    messages: list[str] = []
+    result = history_digest.run_background(
+        project, say=lambda message: messages.append(message)
+    )
+    assert result["digested"] == 0
+    assert any("history import failed: OpenCode unavailable" in m for m in messages)
+    assert any("history embeddings failed: embedding down" in m for m in messages)
+    assert any("history links failed: links failed" in m for m in messages)
+    assert any("briefing rebuild failed: brief failed" in m for m in messages)
+    assert not any("briefing rebuilt" in m for m in messages)
+
+
+def test_background_digest_discovery_failure_has_no_duplicate_completion(
+    project, monkeypatch
+):
+    from types import SimpleNamespace
+
+    import rai.brief
+    import rai.history
+    import rai.history_index
+
+    monkeypatch.setattr(
+        rai.history,
+        "ingest_sessions",
+        lambda project: SimpleNamespace(
+            unavailable="", mismatched=[], new_sessions=0, new_turns=0
+        ),
+    )
+    monkeypatch.setattr(rai.history_index, "sync_history_index", lambda *a, **k: {})
+    monkeypatch.setattr(rai.history_index, "sync_links", lambda project: (0, ""))
+    monkeypatch.setattr(rai.brief, "build_brief", lambda project: "")
+    monkeypatch.setattr(
+        history_digest,
+        "digest_candidates",
+        lambda *a, **k: (_ for _ in ()).throw(RuntimeError("listing failed")),
+    )
+    messages: list[str] = []
+    history_digest.run_background(project, say=lambda message: messages.append(message))
+    failure = [m for m in messages if "history digests unavailable:" in m]
+    assert failure == ["  history digests unavailable: listing failed"]
+
+
+def test_background_run_reports_link_warning_instead_of_success(project, monkeypatch):
+    from types import SimpleNamespace
+
+    import rai.brief
+    import rai.history
+    import rai.history_index
+
+    monkeypatch.setattr(
+        rai.history,
+        "ingest_sessions",
+        lambda project: SimpleNamespace(
+            unavailable="", mismatched=[], new_sessions=0, new_turns=0
+        ),
+    )
+    monkeypatch.setattr(rai.history_index, "sync_history_index", lambda *a, **k: {})
+    monkeypatch.setattr(
+        rai.history_index,
+        "sync_links",
+        lambda project: (0, "History links were not rebuilt: bad session"),
+    )
+    monkeypatch.setattr(rai.brief, "build_brief", lambda project: "")
+    monkeypatch.setattr(history_digest, "digest_candidates", lambda *a, **k: [])
+    messages: list[str] = []
+    history_digest.run_background(project, say=lambda message: messages.append(message))
+    assert any(
+        "history links failed: History links were not rebuilt: bad session" in m
+        for m in messages
+    )
+    assert not any("history links updated" in m for m in messages)
 
 
 def test_reembed_cli_exits_nonzero_on_a_history_warning(project, monkeypatch):

@@ -12,7 +12,7 @@ import logging
 import os
 import re
 import subprocess
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -32,6 +32,21 @@ from .history import (
 )
 from .llm import artefact_prompt_version, chat_json, load_prompt
 from .opencode_sessions import _parse_time
+from .progress import (
+    item as progress_item,
+)
+from .progress import (
+    plural,
+)
+from .progress import (
+    section as progress_section,
+)
+from .progress import (
+    status as progress_status,
+)
+from .progress import (
+    step as progress_step,
+)
 from .provenance import utc_now
 
 log = logging.getLogger("rai.history_digest")
@@ -485,6 +500,7 @@ def run_background(
     max_digests: int = DEFAULT_MAX_DIGESTS,
     quiet: timedelta = QUIET,
     defer_model_only: bool = False,
+    say: Callable[[str], None] = print,
 ) -> dict[str, Any]:
     """Ingest, embed, digest and rebuild, each step isolated from the others."""
     from .brief import build_brief
@@ -500,6 +516,10 @@ def run_background(
             "deferred": 0,
             "failed": [],
         }
+        progress_section(say, "Importing recent conversation history...")
+        progress_status(say, "checking OpenCode sessions")
+        ingested = None
+        import_error = ""
         try:
             ingested = ingest_sessions(project)
             if ingested.unavailable:
@@ -509,18 +529,66 @@ def run_background(
                     "history digest: changed transcripts: %s",
                     ", ".join(ingested.mismatched),
                 )
-        except Exception:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001
             log.exception("history digest: ingestion failed")
+            import_error = str(exc)
+        unavailable = str(getattr(ingested, "unavailable", "") or "")
+        mismatched = list(getattr(ingested, "mismatched", []) or [])
+        if import_error or unavailable:
+            progress_step(
+                say,
+                1,
+                1,
+                f"history import failed: {import_error or unavailable}",
+            )
+        else:
+            new_sessions = int(getattr(ingested, "new_sessions", 0))
+            new_turns = int(getattr(ingested, "new_turns", 0))
+            changed = (
+                f"; changed transcripts: {', '.join(mismatched)}" if mismatched else ""
+            )
+            progress_step(
+                say,
+                1,
+                1,
+                f"history imported: {plural(new_sessions, 'session')}, "
+                f"{plural(new_turns, 'turn')} added{changed}",
+            )
+
+        progress_section(say, "Updating history index and embeddings...")
+        progress_status(say, "embedding conversation history")
+        indexed: dict[str, Any] = {}
+        embed_error = ""
         try:
             indexed = sync_history_index(project, embed=True)
             if indexed.get("warning"):
                 log.warning("history digest: %s", indexed["warning"])
-        except Exception:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001
             log.exception("history digest: indexing failed")
+            embed_error = str(exc)
+        warning = str(indexed.get("warning") or "") if isinstance(indexed, dict) else ""
+        if embed_error or warning:
+            progress_step(
+                say,
+                1,
+                1,
+                f"history embeddings failed: {embed_error or warning}",
+            )
+        else:
+            embedded = int(indexed.get("embedded", 0) or 0)
+            progress_step(
+                say,
+                1,
+                1,
+                f"history embeddings: {plural(embedded, 'vector')} built",
+            )
+
+        progress_status(say, "checking history for sessions needing digests")
         try:
             candidates = digest_candidates(project, quiet=quiet)
-        except Exception:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001
             log.exception("history digest: could not list sessions needing a digest")
+            progress_item(say, f"history digests unavailable: {exc}")
             candidates = []
         if defer_model_only:
             # Filter before the cap, so model-stale digests cannot starve
@@ -533,27 +601,104 @@ def run_background(
                 for candidate in candidates
                 if not candidate.get("model_stale")
             ]
-        for candidate in candidates[: max(0, int(max_digests))]:
+        selected = candidates[: max(0, int(max_digests))]
+        if selected:
+            progress_section(
+                say, f"Writing {plural(len(selected), 'history digest')}..."
+            )
+            for index, candidate in enumerate(selected, start=1):
+                handle = candidate["session"]
+                progress_status(
+                    say, f"[{index}/{len(selected)}] writing history digest {handle}"
+                )
+                try:
+                    digest_session(project, handle)
+                    result["digested"] += 1
+                    progress_step(
+                        say,
+                        index,
+                        len(selected),
+                        f"{handle}: digest written",
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    log.exception("history digest: %s failed", handle)
+                    result["failed"].append(f"{handle}: {exc}")
+                    progress_step(
+                        say,
+                        index,
+                        len(selected),
+                        f"{handle}: failed: {exc}",
+                    )
+
+        if result["digested"] > 0:
+            progress_section(
+                say,
+                f"Embedding {plural(result['digested'], 'new history digest')}...",
+            )
+            progress_status(say, "embedding history digests")
+            indexed = {}
+            embed_error = ""
             try:
-                digest_session(project, candidate["session"])
-                result["digested"] += 1
+                indexed = sync_history_index(project, embed=True)
+                if indexed.get("warning"):
+                    log.warning("history digest: %s", indexed["warning"])
             except Exception as exc:  # noqa: BLE001
-                log.exception("history digest: %s failed", candidate["session"])
-                result["failed"].append(f"{candidate['session']}: {exc}")
+                log.exception("history digest: indexing new digests failed")
+                embed_error = str(exc)
+            warning = (
+                str(indexed.get("warning") or "") if isinstance(indexed, dict) else ""
+            )
+            if embed_error or warning:
+                progress_step(
+                    say,
+                    1,
+                    1,
+                    f"history digest embeddings failed: {embed_error or warning}",
+                )
+            else:
+                embedded = int(indexed.get("embedded", 0) or 0)
+                progress_step(
+                    say,
+                    1,
+                    1,
+                    f"history digest embeddings: {plural(embedded, 'vector')} built",
+                )
+
+        progress_section(say, "Updating history links and briefing...")
+        progress_status(say, "linking writer records")
+        links_error = ""
         try:
-            indexed = sync_history_index(project, embed=True)
-            if indexed.get("warning"):
-                log.warning("history digest: %s", indexed["warning"])
-        except Exception:  # noqa: BLE001
-            log.exception("history digest: indexing new digests failed")
-        try:
-            sync_links(project)
-        except Exception:  # noqa: BLE001
+            links_result = sync_links(project)
+            if isinstance(links_result, tuple) and len(links_result) == 2:
+                links_error = str(links_result[1] or "")
+        except Exception as exc:  # noqa: BLE001
             log.exception("history digest: linking writer records failed")
+            links_error = str(exc)
+        if links_error:
+            progress_step(
+                say,
+                1,
+                2,
+                f"history links failed: {links_error}",
+            )
+        else:
+            progress_step(say, 1, 2, "history links updated")
+        progress_status(say, "rebuilding briefing")
+        brief_error = ""
         try:
             build_brief(project)
-        except Exception:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001
             log.exception("history digest: briefing rebuild failed")
+            brief_error = str(exc)
+        if brief_error:
+            progress_step(
+                say,
+                2,
+                2,
+                f"briefing rebuild failed: {brief_error}",
+            )
+        else:
+            progress_step(say, 2, 2, "briefing rebuilt")
         return result
 
 

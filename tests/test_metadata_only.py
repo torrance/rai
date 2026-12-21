@@ -98,6 +98,16 @@ def test_no_attachment_is_metadata_only(project, monkeypatch):
     setup(project, monkeypatch, [item()])
     report = run(project)
     assert report.metadata_only == ["thompson1963"]
+
+
+def test_zotero_ingest_prints_section_and_item_progress(project, monkeypatch):
+    setup(project, monkeypatch, [item()])
+    messages: list[str] = []
+    report = ingest_zotero(project, say=messages.append)
+    assert report.metadata_only == ["thompson1963"]
+    assert messages[0].startswith("Ingesting Zotero sources (")
+    assert "collection 'Review'" in messages[0]
+    assert "  [1/1] thompson1963: held without text" in messages
     store = Store(project)
     source = store.source("thompson1963")
     assert source["status"] == METADATA_ONLY
@@ -384,6 +394,21 @@ def test_print_report_lists_held_sources_and_truncates(capsys):
     assert "12 held without text" in out
     assert "k9, …" in out
     assert "k10" not in out
+
+
+def test_print_report_shows_annotation_problems(capsys):
+    report = IngestReport(annotation_problems=["writer2024: Zotero went away"])
+    _print_report(report, False)
+    out = capsys.readouterr().out
+    assert "annotation warning: writer2024: Zotero went away" in out
+
+
+def test_zotero_dry_run_does_not_claim_ingestion(project, monkeypatch):
+    setup(project, monkeypatch, [item()])
+    messages: list[str] = []
+    report = ingest_zotero(project, dry_run=True, say=messages.append)
+    assert report.planned
+    assert not any("Ingesting" in message for message in messages)
 
 
 def test_inspect_and_status_name_held_sources(project, monkeypatch):

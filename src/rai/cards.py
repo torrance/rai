@@ -2,7 +2,14 @@
 
 Pipeline: divide into units -> read each unit in full (structured JSON) ->
 check every location and quote -> combine -> relate to the project's open
-questions -> index card sections for search.
+questions -> index card sections for search. Card builds run as three global
+stage maps (unit reads, combines, project-note relevance) capped by
+``unit_read_workers``; SQLite checks and writes stay on the main thread, worker
+threads only make model calls or construct pure prompt text, and sources are
+deduplicated by source id. Partial progress is stage-granular: unit readings
+stay cached even if another unit fails, cards from a batch are written only
+after its unit-read stage succeeds, and completed cards and project notes are
+kept as each combine or relevance result finishes.
 
 Canonical state lives in ``.rai/cards/<cite_key>.json`` and
 ``.rai/sources/<cite_key>.json``. The companion ``.md`` files are strictly
@@ -16,8 +23,9 @@ import difflib
 import hashlib
 import json
 import re
-import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass
+from dataclasses import field as dataclass_field
 from pathlib import Path
 from typing import Any
 
@@ -32,6 +40,18 @@ from .llm import (
     load_prompt,
     map_model_calls,
     prompt_current,
+)
+from .progress import (
+    plural,
+)
+from .progress import (
+    section as progress_section,
+)
+from .progress import (
+    status as progress_status,
+)
+from .progress import (
+    step as progress_step,
 )
 from .provenance import (
     EpistemicStatus,
@@ -699,6 +719,87 @@ def _source_header(source: Any) -> str:
 COMBINE_BATCH_UNITS = 25
 
 
+@dataclass
+class _CardPlan:
+    source: Any
+    units: list[dict[str, Any]]
+    unit_count: int
+    role: str
+    unit_kind: str
+    card_kind: str
+    system_unit: str
+    outputs_by_unit: dict[int, dict[str, Any]] = dataclass_field(default_factory=dict)
+    checked: int = 0
+    dropped_total: int = 0
+
+
+@dataclass(frozen=True)
+class _UnitJob:
+    plan_index: int
+    unit_no: int
+
+
+@dataclass(frozen=True)
+class _CombineJob:
+    source: dict[str, Any]
+    outputs: tuple[dict[str, Any], ...]
+
+
+def unique_sources(sources: Iterable[Any]) -> list[Any]:
+    seen: set[int] = set()
+    out: list[Any] = []
+    for source in sources:
+        source_id = int(source["id"])
+        if source_id in seen:
+            continue
+        seen.add(source_id)
+        out.append(source)
+    return out
+
+
+def unit_cache_hit(
+    project: Project,
+    cached: Any,
+    unit: dict[str, Any],
+    source: Any,
+) -> bool:
+    return bool(
+        cached
+        and unit_cache_valid(
+            cached["prompt_version"],
+            card_prompt_kinds(source)[0],
+            card_role(source),
+        )
+        and same_model(cached["model"], project.models.reading)
+        and cached["first_block"] == unit["first_block"]
+        and cached["last_block"] == unit["last_block"]
+    )
+
+
+def _unit_user_message(
+    source: Any,
+    role: str,
+    unit_no: int,
+    unit_count: int,
+    unit: dict[str, Any],
+) -> str:
+    return (
+        f"Source: {_source_header(source)}\n"
+        f"Unit {unit_no + 1} of {unit_count}: {unit['title']} "
+        f"({unit['loc_label']})\n"
+        + (f"{THEORY_NOTE}\n" if role == "theory" else "")
+        + "\n"
+        + render_xml_block(
+            "primary_source_unit",
+            marked_text(unit["blocks"]),
+            provenance=primary_excerpt_provenance(
+                source_key=source["key"], verified=True
+            ),
+            loc=unit["loc_label"],
+        )
+    )
+
+
 def _compact(value: Any) -> Any:
     """Drop empty values from JSON sent to the combiner; keep every real entry."""
     if isinstance(value, dict):
@@ -716,17 +817,31 @@ def _combine_units(
     project: Project,
     source: Any,
     outputs: list[dict[str, Any]],
-    say: Callable[[str], None] = print,
+    say: Callable[[str], None] | None = print,
+    *,
+    combine_system: str | None = None,
+    merge_system: str | None = None,
 ) -> dict[str, Any]:
     """Combine unit readings, batching very long books to bound the payload."""
+    if combine_system is None:
+        combine_system = load_prompt("card_combine")
+    if merge_system is None:
+        merge_system = load_prompt("card_merge")
     header = f"Source: {_source_header(source)}"
+    try:
+        cite_key = str(source["cite_key"])
+    except (KeyError, IndexError):
+        cite_key = str(source["title"])
     card: dict[str, Any] | None = None
     batches = [
         outputs[start : start + COMBINE_BATCH_UNITS]
         for start in range(0, len(outputs), COMBINE_BATCH_UNITS)
     ] or [[]]
-    if len(batches) > 1:
-        say(f"  combining {len(outputs)} unit readings in {len(batches)} batches")
+    progress_status(
+        say,
+        f"{cite_key}: combining {plural(len(outputs), 'unit reading')}"
+        + (f" in {len(batches)} batches" if len(batches) > 1 else ""),
+    )
     for n, batch in enumerate(batches, start=1):
         payload = json.dumps(_compact(batch), ensure_ascii=False)
         if card is None:
@@ -737,13 +852,13 @@ def _combine_units(
             )
             card = chat_json(
                 project,
-                load_prompt("card_combine"),
+                combine_system,
                 comb_user,
                 COMBINE_SCHEMA,
                 stage="summarising",
             )
             continue
-        say(f"    merging batch {n}/{len(batches)}")
+        progress_status(say, f"[{n}/{len(batches)}] {cite_key}: merging batch")
         merge_user = (
             f"{header}\n\n"
             + render_xml_block(
@@ -761,7 +876,7 @@ def _combine_units(
         )
         card = chat_json(
             project,
-            load_prompt("card_merge"),
+            merge_system,
             merge_user,
             COMBINE_SCHEMA,
             stage="summarising",
@@ -769,170 +884,227 @@ def _combine_units(
     return card or {}
 
 
-def _read_unit(
-    project: Project, system: str, user: str
-) -> tuple[dict[str, Any], float]:
-    """Read one unit and return its output and the model's share of the time.
+def _read_unit(project: Project, system: str, user: str) -> dict[str, Any]:
+    """Read one unit and return its output.
 
     This is the only part of a unit read that runs in a worker thread. It
     touches no database connection and no mutable module state.
     """
-    started = time.monotonic()
-    output = chat_json(project, system, user, UNIT_SCHEMA, stage="reading")
-    return output, time.monotonic() - started
+    return chat_json(project, system, user, UNIT_SCHEMA, stage="reading")
 
 
-def build_card(
+def _prepare_cards(
     project: Project,
     store: Store,
-    source: Any,
-    say: Callable[[str], None] = print,
+    sources: Iterable[Any],
+    *,
     reuse_units: bool = True,
-) -> Path:
-    if not has_card(source):
-        raise ValueError(no_card_message(str(source["cite_key"]), source))
+) -> tuple[list[_CardPlan], list[_UnitJob]]:
+    plans: list[_CardPlan] = []
+    jobs: list[_UnitJob] = []
+    sources = unique_sources(sources)
+    if not sources:
+        return plans, jobs
+    # Validate every source BEFORE check_embedding_model(), which can mutate or
+    # commit embedding metadata and raise the wrong error for invalid sources.
+    for source in sources:
+        if not has_card(source):
+            raise ValueError(no_card_message(str(source["cite_key"]), source))
     store.check_embedding_model(
         project.models.embedding,
         project.models.embedding_dims,
         project.models.document_template,
     )
-    blocks = store.blocks(source["id"])
-    units = make_units(
-        blocks,
-        project.limits.unit_min_tokens,
-        project.limits.unit_max_tokens,
-        project.limits.single_unit_tokens,
-    )
-    role = card_role(source)
-    unit_kind, card_kind = card_prompt_kinds(source)
-    system_unit = load_prompt(
-        "card_unit_primary" if unit_kind == "unit_primary" else "card_unit"
-    )
-    outputs_by_unit: dict[int, dict[str, Any]] = {}
-    checked = dropped_total = 0
-    jobs: list[tuple[int, dict[str, Any], str]] = []
-    for n, unit in enumerate(units):
-        cached = store.conn.execute(
-            "SELECT * FROM units WHERE source_id=? AND unit_no=?", (source["id"], n)
-        ).fetchone()
-        if (
-            reuse_units
-            and cached
-            and unit_cache_valid(cached["prompt_version"], unit_kind, role)
-            and same_model(cached["model"], project.models.reading)
-            and cached["first_block"] == unit["first_block"]
-            and cached["last_block"] == unit["last_block"]
-        ):
-            cached_output = json.loads(cached["output_json"])
-            outputs_by_unit[n] = cached_output
-            checked += _entry_count(cached_output)
-            continue
-        user = (
-            f"Source: {_source_header(source)}\n"
-            f"Unit {n + 1} of {len(units)}: {unit['title']} ({unit['loc_label']})\n"
-            + (f"{THEORY_NOTE}\n" if role == "theory" else "")
-            + "\n"
-            + render_xml_block(
-                "primary_source_unit",
-                marked_text(unit["blocks"]),
-                provenance=primary_excerpt_provenance(
-                    source_key=source["key"], verified=True
-                ),
-                loc=unit["loc_label"],
-            )
+    unit_prompts: dict[str, str] = {}
+    for source in sources:
+        blocks = store.blocks(source["id"])
+        units = make_units(
+            blocks,
+            project.limits.unit_min_tokens,
+            project.limits.unit_max_tokens,
+            project.limits.single_unit_tokens,
         )
-        jobs.append((n, unit, user))
-
-    if jobs:
-        workers = min(len(jobs), max(1, project.limits.unit_read_workers))
-        if len(jobs) > 1:
-            say(f"  reading {len(jobs)} units, up to {workers} at once")
-        for n, unit, _user in jobs:
-            say(
-                f"  reading unit {n + 1}/{len(units)}: "
-                f"{unit['title']} ({unit['loc_label']})"
+        role = card_role(source)
+        unit_kind, card_kind = card_prompt_kinds(source)
+        if unit_kind not in unit_prompts:
+            unit_prompts[unit_kind] = load_prompt(
+                "card_unit_primary" if unit_kind == "unit_primary" else "card_unit"
             )
+        plan = _CardPlan(
+            source=source,
+            units=units,
+            unit_count=len(units),
+            role=role,
+            unit_kind=unit_kind,
+            card_kind=card_kind,
+            system_unit=unit_prompts[unit_kind],
+        )
+        plan_index = len(plans)
+        for n, unit in enumerate(units):
+            cached = store.conn.execute(
+                "SELECT * FROM units WHERE source_id=? AND unit_no=?",
+                (source["id"], n),
+            ).fetchone()
+            if reuse_units and unit_cache_hit(project, cached, unit, source):
+                cached_output = json.loads(cached["output_json"])
+                plan.outputs_by_unit[n] = cached_output
+                plan.checked += _entry_count(cached_output)
+                continue
+            jobs.append(_UnitJob(plan_index, n))
+        plans.append(plan)
+    return plans, jobs
 
-        def _store_unit(
-            n: int,
-            unit: dict[str, Any],
-            output: dict[str, Any],
-            model_elapsed: float,
-        ) -> None:
-            nonlocal checked, dropped_total
-            # Only the model call runs in a worker. The SQLite connection,
-            # check_unit, and cache writes stay on this thread.
-            check_started = time.monotonic()
-            output, ok, dropped = check_unit(store, source["id"], unit, output)
-            check_elapsed = time.monotonic() - check_started
-            checked += ok
-            dropped_total += dropped
-            output["_unit"] = {"title": unit["title"], "loc": unit["loc_label"]}
-            outputs_by_unit[n] = output
-            store.conn.execute(
-                "INSERT OR REPLACE INTO units"
-                "(source_id, unit_no, first_block, last_block, title, output_json, "
-                "prompt_version, model) VALUES(?,?,?,?,?,?,?,?)",
-                (
-                    source["id"],
-                    n,
-                    unit["first_block"],
-                    unit["last_block"],
-                    unit["title"],
-                    json.dumps(output),
-                    unit_cache_version(unit_kind, role),
-                    model_identity(project.models.reading),
-                ),
-            )
-            store.conn.commit()
-            total_elapsed = model_elapsed + check_elapsed
-            say(
-                f"    unit {n + 1}/{len(units)}: {ok} locations verified, "
-                f"{dropped} dropped ({total_elapsed:.1f}s model+check: "
-                f"model {model_elapsed:.1f}s, check {check_elapsed:.2f}s)"
-            )
 
-        failure: BaseException | None = None
-
-        def read_job(job: tuple[int, dict[str, Any], str]) -> Any:
-            return _read_unit(project, system_unit, job[2])
-
-        for index, outcome in map_model_calls(
-            project,
-            read_job,
-            jobs,
-            workers=workers,
-            cancel_pending_on_error=True,
-        ):
-            n, unit, _user = jobs[index]
+def _run_stage_map(
+    project: Project,
+    items: list[Any],
+    workers: int,
+    work: Callable[[Any], Any],
+    on_success: Callable[[int, Any], None],
+    on_error: Callable[[int, BaseException], None],
+) -> None:
+    if not items:
+        return
+    failure: BaseException | None = None
+    outcomes = map_model_calls(
+        project,
+        work,
+        items,
+        workers=workers,
+        cancel_pending_on_error=True,
+    )
+    try:
+        for index, outcome in outcomes:
             if isinstance(outcome, Exception):
                 if failure is None:
-                    outcome.add_note(
-                        f"while reading unit {n + 1}/{len(units)} ({unit['title']})"
-                    )
+                    on_error(index, outcome)
                     failure = outcome
                 continue
             try:
-                _store_unit(n, unit, *outcome)
-            except Exception as exc:
+                on_success(index, outcome)
+            except Exception as exc:  # noqa: BLE001
                 if failure is None:
+                    on_error(index, exc)
                     failure = exc
-        if failure is not None:
-            raise failure
+                # Close the generator so its finally-block cancels queued
+                # paid model calls; already-consumed successes stay persisted.
+                break
+    finally:
+        outcomes.close()
+    if failure is not None:
+        raise failure
 
-    outputs = [outputs_by_unit[n] for n in range(len(units))]
+
+def _store_unit(
+    project: Project,
+    store: Store,
+    plan: _CardPlan,
+    n: int,
+    output: dict[str, Any],
+) -> None:
+    unit = plan.units[n]
+    # Only the model call runs in a worker. The SQLite connection, check_unit,
+    # and cache writes stay on this thread.
+    output, ok, dropped = check_unit(store, plan.source["id"], unit, output)
+    plan.checked += ok
+    plan.dropped_total += dropped
+    output["_unit"] = {"title": unit["title"], "loc": unit["loc_label"]}
+    plan.outputs_by_unit[n] = output
     store.conn.execute(
-        "DELETE FROM units WHERE source_id=? AND unit_no>=?", (source["id"], len(units))
+        "INSERT OR REPLACE INTO units"
+        "(source_id, unit_no, first_block, last_block, title, output_json, "
+        "prompt_version, model) VALUES(?,?,?,?,?,?,?,?)",
+        (
+            plan.source["id"],
+            n,
+            unit["first_block"],
+            unit["last_block"],
+            unit["title"],
+            json.dumps(output),
+            unit_cache_version(plan.unit_kind, plan.role),
+            model_identity(project.models.reading),
+        ),
+    )
+    store.conn.commit()
+
+
+def _run_unit_reads(
+    project: Project,
+    store: Store,
+    plans: list[_CardPlan],
+    jobs: list[_UnitJob],
+    say: Callable[[str], None],
+) -> None:
+    if not jobs:
+        return
+    workers = min(len(jobs), max(1, project.limits.unit_read_workers))
+    total = len(jobs)
+    done = 0
+    progress_status(
+        say,
+        f"[{done}/{total}] reading {plural(total, 'unit')} across "
+        f"{plural(len(plans), 'card')} ({workers} at once)",
     )
 
-    say("  combining")
-    combined = _combine_units(project, source, outputs, say=say)
+    def read_job(job: _UnitJob) -> dict[str, Any]:
+        plan = plans[job.plan_index]
+        unit = plan.units[job.unit_no]
+        user = _unit_user_message(
+            plan.source, plan.role, job.unit_no, plan.unit_count, unit
+        )
+        return _read_unit(project, plan.system_unit, user)
+
+    def on_error(index: int, exc: BaseException) -> None:
+        job = jobs[index]
+        plan = plans[job.plan_index]
+        unit = plan.units[job.unit_no]
+        if len(plans) == 1:
+            context = (
+                f"while reading unit {job.unit_no + 1}/"
+                f"{plan.unit_count} ({unit['title']})"
+            )
+        else:
+            context = (
+                f"while reading {plan.source['cite_key']} unit "
+                f"{job.unit_no + 1}/{plan.unit_count} ({unit['title']})"
+            )
+        exc.add_note(context)
+
+    def on_success(index: int, outcome: dict[str, Any]) -> None:
+        nonlocal done
+        job = jobs[index]
+        _store_unit(
+            project,
+            store,
+            plans[job.plan_index],
+            job.unit_no,
+            outcome,
+        )
+        done += 1
+        progress_status(
+            say,
+            f"[{done}/{total}] reading {plural(total, 'unit')} across "
+            f"{plural(len(plans), 'card')} ({workers} at once)",
+        )
+
+    _run_stage_map(project, jobs, workers, read_job, on_success, on_error)
+
+
+def _write_combined_card(
+    project: Project,
+    store: Store,
+    plan: _CardPlan,
+    combined: dict[str, Any],
+) -> dict[str, Any]:
+    source = plan.source
     combined, ok, dropped, structure_dropped = check_combined_card(
         store, source["id"], combined
     )
-    checked += ok
-    dropped_total += dropped
-    checks = f"{checked} locations ok, {dropped_total} entries or quotes dropped"
+    plan.checked += ok
+    plan.dropped_total += dropped
+    checks = (
+        f"{plan.checked} locations ok, {plan.dropped_total} entries or quotes dropped"
+    )
     if structure_dropped:
         rows = "row" if structure_dropped == 1 else "rows"
         checks += f", {structure_dropped} structure {rows} dropped"
@@ -957,8 +1129,8 @@ def build_card(
         "kind": source["kind"],
         "source_hash": "sha256:" + (source["file_sha256"] or "")[:16],
         "model": card_model_signature(project),
-        "prompt_version": artefact_prompt_version(card_kind),
-        "role": role,
+        "prompt_version": artefact_prompt_version(plan.card_kind),
+        "role": plan.role,
         "generated": now()[:10],
         "checks": checks,
     }
@@ -971,11 +1143,114 @@ def build_card(
         "card",
         {"source": source["file_sha256"] or ""},
         card_model_signature(project),
-        artefact_prompt_version(card_kind),
+        artefact_prompt_version(plan.card_kind),
     )
     _index_card(project, store, source, combined)
-    build_project_note(project, store, source, card_record, say=say)
-    return md_file
+    return card_record
+
+
+def _run_card_combines(
+    project: Project,
+    store: Store,
+    plans: list[_CardPlan],
+    say: Callable[[str], None],
+) -> None:
+    if not plans:
+        return
+    total = len(plans)
+    workers = min(total, max(1, project.limits.unit_read_workers))
+    progress_section(say, f"Combining and writing {plural(total, 'card')}...")
+    if len(plans) == 1:
+        # Preserve old single-card behaviour: combine directly on the main thread.
+        plan = plans[0]
+        progress_status(say, f"combining {plan.source['cite_key']}")
+        outputs = [plan.outputs_by_unit[n] for n in range(plan.unit_count)]
+        combined = _combine_units(project, plan.source, outputs, say=say)
+        _write_combined_card(project, store, plan, combined)
+        progress_step(say, 1, 1, f"{plan.source['cite_key']}: card built")
+        return
+
+    combine_system = load_prompt("card_combine")
+    merge_system = load_prompt("card_merge")
+    jobs = [
+        _CombineJob(
+            source=dict(plan.source),
+            outputs=tuple(plan.outputs_by_unit[n] for n in range(plan.unit_count)),
+        )
+        for plan in plans
+    ]
+    done = 0
+    progress_status(say, f"[0/{total}] combining cards ({workers} at once)")
+
+    def combine_job(job: _CombineJob) -> dict[str, Any]:
+        return _combine_units(
+            project,
+            job.source,
+            list(job.outputs),
+            say=None,
+            combine_system=combine_system,
+            merge_system=merge_system,
+        )
+
+    def on_error(index: int, exc: BaseException) -> None:
+        exc.add_note(f"while combining {plans[index].source['cite_key']}")
+
+    def on_success(index: int, outcome: dict[str, Any]) -> None:
+        nonlocal done
+        plan = plans[index]
+        cite_key = plan.source["cite_key"]
+        _write_combined_card(project, store, plan, outcome)
+        done += 1
+        progress_step(say, done, total, f"{cite_key}: card built")
+        progress_status(say, f"[{done}/{total}] combining cards ({workers} at once)")
+
+    _run_stage_map(project, jobs, workers, combine_job, on_success, on_error)
+
+
+def build_cards(
+    project: Project,
+    store: Store,
+    sources: Iterable[Any],
+    say: Callable[[str], None] = print,
+    *,
+    reuse_units: bool = True,
+) -> list[Path]:
+    """Build cards (not project notes) for sources using global stage maps."""
+    sources = unique_sources(sources)
+    if not sources:
+        return []
+    progress_status(say, f"preparing {plural(len(sources), 'card')}...")
+    plans, jobs = _prepare_cards(project, store, sources, reuse_units=reuse_units)
+    cached = sum(plan.unit_count for plan in plans) - len(jobs)
+    detail = f"{plural(len(jobs), 'unit')} to read"
+    if cached:
+        detail += f", {plural(cached, 'unit')} cached"
+    progress_section(
+        say,
+        f"Rebuilding {plural(len(plans), 'card')} ({detail})...",
+    )
+    _run_unit_reads(project, store, plans, jobs, say=say)
+    for plan in plans:
+        store.conn.execute(
+            "DELETE FROM units WHERE source_id=? AND unit_no>=?",
+            (plan.source["id"], plan.unit_count),
+        )
+        plan.units = []
+    store.conn.commit()
+    _run_card_combines(project, store, plans, say=say)
+    return [card_path(project, plan.source["cite_key"]) for plan in plans]
+
+
+def build_card(
+    project: Project,
+    store: Store,
+    source: Any,
+    say: Callable[[str], None] = print,
+    reuse_units: bool = True,
+) -> Path:
+    paths = build_cards(project, store, [source], say=say, reuse_units=reuse_units)
+    build_project_note(project, store, source, say=say)
+    return paths[0]
 
 
 def _index_card(project: Project, store: Store, source: Any, card: dict) -> None:
@@ -1015,38 +1290,86 @@ def _index_card(project: Project, store: Store, source: Any, card: dict) -> None
     store.replace_card_chunks(source["id"], chunks, vectors)
 
 
-def build_project_note(
+@dataclass(frozen=True)
+class _ProjectNoteContext:
+    questions: list[tuple[str, str]]
+    questions_digest: str
+    project_text: str
+    project_digest: str
+
+
+@dataclass
+class _ProjectNotePlan:
+    source: Any
+    md_path: Path
+    json_file: Path
+    card_record: dict[str, Any]
+    card_digest: str
+    questions_digest: str
+    project_digest: str
+    citations_digest: str
+    cited_in_drafts: dict[str, int] | None
+    reuse: bool
+    existing: dict[str, Any]
+    rel_user: str | None = None
+    system: str = ""
+
+
+def _project_note_context(project: Project) -> _ProjectNoteContext:
+    questions = open_questions(project)
+    return _ProjectNoteContext(
+        questions=questions,
+        questions_digest=text_hash(questions_digest_text(questions)),
+        project_text=relevance_spec(project),
+        project_digest=text_hash(relevance_spec_text(project)),
+    )
+
+
+def _citations_snapshot(
+    project: Project, cite_key: str
+) -> tuple[dict[str, int] | None, str]:
+    index = project.state_dir / "citations.json"
+    if not index.exists():
+        return None, ""
+    try:
+        data = json.loads(index.read_text(encoding="utf-8"))
+    except json.JSONDecodeError:
+        return None, ""
+    uses = data.get(cite_key, {})
+    cited = uses if isinstance(uses, dict) else {}
+    digest = text_hash(json.dumps(uses, sort_keys=True))
+    return cited, digest
+
+
+def _prepare_project_note(
     project: Project,
     store: Store,
     source: Any,
     card_record: dict[str, Any] | None = None,
-    say: Callable[[str], None] = print,
-) -> Path:
+    *,
+    context: _ProjectNoteContext | None = None,
+) -> _ProjectNotePlan:
     if not has_card(source):
         raise ValueError(no_card_message(str(source["cite_key"]), source))
+    if context is None:
+        context = _project_note_context(project)
     md_path = project_note_path(project, source["cite_key"])
     json_file = project_note_json_path(project, source["cite_key"])
     card_record = card_record or read_card_data(project, source["cite_key"])
     card_digest = json_hash(card_record)
-    questions = open_questions(project)
-    questions_digest = text_hash(questions_digest_text(questions))
-    project_text = relevance_spec(project)
-    project_digest = text_hash(relevance_spec_text(project))
-
     existing = read_json(json_file)
     reuse = (
         bool(existing)
         and existing.get("card_hash") == card_digest
-        and existing.get("questions_hash") == questions_digest
-        and existing.get("project_hash") == project_digest
+        and existing.get("questions_hash") == context.questions_digest
+        and existing.get("project_hash") == context.project_digest
         and same_model(existing.get("model"), project.models.summarising)
         and store.note_prompt_current(project.rel(json_file), "project_note")
     )
-    if reuse:
-        overall = existing.get("overall", "")
-        relevance = existing.get("relevance", [])
-    elif questions:
-        say("  relating to the project's open questions")
+    cited_uses, citations_digest = _citations_snapshot(project, source["cite_key"])
+    rel_user: str | None = None
+    system = ""
+    if not reuse and context.questions:
         spec_prov = Provenance(
             origin=Origin.PROJECT_SPEC,
             epistemic_status=EpistemicStatus.AUTHORITATIVE,
@@ -1055,11 +1378,11 @@ def build_project_note(
         rel_user = (
             render_xml_block(
                 "writer_project_spec",
-                project_text or "(project.md is empty)",
+                context.project_text or "(project.md is empty)",
                 provenance=spec_prov,
             )
             + "\n\nOpen questions, with the labels to use:\n"
-            + format_questions(questions)
+            + format_questions(context.questions)
             + "\n\n"
             + render_xml_block(
                 "source_card",
@@ -1069,74 +1392,207 @@ def build_project_note(
                 ),
             )
         )
-        rel = chat_json(
-            project,
-            load_prompt("card_relevance"),
-            rel_user,
-            RELEVANCE_SCHEMA,
-            stage="summarising",
-        )
-        overall = str(rel.get("overall", "")).strip()
-        relevance = list(rel.get("relevance", []))
+        system = load_prompt("card_relevance")
+    return _ProjectNotePlan(
+        source=source,
+        md_path=md_path,
+        json_file=json_file,
+        card_record=card_record,
+        card_digest=card_digest,
+        questions_digest=context.questions_digest,
+        project_digest=context.project_digest,
+        citations_digest=citations_digest,
+        cited_in_drafts=cited_uses,
+        reuse=reuse,
+        existing=existing,
+        rel_user=rel_user,
+        system=system,
+    )
+
+
+def _write_project_note(
+    project: Project,
+    store: Store,
+    plan: _ProjectNotePlan,
+    relevance_result: dict[str, Any] | None,
+) -> Path:
+    if relevance_result is not None:
+        overall = str(relevance_result.get("overall", "")).strip()
+        relevance = list(relevance_result.get("relevance", []))
+    elif plan.reuse:
+        overall = plan.existing.get("overall", "")
+        relevance = plan.existing.get("relevance", [])
     else:
         overall = ""
         relevance = []
-
-    cited_uses = _cited_in_drafts_map(project, source["cite_key"])
-    citations_digest = _citations_hash(project, source["cite_key"])
+    source = plan.source
     meta = {
         "source_key": source["key"],
         "cite_key": source["cite_key"],
-        "card_hash": card_digest,
-        "questions_hash": questions_digest,
-        "project_hash": project_digest,
-        "citations_hash": citations_digest,
+        "card_hash": plan.card_digest,
+        "questions_hash": plan.questions_digest,
+        "project_hash": plan.project_digest,
+        "citations_hash": plan.citations_digest,
         "model": model_identity(project.models.summarising),
     }
     note_record = {
         **meta,
         "overall": overall,
         "relevance": relevance,
-        "cited_in_drafts": cited_uses,
+        "cited_in_drafts": plan.cited_in_drafts,
     }
-    write_json(json_file, note_record)
-    write_with_frontmatter(md_path, meta, render_project_note(note_record))
+    write_json(plan.json_file, note_record)
+    write_with_frontmatter(plan.md_path, meta, render_project_note(note_record))
     store.record_note(
-        project.rel(json_file),
+        project.rel(plan.json_file),
         "project_note",
         {
-            "card": card_digest,
-            "questions": questions_digest,
-            "project": project_digest,
-            "citations": citations_digest,
+            "card": plan.card_digest,
+            "questions": plan.questions_digest,
+            "project": plan.project_digest,
+            "citations": plan.citations_digest,
         },
         model_identity(project.models.summarising),
         artefact_prompt_version("project_note"),
     )
-    return md_path
+    return plan.md_path
+
+
+def _run_project_notes(
+    project: Project,
+    store: Store,
+    plans: list[_ProjectNotePlan],
+    say: Callable[[str], None],
+) -> list[Path]:
+    immediate = [plan for plan in plans if plan.rel_user is None]
+    jobs = [plan for plan in plans if plan.rel_user is not None]
+    total = len(plans)
+    done = 0
+    if total:
+        progress_section(
+            say,
+            f"Updating {plural(total, 'project note')} "
+            f"({len(jobs)} to write with the model)...",
+        )
+    for plan in immediate:
+        try:
+            _write_project_note(project, store, plan, None)
+        except Exception as exc:  # noqa: BLE001
+            exc.add_note(f"while writing project note {plan.source['cite_key']}")
+            raise
+        done += 1
+        label = "project note reused" if plan.reuse else "project note updated"
+        progress_step(
+            say,
+            done,
+            total,
+            f"{plan.source['cite_key']}: {label}",
+        )
+    if len(jobs) == 1:
+        plan = jobs[0]
+        progress_status(say, f"summarising project note {plan.source['cite_key']}")
+        try:
+            result = chat_json(
+                project,
+                plan.system,
+                plan.rel_user,
+                RELEVANCE_SCHEMA,
+                stage="summarising",
+            )
+            _write_project_note(project, store, plan, result)
+        except Exception as exc:  # noqa: BLE001
+            exc.add_note(
+                f"while relating {plan.source['cite_key']} "
+                "to the project's open questions"
+            )
+            raise
+        done += 1
+        progress_step(
+            say,
+            done,
+            total,
+            f"{plan.source['cite_key']}: project note built",
+        )
+    elif jobs:
+        workers = min(len(jobs), max(1, project.limits.unit_read_workers))
+        progress_status(
+            say,
+            f"[{done}/{total}] summarising project notes ({workers} at once)",
+        )
+
+        def relevance_job(plan: _ProjectNotePlan) -> dict[str, Any]:
+            return chat_json(
+                project,
+                plan.system,
+                plan.rel_user,
+                RELEVANCE_SCHEMA,
+                stage="summarising",
+            )
+
+        def on_error(index: int, exc: BaseException) -> None:
+            exc.add_note(
+                f"while relating {jobs[index].source['cite_key']} "
+                "to the project's open questions"
+            )
+
+        def on_success(index: int, result: dict[str, Any]) -> None:
+            nonlocal done
+            plan = jobs[index]
+            _write_project_note(project, store, plan, result)
+            done += 1
+            progress_step(
+                say,
+                done,
+                total,
+                f"{plan.source['cite_key']}: project note built",
+            )
+            progress_status(
+                say,
+                f"[{done}/{total}] summarising project notes ({workers} at once)",
+            )
+
+        _run_stage_map(project, jobs, workers, relevance_job, on_success, on_error)
+    return [plan.md_path for plan in plans]
+
+
+def build_project_notes(
+    project: Project,
+    store: Store,
+    sources: Iterable[Any],
+    say: Callable[[str], None] = print,
+) -> list[Path]:
+    sources = unique_sources(sources)
+    if not sources:
+        return []
+    progress_status(say, f"preparing {plural(len(sources), 'project note')}...")
+    for source in sources:
+        if not has_card(source):
+            raise ValueError(no_card_message(str(source["cite_key"]), source))
+    context = _project_note_context(project)
+    plans = [
+        _prepare_project_note(project, store, source, context=context)
+        for source in sources
+    ]
+    return _run_project_notes(project, store, plans, say=say)
+
+
+def build_project_note(
+    project: Project,
+    store: Store,
+    source: Any,
+    card_record: dict[str, Any] | None = None,
+    say: Callable[[str], None] = print,
+) -> Path:
+    plan = _prepare_project_note(project, store, source, card_record=card_record)
+    return _run_project_notes(project, store, [plan], say=say)[0]
 
 
 def _cited_in_drafts_map(project: Project, cite_key: str) -> dict[str, int] | None:
-    index = project.state_dir / "citations.json"
-    if not index.exists():
-        return None
-    try:
-        data = json.loads(index.read_text(encoding="utf-8"))
-    except json.JSONDecodeError:
-        return None
-    uses = data.get(cite_key, {})
-    return uses if isinstance(uses, dict) else {}
+    return _citations_snapshot(project, cite_key)[0]
 
 
 def _citations_hash(project: Project, cite_key: str) -> str:
-    index = project.state_dir / "citations.json"
-    if not index.exists():
-        return ""
-    try:
-        data = json.loads(index.read_text(encoding="utf-8"))
-    except json.JSONDecodeError:
-        return ""
-    return text_hash(json.dumps(data.get(cite_key, {}), sort_keys=True))
+    return _citations_snapshot(project, cite_key)[1]
 
 
 CARD_MODEL_CHANGED_REASON = "card model changed"

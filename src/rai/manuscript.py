@@ -29,6 +29,18 @@ from typing import Any
 
 from .cards import read_json, text_hash, write_json
 from .config import Project
+from .progress import (
+    plural,
+)
+from .progress import (
+    section as progress_section,
+)
+from .progress import (
+    status as progress_status,
+)
+from .progress import (
+    step as progress_step,
+)
 from .store import now
 
 DRAFT_SUFFIXES = {".md": "markdown", ".markdown": "markdown", ".typ": "typst"}
@@ -621,17 +633,17 @@ def indexed_on(project: Project, path: Path) -> str:
     return datetime.fromtimestamp(path.stat().st_mtime, UTC).date().isoformat()
 
 
-def index_draft(
-    project: Project, path: Path, say: Callable[[str], None] = print
-) -> Path:
-    """Compute and write one draft's deterministic section index."""
-    record = build_section_index(project, path)
-    say(f"  indexing {record['file']} ({len(record['sections'])} section(s))")
+def _write_draft_index(project: Project, path: Path, record: dict[str, Any]) -> Path:
     jpath = index_json_path(project, path)
     out = index_md_path(project, path)
     write_json(jpath, record)
     out.write_text(render_draft_index(record), encoding="utf-8")
     return out
+
+
+def index_draft(project: Project, path: Path) -> Path:
+    """Compute and write one draft's deterministic section index."""
+    return _write_draft_index(project, path, build_section_index(project, path))
 
 
 def write_citation_index(project: Project) -> None:
@@ -677,13 +689,28 @@ def build_manuscript(
         targets = [canonical or only]
     else:
         targets = all_files
-    done: list[Path] = []
+    changed: list[Path] = []
     for path in targets:
         jpath = index_json_path(project, path)
         current_hash = text_hash(path.read_text(encoding="utf-8"))
         cached = read_json(jpath) if jpath.exists() else {}
         if cached.get("file_hash") != current_hash or not _valid_index(cached):
-            done.append(index_draft(project, path, say=say))
+            changed.append(path)
+    done: list[Path] = []
+    if changed:
+        total = len(changed)
+        progress_section(say, f"Indexing {plural(total, 'draft file')}...")
+        for index, path in enumerate(changed, start=1):
+            progress_status(say, f"[{index}/{total}] indexing {project.rel(path)}")
+            record = build_section_index(project, path)
+            done.append(_write_draft_index(project, path, record))
+            progress_step(
+                say,
+                index,
+                total,
+                f"{record['file']}: indexed "
+                f"({plural(len(record['sections']), 'section')})",
+            )
     # Prune index files for drafts that were deleted or renamed.
     live_ids = {chapter_id(p, project) for p in all_files}
     if project.manuscript_dir.exists():
