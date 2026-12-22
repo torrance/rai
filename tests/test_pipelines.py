@@ -1898,20 +1898,27 @@ def test_cards_plain_defers_and_all_clears(built):
     assert "Deferred (stale only because the model changed)" in out.output
     assert "2 card(s)" in out.output and "rai cards --all" in out.output
 
-    # An explicit key builds that card; the other source's trailing note defers.
+    # An explicit key builds only that card and note; unrelated sources stay untouched.
     STAGES.clear()
     out = CliRunner().invoke(
         app, ["--project", str(project.root), "cards", "writer2024"]
     )
     assert out.exit_code == 0, out.output
     assert "reading" in STAGES
-    assert "1 project note(s)" in out.output
-    assert "--notes-only --all" in out.output
+    assert "second2024" not in out.output
+    assert "Deferred" not in out.output
     _r, deferred_notes = cards.partition_model_only(
         cards.stale_project_note_details(project, built.store),
         cards.PROJECT_NOTE_MODEL_CHANGED_REASON,
     )
     assert [s["cite_key"] for s, _ in deferred_notes] == ["second2024"]
+
+    notes_out = CliRunner().invoke(
+        app, ["--project", str(project.root), "cards", "--notes-only"]
+    )
+    assert notes_out.exit_code == 0, notes_out.output
+    assert "1 project note(s)" in notes_out.output
+    assert "--notes-only --all" in notes_out.output
 
     out = CliRunner().invoke(app, ["--project", str(project.root), "cards", "--all"])
     assert out.exit_code == 0, out.output
@@ -2546,3 +2553,55 @@ def test_check_unit_and_combined_card_rescue_verbatim_elsewhere_quotes(project):
         assert combined_out["passages"][0]["location"] == "p. 310"
     finally:
         store.close()
+
+
+def test_cli_cards_rejects_unknown_cite_keys_and_scopes_project_notes(
+    project, fake_ollama, monkeypatch
+):
+    from typer.testing import CliRunner
+
+    from rai.cli import app
+
+    for key in ("keyA", "keyB"):
+        md = project.sources_local_dir / f"{key}.md"
+        md.write_text(SAMPLE, encoding="utf-8")
+        (project.sources_local_dir / f"{key}.md.yaml").write_text(
+            f"title: {key}\nauthors: [A. Writer]\nyear: 2024\ncite_key: {key}\n",
+            encoding="utf-8",
+        )
+    ingest_local(project, say=lambda _: None)
+
+    runner = CliRunner()
+    unknown = runner.invoke(
+        app, ["--project", str(project.root), "cards", "unknown_key"]
+    )
+    assert unknown.exit_code == 1
+    assert "Unknown source(s): unknown_key" in unknown.output
+
+    # Build keyB's card first so keyB has a stale (missing) project note.
+    monkeypatch.setattr(cards, "chat_json", fake_chat)
+    store = Store(project)
+    try:
+        key_b = store.source("keyB")
+        cards.build_cards(project, store, [key_b], say=lambda _: None)
+    finally:
+        store.close()
+
+    note_targets: list[str] = []
+    real_build_notes = cards.build_project_notes
+
+    def spy_build_notes(proj, st, targets, say=print):
+        note_targets.extend(str(t["cite_key"]) for t in targets)
+        return real_build_notes(proj, st, targets, say=say)
+
+    monkeypatch.setattr(cards, "build_project_notes", spy_build_notes)
+    res = runner.invoke(app, ["--project", str(project.root), "cards", "keyA"])
+    assert res.exit_code == 0, res.output
+    assert note_targets == ["keyA"]
+
+    note_targets.clear()
+    notes_only = runner.invoke(
+        app, ["--project", str(project.root), "cards", "--notes-only", "keyA"]
+    )
+    assert notes_only.exit_code == 0, notes_only.output
+    assert note_targets == ["keyA"]

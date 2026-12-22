@@ -9,7 +9,7 @@ import shutil
 import subprocess
 from functools import wraps
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any
 
 import typer
 
@@ -586,24 +586,25 @@ def inspect(
 
     project = _project()
     store = Store(project)
-    row = store.source(source)
-    if row is None:
-        typer.secho(f"No source {source!r}.", fg="red")
-        raise typer.Exit(1)
-    if is_metadata_only(row):
-        say(read_unavailable_message(str(row["cite_key"] or source)))
+    try:
+        row = store.source(source)
+        if row is None:
+            typer.secho(f"No source {source!r}.", fg="red")
+            raise typer.Exit(1)
+        if is_metadata_only(row):
+            say(read_unavailable_message(str(row["cite_key"] or source)))
+            return
+        say(f"{row['cite_key']}: {row['title']} ({row['year']})  [{row['status']}]")
+        if row["status_detail"]:
+            say(f"  note: {row['status_detail']}")
+        blocks = store.blocks(row["id"])
+        say(f"  {len(blocks)} blocks\n")
+        for b in blocks[: limit or None]:
+            where = loc_label([b]) or f"seq {b['seq']}"
+            text = b["text"] if len(b["text"]) < 300 else b["text"][:300] + " ..."
+            say(f"[{where} | {b['kind']} | {b['heading_path'] or '-'}]\n  {text}")
+    finally:
         store.close()
-        return
-    say(f"{row['cite_key']}: {row['title']} ({row['year']})  [{row['status']}]")
-    if row["status_detail"]:
-        say(f"  note: {row['status_detail']}")
-    blocks = store.blocks(row["id"])
-    say(f"  {len(blocks)} blocks\n")
-    for b in blocks[: limit or None]:
-        where = loc_label([b]) or f"seq {b['seq']}"
-        text = b["text"] if len(b["text"]) < 300 else b["text"][:300] + " ..."
-        say(f"[{where} | {b['kind']} | {b['heading_path'] or '-'}]\n  {text}")
-    store.close()
 
 
 @app.command()
@@ -816,74 +817,98 @@ def cards(
         say(card_diff(project, diff))
         return
     store = Store(project)
-    deferred_notes = 0
-    if notes_only:
-        if all_sources:
-            targets = [
-                s
-                for s in store.sources()
-                if has_card(s) and card_json_path(project, s["cite_key"]).exists()
-            ]
+    try:
+        requested: list[Any] = []
+        if cite_keys:
+            resolved = [(k, store.source(k)) for k in cite_keys]
+            missing = list(dict.fromkeys(k for k, s in resolved if s is None))
+            if missing:
+                typer.secho(f"Unknown source(s): {', '.join(missing)}", fg="red")
+                raise typer.Exit(1)
+            requested = unique_sources(s for _, s in resolved if s is not None)
+        deferred_notes = 0
+        if notes_only:
+            if cite_keys:
+                targets = []
+                for source in requested:
+                    if not has_card(source):
+                        say(no_card_message(str(source["cite_key"]), source))
+                    elif not card_json_path(project, source["cite_key"]).exists():
+                        say(
+                            f"No card built yet for {source['cite_key']}; "
+                            f"run `rai cards {source['cite_key']}` first."
+                        )
+                    else:
+                        targets.append(source)
+            elif all_sources:
+                targets = [
+                    s
+                    for s in store.sources()
+                    if has_card(s) and card_json_path(project, s["cite_key"]).exists()
+                ]
+            else:
+                rebuild, deferred = partition_model_only(
+                    stale_project_note_details(project, store),
+                    PROJECT_NOTE_MODEL_CHANGED_REASON,
+                )
+                targets = [s for s, _ in rebuild]
+                deferred_notes = len(deferred)
+            if targets:
+                build_project_notes(project, store, targets, say=say)
+            say(f"{len(targets)} project note(s) refreshed.")
+            if deferred_notes:
+                typer.secho(
+                    f"{deferred_notes} project note(s) deferred (stale only because "
+                    "the model changed); run `rai cards --notes-only --all` to "
+                    "rebuild them.",
+                    fg="yellow",
+                )
+            return
+        deferred_cards = 0
+        if cite_keys:
+            targets = requested
+        elif all_sources:
+            targets = store.sources()
         else:
             rebuild, deferred = partition_model_only(
-                stale_project_note_details(project, store),
-                PROJECT_NOTE_MODEL_CHANGED_REASON,
+                stale_card_details(project, store), CARD_MODEL_CHANGED_REASON
             )
             targets = [s for s, _ in rebuild]
-            deferred_notes = len(deferred)
+            deferred_cards = len(deferred)
+        for source in [s for s in targets if not has_card(s)]:
+            say(no_card_message(str(source["cite_key"]), source))
+        targets = unique_sources(s for s in targets if has_card(s))
         if targets:
+            build_cards(project, store, targets, say=say)
             build_project_notes(project, store, targets, say=say)
-        say(f"{len(targets)} project note(s) refreshed.")
-        if deferred_notes:
+        if not cite_keys:
+            note_details = stale_project_note_details(project, store)
+            if not all_sources:
+                note_details, deferred = partition_model_only(
+                    note_details, PROJECT_NOTE_MODEL_CHANGED_REASON
+                )
+                deferred_notes = len(deferred)
+            if note_details:
+                build_project_notes(
+                    project, store, [source for source, _ in note_details], say=say
+                )
+        say(f"{len(targets)} card(s) built.")
+        if deferred_cards or deferred_notes:
+            parts = []
+            if deferred_cards:
+                parts.append(f"{deferred_cards} card(s)")
+            if deferred_notes:
+                parts.append(f"{deferred_notes} project note(s)")
+            remedy = (
+                "rai cards --all" if deferred_cards else "rai cards --notes-only --all"
+            )
             typer.secho(
-                f"{deferred_notes} project note(s) deferred (stale only because "
-                "the model changed); run `rai cards --notes-only --all` to "
-                "rebuild them.",
+                f"Deferred (stale only because the model changed): {', '.join(parts)}; "
+                f"run `{remedy}` to rebuild them.",
                 fg="yellow",
             )
+    finally:
         store.close()
-        return
-    deferred_cards = 0
-    if cite_keys:
-        targets = [s for k in cite_keys if (s := store.source(k)) is not None]
-    elif all_sources:
-        targets = store.sources()
-    else:
-        rebuild, deferred = partition_model_only(
-            stale_card_details(project, store), CARD_MODEL_CHANGED_REASON
-        )
-        targets = [s for s, _ in rebuild]
-        deferred_cards = len(deferred)
-    for source in [s for s in targets if not has_card(s)]:
-        say(no_card_message(str(source["cite_key"]), source))
-    targets = unique_sources(s for s in targets if has_card(s))
-    if targets:
-        build_cards(project, store, targets, say=say)
-        build_project_notes(project, store, targets, say=say)
-    note_details = stale_project_note_details(project, store)
-    if not all_sources:
-        note_details, deferred = partition_model_only(
-            note_details, PROJECT_NOTE_MODEL_CHANGED_REASON
-        )
-        deferred_notes = len(deferred)
-    if note_details:
-        build_project_notes(
-            project, store, [source for source, _ in note_details], say=say
-        )
-    say(f"{len(targets)} card(s) built.")
-    if deferred_cards or deferred_notes:
-        parts = []
-        if deferred_cards:
-            parts.append(f"{deferred_cards} card(s)")
-        if deferred_notes:
-            parts.append(f"{deferred_notes} project note(s)")
-        remedy = "rai cards --all" if deferred_cards else "rai cards --notes-only --all"
-        typer.secho(
-            f"Deferred (stale only because the model changed): {', '.join(parts)}; "
-            f"run `{remedy}` to rebuild them.",
-            fg="yellow",
-        )
-    store.close()
 
 
 @app.command(name="map")
