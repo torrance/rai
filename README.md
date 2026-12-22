@@ -281,7 +281,7 @@ Then:
    - **Open questions**: the questions the project must answer, one per line. rai relates *every* source to these, and the corpus map reports how well your library covers each. Give each a short name in square brackets, such as `- [q-autonomy] How free are riders to refuse work?`. The name is what maps and decisions link to, and it survives you reordering the list. Keep them current: a question you do not list is a question rai cannot see.
    - **Scope notes**: what is in and out.
 
-   Changes to the thesis, reader, open questions or scope notes cause rai to redo the relevance notes. Changes to the outline do not.
+   Changes to any section except the outline (such as thesis, reader, open questions, scope notes, or custom sections you add) cause rai to redo the relevance notes. Changes to the outline do not.
 4. **Index and summarise your library:**
    ```bash
    rai ingest --dry-run      # lists what would be ingested

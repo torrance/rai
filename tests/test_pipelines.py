@@ -2605,3 +2605,30 @@ def test_cli_cards_rejects_unknown_cite_keys_and_scopes_project_notes(
     )
     assert notes_only.exit_code == 0, notes_only.output
     assert note_targets == ["keyA"]
+
+
+def test_parse_project_sections_and_relevance_spec_handles_h1_and_custom_sections(
+    project,
+):
+    project.project_md.write_text(
+        "# Project Title\n\n"
+        "## Thesis\nMain claim.\n\n"
+        "## Active focus (current phase)\nChapter 2.\n\n"
+        "## Outline\n1. Draft outline.\n",
+        encoding="utf-8",
+    )
+    assert cards.parse_project_sections(project.project_text) == [
+        ("Thesis", "Main claim."),
+        ("Active focus (current phase)", "Chapter 2."),
+        ("Outline", "1. Draft outline."),
+    ]
+    spec = cards.relevance_spec(project)
+    assert "## Active focus (current phase)\nChapter 2." in spec
+    assert "Draft outline." not in spec
+
+    # H1-only project.md skips empty top-level title and keeps non-empty sections.
+    h1_only = "# Project Title\n\n# Thesis\nH1 thesis.\n\n# Outline\n1. Skip.\n"
+    assert cards.parse_project_sections(h1_only) == [
+        ("Thesis", "H1 thesis."),
+        ("Outline", "1. Skip."),
+    ]

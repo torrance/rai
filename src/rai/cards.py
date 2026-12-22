@@ -266,18 +266,15 @@ def _open_question_items(project: Project) -> list[str]:
     """Top-level list items under the 'Open questions' heading of project.md."""
     if not project.project_md.exists():
         return []
-    text = project.project_md.read_text(encoding="utf-8")
-    match = re.search(
-        r"^#+\s*Open questions\s*$(.*?)(?=^#+\s|\Z)",
-        text,
-        re.MULTILINE | re.DOTALL | re.IGNORECASE,
+    body = _section_body(
+        project.project_md.read_text(encoding="utf-8"), "Open questions"
     )
-    if not match:
+    if not body:
         return []
     questions: list[str] = []
     current: list[str] | None = None
     base_indent: int | None = None
-    for raw in match.group(1).splitlines():
+    for raw in body.splitlines():
         if not raw.strip():
             continue
         indent = len(raw) - len(raw.lstrip())
@@ -302,32 +299,50 @@ def _open_question_items(project: Project) -> list[str]:
     return [q for q in questions if q]
 
 
-# The parts of project.md that decide how a source bears on the project. The
-# outline, say, does not: fixing a typo there should not re-run relevance for the
-# whole library.
-RELEVANCE_SECTIONS = ("Thesis", "Reader", "Open questions", "Scope notes")
+_SUBHEADING_RE = re.compile(r"^#{2,6}[ \t]+(.+?)[ \t]*$", re.MULTILINE)
+_ANY_HEADING_RE = re.compile(r"^#+[ \t]+(.+?)[ \t]*$", re.MULTILINE)
+
+
+def parse_project_sections(text: str) -> list[tuple[str, str]]:
+    """Parse non-empty Markdown sections from project.md in document order."""
+    headings = list(_SUBHEADING_RE.finditer(text))
+    if not headings:
+        headings = list(_ANY_HEADING_RE.finditer(text))
+    sections: list[tuple[str, str]] = []
+    for idx, match in enumerate(headings):
+        start = match.end()
+        end = headings[idx + 1].start() if idx + 1 < len(headings) else len(text)
+        heading = match.group(1).strip()
+        lines = text[start:end].splitlines()
+        while lines and not lines[0].strip():
+            lines.pop(0)
+        while lines and not lines[-1].strip():
+            lines.pop()
+        body = "\n".join(lines).rstrip()
+        if heading and body:
+            sections.append((heading, body))
+    return sections
 
 
 def _section_body(text: str, heading: str) -> str:
-    match = re.search(
-        rf"^#+\s*{re.escape(heading)}\s*$(.*?)(?=^#+\s|\Z)",
-        text,
-        re.MULTILINE | re.DOTALL | re.IGNORECASE,
-    )
-    return match.group(1).strip() if match else ""
+    target = heading.strip().casefold()
+    for name, body in parse_project_sections(text):
+        if name.casefold() == target:
+            return body
+    return ""
 
 
 def relevance_spec(project: Project) -> str:
     """What the relevance and corpus-map prompts are shown of project.md.
 
-    The thesis, reader, open questions and scope notes. A project.md with none
-    of those headings is shown whole.
+    Every non-empty section except the outline. A project.md with no non-outline
+    sections is shown whole.
     """
     text = project.project_text.strip()
     parts = [
         f"## {heading}\n{body}"
-        for heading in RELEVANCE_SECTIONS
-        if (body := _section_body(text, heading))
+        for heading, body in parse_project_sections(text)
+        if heading.casefold() != "outline"
     ]
     return "\n\n".join(parts) if parts else text
 

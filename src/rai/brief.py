@@ -20,7 +20,7 @@ from .candidates import (
     effective_reading,
     with_library_status,
 )
-from .cards import open_questions, read_json
+from .cards import _section_body, open_questions, parse_project_sections, read_json
 from .config import Project, estimate_tokens
 from .history import atomic_write_text, digest_covers, latest_session_end
 from .history_index import history_sessions, last_turns_hint, links_for
@@ -90,15 +90,6 @@ def _stale_summary(status: Status) -> str:
         "for changed content or `rai refresh --all-stale` for model-only "
         "staleness): " + text
     )
-
-
-def _section(text: str, heading: str) -> str:
-    match = re.search(
-        rf"^#+\s*{re.escape(heading)}\s*$(.*?)(?=^#+\s|\Z)",
-        text,
-        re.MULTILINE | re.DOTALL | re.IGNORECASE,
-    )
-    return match.group(1).strip() if match else ""
 
 
 def _first_paragraph(text: str) -> str:
@@ -176,7 +167,7 @@ class ContextCompiler:
         return render_xml_block("how_to_read", body, origin=Origin.HARNESS.value)
 
     def _thesis_block(self, project_md: str) -> str:
-        thesis = _section(project_md, "Thesis") or _first_paragraph(project_md)
+        thesis = _section_body(project_md, "Thesis") or _first_paragraph(project_md)
         if not thesis or thesis.startswith(PLACEHOLDER_THESIS):
             return render_xml_block(
                 "writer_thesis",
@@ -193,11 +184,29 @@ class ContextCompiler:
         if not questions:
             return None
         items = [
-            render_xml_block("question", _esc(_clip(text, 300)), id=qid)
+            render_xml_block("question", _esc(_clip(text, 2500)), id=qid)
             for qid, text in questions
         ]
         return render_xml_block(
             "open_questions", "\n".join(items), provenance=writer_prose_provenance()
+        )
+
+    def _project_notes_block(self, project_md: str, limit: int = 2400) -> str | None:
+        excluded = {"thesis", "open questions", "outline"}
+        parts = [
+            f"## {heading}\n{body}"
+            for heading, body in parse_project_sections(project_md)
+            if heading.casefold() not in excluded
+        ]
+        if not parts:
+            return None
+        text = "\n\n".join(parts)
+        if len(text) > limit:
+            text = text[: limit - 1].rstrip() + "…"
+        return render_xml_block(
+            "project_notes",
+            _esc(text),
+            provenance=writer_prose_provenance(),
         )
 
     def _draft_lines(self) -> list[str]:
@@ -635,6 +644,10 @@ class ContextCompiler:
         ]
         if (questions := self._open_questions_block()) is not None:
             sections.append(questions)
+        notes_index: int | None = None
+        if (notes := self._project_notes_block(project_md)) is not None:
+            notes_index = len(sections)
+            sections.append(notes)
         draft_index = len(sections)
         sections.append(self._draft_map_block(draft_lines))
         sections.append(self._library_block(status, corpus_json))
@@ -711,6 +724,15 @@ class ContextCompiler:
             shrunk = self._objections_block(2)
             if shrunk is not None:
                 sections[objections_index] = shrunk
+                text = render()
+
+        if notes_index is not None:
+            for limit in (1200, 600):
+                if not over():
+                    break
+                shrunk_notes = self._project_notes_block(project_md, limit=limit)
+                if shrunk_notes is not None:
+                    sections[notes_index] = shrunk_notes
                 text = render()
 
         if over():

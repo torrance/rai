@@ -252,3 +252,23 @@ def test_card_unit_prompts_only_advertise_single_block_markers():
         text = (PROMPT_DIR / f"{name}.md").read_text(encoding="utf-8")
         assert "seq:N" in text and "seq:12" in text
         assert "seq:A-B" not in text and "seq:12-15" not in text
+
+
+def test_brief_project_notes_xml_valid_and_shrinks_under_budget(project, monkeypatch):
+    project.project_md.write_text(
+        "# T\n\n"
+        "## Thesis\nPlatforms are less flexible.\n\n"
+        "## Active focus (current phase)\n" + ("focus word " * 300) + "\n",
+        encoding="utf-8",
+    )
+    normal = ET.fromstring(build_brief(project))
+    notes = next(child for child in normal if child.tag == "project_notes")
+    assert notes.attrib["origin"] == "writer_prose"
+    assert "## Active focus (current phase)" in (notes.text or "")
+
+    monkeypatch.setattr(brief_module, "BUDGET_TOKENS", 1)
+    shrunk_root = ET.fromstring(build_brief(project))
+    shrunk_notes = next(child for child in shrunk_root if child.tag == "project_notes")
+    body = (shrunk_notes.text or "").strip()
+    assert len(body) <= 600
+    assert body.endswith("…")

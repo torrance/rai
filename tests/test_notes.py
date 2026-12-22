@@ -157,3 +157,57 @@ def test_server_after_record_leaves_frozen_snapshot_untouched(project):
     _after_record(project)
     assert "Mid-session decision." in project.brief_path.read_text(encoding="utf-8")
     assert project.brief_frozen_path.read_text(encoding="utf-8") == "FROZEN"
+
+
+def test_custom_project_sections_reach_brief_and_relevance_spec_without_outline(
+    project,
+):
+    from rai.cards import relevance_spec
+
+    project.project_md.write_text(
+        "# T\n\n"
+        "## Thesis\nCentral thesis.\n\n"
+        "## Active focus (current phase)\nDrafting chapter 3 on mutual aid.\n\n"
+        "## Reader\nPolitical theorists.\n\n"
+        "## Outline\n1. Secret outline item\n\n"
+        "## Open questions\n- How does mutual aid scale?\n",
+        encoding="utf-8",
+    )
+    spec = relevance_spec(project)
+    assert "## Active focus (current phase)\nDrafting chapter 3 on mutual aid." in spec
+    assert "## Reader\nPolitical theorists." in spec
+    assert "Secret outline item" not in spec
+
+    brief_text = build_brief(project)
+    assert '<project_notes origin="writer_prose"' in brief_text
+    assert "## Active focus (current phase)\nDrafting chapter 3 on mutual aid." in (
+        brief_text
+    )
+    assert "## Reader\nPolitical theorists." in brief_text
+    assert "Secret outline item" not in brief_text
+    assert brief_text.index("<open_questions") < brief_text.index("<project_notes")
+
+    project.project_md.write_text(
+        "# T\n\n## Thesis\nCentral thesis.\n\n## Outline\n1. Only outline\n",
+        encoding="utf-8",
+    )
+    assert "<project_notes" not in build_brief(project)
+
+
+def test_nested_open_questions_around_1200_chars_are_not_clipped_in_brief(project):
+    bullets = [
+        f"  - Sub-question {i}: " + " ".join(f"detail{i}_{j}" for j in range(12))
+        for i in range(1, 12)
+    ]
+    block = "- For each utopia:\n" + "\n".join(bullets)
+    assert len(block) >= 1100
+    project.project_md.write_text(
+        f"# T\n\n## Thesis\nT.\n\n## Open questions\n{block}\n",
+        encoding="utf-8",
+    )
+    brief_text = build_brief(project)
+    assert "Sub-question 11:" in brief_text
+    assert "detail11_11" in brief_text
+    assert (
+        "…" not in brief_text.split("<open_questions")[1].split("</open_questions>")[0]
+    )
