@@ -2,10 +2,9 @@
 
 from __future__ import annotations
 
-import pytest
 from typer.testing import CliRunner
 
-from rai.brief import build_brief, freeze_brief
+from rai.brief import build_brief
 from rai.cli import app
 from rai.memory import CommitmentsStore
 
@@ -118,14 +117,39 @@ def test_build_brief_seeds_frozen_once_without_overwriting(project):
     assert project.brief_frozen_path.read_text(encoding="utf-8") == "FROZEN SNAPSHOT"
 
 
-def test_freeze_brief_updates_snapshot_and_missing_live_raises(project):
-    with pytest.raises(FileNotFoundError):
-        freeze_brief(project)
+def test_build_brief_freeze_overwrites_stale_snapshot(project):
     live = build_brief(project)
     project.brief_frozen_path.write_text("STALE", encoding="utf-8")
-    out = freeze_brief(project)
-    assert out == project.brief_frozen_path
+    out = build_brief(project, freeze=True)
+    assert out == live
     assert project.brief_frozen_path.read_text(encoding="utf-8") == live
+
+
+def test_brief_excludes_writer_notes_from_reading_progress_denominator(
+    project, fake_ollama
+):
+    from rai.ingest import ingest_local
+    from rai.status import compute
+
+    (project.sources_local_dir / "book.md").write_text("# Book\n\nBody.\n")
+    (project.sources_local_dir / "book.md.yaml").write_text(
+        "cite_key: book2024\nrole: primary\n"
+    )
+    (project.sources_local_dir / "notes.md").write_text("# Notes\n\nDraft thoughts.\n")
+    (project.sources_local_dir / "notes.md.yaml").write_text(
+        "cite_key: notes2024\nrole: writer_notes\n"
+    )
+    ingest_local(project, say=lambda _: None)
+
+    status = compute(project)
+    assert status.sources == 2
+    assert status.writer_notes == 1
+    assert status.literature_sources == 1
+
+    CommitmentsStore(project).set_reading_status("book2024", "read")
+    text = build_brief(project)
+    assert "2 sources indexed." in text
+    assert "Writer only: 1 of 1 read or studied" in text
 
 
 def test_cli_brief_only_freezes_when_requested(project):

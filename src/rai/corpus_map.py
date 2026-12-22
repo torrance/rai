@@ -284,9 +284,10 @@ def _thesis_vectors(store: Store, cards: list[dict]) -> np.ndarray:
             "ORDER BY id LIMIT 1",
             (c["source_id"],),
         ).fetchone()
-        if row is None:
-            raise RuntimeError(f"Card for {c['cite_key']} isn't indexed; rerun cards.")
-        vectors.append(np.frombuffer(row["embedding"], dtype=np.float32))
+        if row is None or not row["embedding"]:
+            vectors.append(np.zeros(store.dims, dtype=np.float32))
+        else:
+            vectors.append(np.frombuffer(row["embedding"], dtype=np.float32))
     return np.stack(vectors)
 
 
@@ -294,7 +295,7 @@ def _groups(project: Project, store: Store, cards: list[dict]) -> list[dict]:
     """One group if the library is small, else clusters of similar sources."""
     groups: list[dict] = []
     rest = list(cards)
-    if len(rest) <= 15:
+    if len(rest) <= project.limits.corpus_single_pass_cards:
         if rest:
             groups.append({"cards": rest})
         return groups
@@ -360,191 +361,195 @@ def build_map(
     project: Project, say: Callable[[str], None] = print, rebuild: bool = False
 ) -> str:
     store = Store(project)
-    store.check_embedding_model(
-        project.models.embedding,
-        project.models.embedding_dims,
-        project.models.document_template,
-    )
-    cards = _cards(project, store)
-    if not cards:
-        store.close()
-        raise RuntimeError("No cards yet. Run `rai cards` first.")
-    single_pass = len(cards) <= project.limits.corpus_single_pass_cards
-    if single_pass:
-        progress_section(
-            say,
-            f"Building the corpus map from {plural(len(cards), 'card')} in one pass...",
+    try:
+        store.check_embedding_model(
+            project.models.embedding,
+            project.models.embedding_dims,
+            project.models.document_template,
         )
-        groups: list[dict[str, Any]] = []
-        total_steps = 1
-    else:
-        progress_section(
-            say,
-            f"Building the corpus map from {plural(len(cards), 'card')} "
-            "(clustering themes)...",
-        )
-        progress_status(say, f"clustering {plural(len(cards), 'card')} into themes")
-        groups = _groups(project, store, cards)
-        total_steps = len(groups) + 1
-        progress_status(
-            say,
-            f"building corpus map ({plural(len(groups), 'theme')} + synthesis)",
-        )
-    progress_status(say, "preparing corpus map inputs")
-    questions = open_questions(project)
-    project_text = relevance_spec(project)
-    input_hashes = _hashes(
-        cards, questions, relevance_spec_text(project), _embedding_key(project)
-    )
-    coverage_hits = _coverage_hits(store, questions) if questions else "(none)"
-    question_text = format_questions(questions)
-    spec_prov = Provenance(
-        origin=Origin.PROJECT_SPEC,
-        epistemic_status=EpistemicStatus.AUTHORITATIVE,
-        voice=VoiceOwner.WRITER,
-    )
-    project_header = (
-        render_xml_block(
-            "writer_project_spec",
-            project_text or "(project.md is empty)",
-            provenance=spec_prov,
-        )
-        + "\n\nOpen questions, with the labels to use:\n"
-        + (question_text or "(none)")
-        + "\n\nSearch hits per question:\n"
-        + coverage_hits
-    )
-    map_dir = project.corpus_dir
-    map_dir.mkdir(parents=True, exist_ok=True)
-    json_path = map_dir / "map.json"
-    previous = read_json(json_path)
-    map_note = store.note(project.rel(json_path))
-    model_changed = bool(
-        map_note is not None
-        and not same_model(map_note["model"], project.models.summarising)
-    )
-    prompt_changed = not store.note_prompt_current(project.rel(json_path), "corpus_map")
-    theme_cache: dict[str, Any] = (
-        {}
-        if rebuild or model_changed or prompt_changed
-        else previous.get("theme_cache", {})
-    )
-
-    cards_prov = pipeline_summary_provenance(stage="combining")
-    if single_pass:
-        progress_status(say, "summarising the corpus map in one pass")
-        cards_json = json.dumps(
-            [_format_card_payload(c) for c in cards], indent=2, ensure_ascii=False
-        )
-        result = chat_json(
-            project,
-            load_prompt("corpus_map"),
-            project_header
-            + "\n\n"
-            + render_xml_block("source_cards", cards_json, provenance=cards_prov),
-            MAP_SCHEMA,
-            stage="summarising",
-        )
-        new_cache: dict[str, Any] = {}
-    else:
-        themes = []
-        new_cache = {}
-        for n, group in enumerate(groups, start=1):
-            ordered_cards = sorted(
-                group["cards"], key=lambda c: (c["cite_key"], c["source_key"])
+        cards = _cards(project, store)
+        if not cards:
+            raise RuntimeError("No cards yet. Run `rai cards` first.")
+        single_pass = len(cards) <= project.limits.corpus_single_pass_cards
+        if single_pass:
+            progress_section(
+                say,
+                f"Building the corpus map from {plural(len(cards), 'card')} "
+                "in one pass...",
             )
-            keys = [c["cite_key"] for c in ordered_cards]
-            payloads = [_format_card_payload(c) for c in ordered_cards]
-            digest = json_hash(payloads)
-            if digest in theme_cache:
-                themes.append(theme_cache[digest])
-                new_cache[digest] = theme_cache[digest]
+            groups: list[dict[str, Any]] = []
+            total_steps = 1
+        else:
+            progress_section(
+                say,
+                f"Building the corpus map from {plural(len(cards), 'card')} "
+                "(clustering themes)...",
+            )
+            progress_status(say, f"clustering {plural(len(cards), 'card')} into themes")
+            groups = _groups(project, store, cards)
+            total_steps = len(groups) + 1
+            progress_status(
+                say,
+                f"building corpus map ({plural(len(groups), 'theme')} + synthesis)",
+            )
+        progress_status(say, "preparing corpus map inputs")
+        questions = open_questions(project)
+        project_text = relevance_spec(project)
+        input_hashes = _hashes(
+            cards, questions, relevance_spec_text(project), _embedding_key(project)
+        )
+        coverage_hits = _coverage_hits(store, questions) if questions else "(none)"
+        question_text = format_questions(questions)
+        spec_prov = Provenance(
+            origin=Origin.PROJECT_SPEC,
+            epistemic_status=EpistemicStatus.AUTHORITATIVE,
+            voice=VoiceOwner.WRITER,
+        )
+        project_header = (
+            render_xml_block(
+                "writer_project_spec",
+                project_text or "(project.md is empty)",
+                provenance=spec_prov,
+            )
+            + "\n\nOpen questions, with the labels to use:\n"
+            + (question_text or "(none)")
+            + "\n\nSearch hits per question:\n"
+            + coverage_hits
+        )
+        map_dir = project.corpus_dir
+        map_dir.mkdir(parents=True, exist_ok=True)
+        json_path = map_dir / "map.json"
+        previous = read_json(json_path)
+        map_note = store.note(project.rel(json_path))
+        model_changed = bool(
+            map_note is not None
+            and not same_model(map_note["model"], project.models.summarising)
+        )
+        prompt_changed = not store.note_prompt_current(
+            project.rel(json_path), "corpus_map"
+        )
+        theme_cache: dict[str, Any] = (
+            {}
+            if rebuild or model_changed or prompt_changed
+            else previous.get("theme_cache", {})
+        )
+
+        cards_prov = pipeline_summary_provenance(stage="combining")
+        if single_pass:
+            progress_status(say, "summarising the corpus map in one pass")
+            cards_json = json.dumps(
+                [_format_card_payload(c) for c in cards], indent=2, ensure_ascii=False
+            )
+            result = chat_json(
+                project,
+                load_prompt("corpus_map"),
+                project_header
+                + "\n\n"
+                + render_xml_block("source_cards", cards_json, provenance=cards_prov),
+                MAP_SCHEMA,
+                stage="summarising",
+            )
+            new_cache: dict[str, Any] = {}
+        else:
+            themes = []
+            new_cache = {}
+            for n, group in enumerate(groups, start=1):
+                ordered_cards = sorted(
+                    group["cards"], key=lambda c: (c["cite_key"], c["source_key"])
+                )
+                keys = [c["cite_key"] for c in ordered_cards]
+                payloads = [_format_card_payload(c) for c in ordered_cards]
+                digest = json_hash(payloads)
+                if digest in theme_cache:
+                    themes.append(theme_cache[digest])
+                    new_cache[digest] = theme_cache[digest]
+                    progress_step(
+                        say,
+                        n,
+                        total_steps,
+                        f"theme ({plural(len(keys), 'source')}): reused from cache",
+                    )
+                    continue
+                progress_status(
+                    say,
+                    f"[{n}/{total_steps}] building corpus map theme "
+                    f"({plural(len(keys), 'source')})",
+                )
+                theme = chat_json(
+                    project,
+                    load_prompt("corpus_theme"),
+                    render_xml_block(
+                        "source_cards",
+                        json.dumps(payloads, ensure_ascii=False),
+                        provenance=cards_prov,
+                    ),
+                    THEME_SCHEMA,
+                    stage="summarising",
+                )
+                themes.append(theme)
+                new_cache[digest] = theme
                 progress_step(
                     say,
                     n,
                     total_steps,
-                    f"theme ({plural(len(keys), 'source')}): reused from cache",
+                    f"theme ({plural(len(keys), 'source')}): built",
                 )
-                continue
             progress_status(
-                say,
-                f"[{n}/{total_steps}] building corpus map theme "
-                f"({plural(len(keys), 'source')})",
+                say, "synthesising corpus map overview, debates, coverage and gaps"
             )
-            theme = chat_json(
+            summary_cards = [_claims_and_interlocutors(c) for c in cards]
+            result = chat_json(
                 project,
-                load_prompt("corpus_theme"),
-                render_xml_block(
-                    "source_cards",
-                    json.dumps(payloads, ensure_ascii=False),
+                load_prompt("corpus_map"),
+                project_header
+                + "\n\n"
+                + render_xml_block(
+                    "themes",
+                    json.dumps(themes, ensure_ascii=False),
+                    provenance=pipeline_summary_provenance(stage="corpus_theme"),
+                )
+                + "\n\n"
+                + render_xml_block(
+                    "claims_and_interlocutors",
+                    json.dumps(summary_cards, ensure_ascii=False),
                     provenance=cards_prov,
                 ),
-                THEME_SCHEMA,
+                SYNTHESIS_SCHEMA,
                 stage="summarising",
             )
-            themes.append(theme)
-            new_cache[digest] = theme
-            progress_step(
-                say,
-                n,
-                total_steps,
-                f"theme ({plural(len(keys), 'source')}): built",
-            )
-        progress_status(
-            say, "synthesising corpus map overview, debates, coverage and gaps"
-        )
-        summary_cards = [_claims_and_interlocutors(c) for c in cards]
-        result = chat_json(
-            project,
-            load_prompt("corpus_map"),
-            project_header
-            + "\n\n"
-            + render_xml_block(
-                "themes",
-                json.dumps(themes, ensure_ascii=False),
-                provenance=pipeline_summary_provenance(stage="corpus_theme"),
-            )
-            + "\n\n"
-            + render_xml_block(
-                "claims_and_interlocutors",
-                json.dumps(summary_cards, ensure_ascii=False),
-                provenance=cards_prov,
-            ),
-            SYNTHESIS_SCHEMA,
-            stage="summarising",
-        )
-        result["themes"] = themes
+            result["themes"] = themes
 
-    inventory = _inventory(store)
-    markdown = render_map(result, len(cards), inventory)
-    (map_dir / "map.md").write_text(markdown, encoding="utf-8")
-    write_json(
-        json_path,
-        {
-            "inventory": inventory,
-            "n_cards": len(cards),
-            "overview": result.get("overview", ""),
-            "themes": result.get("themes", []),
-            "debates": result.get("debates", []),
-            "coverage": result.get("coverage", []),
-            "lineage": result.get("lineage", []),
-            "gaps": result.get("gaps", []),
-            "theme_cache": new_cache,
-        },
-    )
-    if single_pass:
-        progress_step(say, 1, 1, "corpus map built")
-    else:
-        progress_step(say, total_steps, total_steps, "synthesis: built")
-    store.record_note(
-        project.rel(json_path),
-        "corpus_map",
-        input_hashes,
-        model_identity(project.models.summarising),
-        artefact_prompt_version("corpus_map"),
-    )
-    store.close()
-    return markdown
+        inventory = _inventory(store)
+        markdown = render_map(result, len(cards), inventory)
+        (map_dir / "map.md").write_text(markdown, encoding="utf-8")
+        write_json(
+            json_path,
+            {
+                "inventory": inventory,
+                "n_cards": len(cards),
+                "overview": result.get("overview", ""),
+                "themes": result.get("themes", []),
+                "debates": result.get("debates", []),
+                "coverage": result.get("coverage", []),
+                "lineage": result.get("lineage", []),
+                "gaps": result.get("gaps", []),
+                "theme_cache": new_cache,
+            },
+        )
+        if single_pass:
+            progress_step(say, 1, 1, "corpus map built")
+        else:
+            progress_step(say, total_steps, total_steps, "synthesis: built")
+        store.record_note(
+            project.rel(json_path),
+            "corpus_map",
+            input_hashes,
+            model_identity(project.models.summarising),
+            artefact_prompt_version("corpus_map"),
+        )
+        return markdown
+    finally:
+        store.close()
 
 
 def render_map(m: dict[str, Any], n_cards: int, inventory: str = "") -> str:

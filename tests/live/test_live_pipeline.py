@@ -83,13 +83,19 @@ def test_card_is_built_and_checked(indexed):
     need_model_key(indexed, "reading", "summarising")
     store = Store(indexed)
     path = cards.build_card(indexed, store, store.source("test2024ratings"), say=print)
-    meta, body = cards.read_frontmatter(path)
+    body = path.read_text(encoding="utf-8")
+    meta = cards.read_card_data(indexed, "test2024ratings")
     assert "## Thesis" in body and len(body.split("## Thesis")[1].strip()) > 40
     ok = int(meta["checks"].split()[0])
     assert ok > 0, f"no entry survived the location checks: {meta['checks']}"
-    note = cards.read_frontmatter(cards.project_note_path(indexed, "test2024ratings"))
-    assert note[0]["cite_key"] == "test2024ratings"
-    assert "Q" in note[1], "no relevance to the open questions"
+    note_meta = cards.read_json(
+        cards.project_note_json_path(indexed, "test2024ratings")
+    )
+    note_body = cards.project_note_path(indexed, "test2024ratings").read_text(
+        encoding="utf-8"
+    )
+    assert note_meta["cite_key"] == "test2024ratings"
+    assert "Q" in note_body, "no relevance to the open questions"
     bad = [r for r in check_quotes(indexed) if r.status == "not_found"]
     assert not bad, f"card contains unverifiable quotes: {bad}"
     store.close()

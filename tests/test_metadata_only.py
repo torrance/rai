@@ -17,7 +17,7 @@ from rai.cards import (
     has_card,
     no_card_message,
     remove_cards_without_a_card,
-    stale_sources,
+    stale_card_details,
 )
 from rai.check import _check
 from rai.cli import _print_report, app
@@ -213,7 +213,7 @@ def test_metadata_only_sources_get_no_card_and_explain_why(project, monkeypatch)
     store = Store(project)
     source = store.source("thompson1963")
     assert not has_card(source)
-    assert stale_sources(project, store) == []
+    assert stale_card_details(project, store) == []
     assert "held without text" in no_card_message("thompson1963", source)
     with pytest.raises(ValueError, match="held without text"):
         cards.build_card(project, store, source)
@@ -269,7 +269,9 @@ def test_attaching_a_file_turns_metadata_only_into_a_full_text_source(
     assert source["status"] == "ok" and not is_metadata_only(source)
     assert store.blocks(source["id"])
     assert has_card(source)
-    assert "thompson1963" in [row["cite_key"] for row in stale_sources(project, store)]
+    assert "thompson1963" in [
+        row["cite_key"] for row, _ in stale_card_details(project, store)
+    ]
     store.close()
 
 
@@ -367,7 +369,7 @@ def test_check_refuses_to_check_a_metadata_only_source(project, monkeypatch):
     report = project.reports_dir / "x.md"
     report.write_text('"A quotation here" [@thompson1963, p. 1]\n')
     out = runner.invoke(app, ["--project", str(project.root), "check", str(report)])
-    assert out.exit_code == 0
+    assert out.exit_code == 1
     assert "cannot check" in out.output and "held without text" in out.output
 
 
@@ -422,7 +424,7 @@ def test_inspect_and_status_name_held_sources(project, monkeypatch):
     assert "sources indexed (1 held without text)" in status.output
 
 
-def test_search_does_not_warn_when_a_full_text_source_is_also_named(
+def test_search_warns_for_metadata_only_source_even_when_mixed_with_full_text(
     project, fake_ollama, monkeypatch, tmp_path
 ):
     book = tmp_path / "book.md"
@@ -449,7 +451,10 @@ def test_search_does_not_warn_when_a_full_text_source_is_also_named(
         query="text",
         sources=["thompson1963", "other2020"],
     )
-    assert not any("held without text" in warning for warning in result["warnings"])
+    warnings = [w for w in result["warnings"] if "held without text" in w]
+    assert len(warnings) == 1
+    assert "thompson1963" in warnings[0]
+    assert "other2020" not in warnings[0]
 
 
 def test_is_metadata_only_handles_missing_and_empty_status():

@@ -432,10 +432,6 @@ def _leading_chapter_number(text: str) -> int | None:
     return _parse_number_phrase(parts[0])
 
 
-def _chapter_number(section: Section) -> int | None:
-    return _leading_chapter_number(section.title or "")
-
-
 def _contains_alias(text: str, wanted: str) -> bool:
     if not wanted:
         return False
@@ -650,11 +646,6 @@ def _find_section_matches(sections: tuple[Section, ...], name: str) -> list[Sect
             if len(best) == 1:
                 return [next(s for s in sections if s.first_seq == best[0])]
     return []
-
-
-def _find_section(sections: tuple[Section, ...], name: str) -> Section | None:
-    matches = _find_section_matches(sections, name)
-    return matches[0] if len(matches) == 1 else None
 
 
 def _ambiguous_sections_error(name: str, matches: list[Section]) -> str:
@@ -1478,24 +1469,6 @@ def _format_blocks(
         out.append(line)
         shown.append(b)
     return "\n\n".join(out), shown, truncated, next_seq, clip_consumed
-
-
-def format_blocks(
-    blocks: list[sqlite3.Row],
-    max_tokens: int,
-    *,
-    max_bytes: int = MAX_TOOL_OUTPUT_BYTES,
-) -> tuple[str, list[sqlite3.Row], bool, int | None]:
-    """Render blocks to budget; return the first unshown block's seq.
-
-    A block that does not fit mid-page is deferred (it starts the next
-    page). A first block that alone exceeds the budget is clip-consumed
-    (its tail is lost) so paging always makes progress.
-    """
-    text, shown, truncated, next_seq, _clip_consumed = _format_blocks(
-        blocks, max_tokens, max_bytes=max_bytes
-    )
-    return text, shown, truncated, next_seq
 
 
 def is_toc(loc: str) -> bool:

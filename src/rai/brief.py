@@ -335,7 +335,7 @@ class ContextCompiler:
         )
         if read_count or skimmed:
             line = (
-                f"Writer only: {read_count} of {status.sources} read or "
+                f"Writer only: {read_count} of {status.literature_sources} read or "
                 f"studied, {skimmed} skimmed; unrecorded sources count as not read."
             )
         else:
@@ -794,10 +794,3 @@ def build_brief(project: Project, freeze: bool = False) -> str:
     if freeze or not project.brief_frozen_path.exists():
         atomic_write_text(project.brief_frozen_path, text)
     return text
-
-
-def freeze_brief(project: Project) -> Path:
-    """Atomically copy the live `.rai/brief.md` to `.rai/brief-frozen.md`."""
-    text = project.brief_path.read_text(encoding="utf-8")
-    atomic_write_text(project.brief_frozen_path, text)
-    return project.brief_frozen_path

@@ -1,6 +1,6 @@
 """Canonical reference keys shared by memory and the candidate cache."""
 
-from rai.refs import is_isbn, isbn13, isbns_from_field, ref_key
+from rai.refs import isbn13, isbns_from_field, ref_key
 
 
 def test_ref_key_normalises_doi_openalex_and_urls():
@@ -29,8 +29,6 @@ def test_isbn13_normalises_and_converts_isbn_10():
     assert isbn13("9780972819641") == ""
     assert isbn13("0306406153") == ""
     assert isbn13("not an isbn") == ""
-    assert is_isbn("9780972819640")
-    assert not is_isbn("9780972819641")
 
 
 def test_isbns_from_field_keeps_every_valid_isbn():

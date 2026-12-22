@@ -2,8 +2,8 @@
 
 ``CommitmentsStore`` (``.rai/ledger/commitments.jsonl``) holds authoritative
 writer state: explicit ``Decision`` records, writer-only ``WriterReadingRecord``
-entries (keyed by immutable ``source_key``), critic objection ``DraftAnchor``
-entries, and assessed ``CandidateRecord`` proposals.
+entries (keyed by immutable ``source_key``), and critic objection ``DraftAnchor``
+entries, as well as assessed candidate proposals.
 """
 
 from __future__ import annotations
@@ -26,7 +26,6 @@ from .provenance import (
     EpistemicStatus,
     Provenance,
     agent_memory_provenance,
-    candidate_provenance,
     provenance_for,
     writer_record_provenance,
 )
@@ -151,7 +150,6 @@ class DraftAnchor(Authorship):
     raised: str = ""
     decided: str = ""
     active: bool = True
-    draft_changed_since: bool = False
     provenance: Provenance
     # An objection is the Critic's point; what the writer made of it is theirs.
     # Kept apart so a later "I'll fix it" or reopening neither hands the objection
@@ -160,35 +158,6 @@ class DraftAnchor(Authorship):
     disposition_author: str = ""
     disposition_utterance: str = ""
     disposition_recorded_by: str = ""
-
-
-class CandidateRecord(Authorship):
-    id: str
-    ref: str
-    status: Literal["shortlisted", "maybe", "dismissed"]
-    note: str = ""
-    decided: str = ""
-    title: str = ""
-    authors: list[str] = Field(default_factory=list)
-    year: str = ""
-    venue: str = ""
-    work_type: str = ""
-    cited_by_count: int | None = None
-    is_retracted: bool = False
-    is_oa: bool = False
-    serves: str = ""
-    claim: str = ""
-    evidence: str = ""
-    standing: str = ""
-    fit: str = ""
-    read_depth: str = ""
-    access: str = ""
-    verdict: str = ""
-    provenance: Provenance = Field(default_factory=candidate_provenance)
-    # A candidate mixes two authors: the agent wrote the assessment, and the
-    # writer (once they decide) made the decision. Neither colours the other.
-    assessment_provenance: Provenance = Field(default_factory=agent_memory_provenance)
-    decision_provenance: Provenance | None = None
 
 
 # Shared helpers --------------------------------------------------------------
@@ -435,24 +404,6 @@ def _source_maps(
             cite_to_key[ckey] = skey
             cite_to_key[skey] = skey
     return key_to_cite, cite_to_key
-
-
-def _clip(text: str, limit: int) -> str:
-    cleaned = " ".join((text or "").split())
-    return cleaned if len(cleaned) <= limit else cleaned[: limit - 1].rstrip() + "…"
-
-
-def _strings(values: Any) -> list[str]:
-    if values is None:
-        return []
-    if isinstance(values, str):
-        values = [values]
-    out: list[str] = []
-    for value in values:
-        text = str(value).strip()
-        if text and text not in out:
-            out.append(text)
-    return out
 
 
 def agent_author(agent: str) -> str:
@@ -772,9 +723,12 @@ class CommitmentsStore:
 
     # Draft anchors (objections) ----------------------------------------------
     def _anchors_state(self) -> dict[str, DraftAnchor]:
-        return dict(
-            _cached_state("anchors", self.path, None, self._compute_anchors_state)
-        )
+        return {
+            k: v.model_copy()
+            for k, v in _cached_state(
+                "anchors", self.path, None, self._compute_anchors_state
+            ).items()
+        }
 
     def _compute_anchors_state(self) -> dict[str, DraftAnchor]:
         state: dict[str, DraftAnchor] = {}

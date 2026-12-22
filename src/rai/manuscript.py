@@ -641,11 +641,6 @@ def _write_draft_index(project: Project, path: Path, record: dict[str, Any]) -> 
     return out
 
 
-def index_draft(project: Project, path: Path) -> Path:
-    """Compute and write one draft's deterministic section index."""
-    return _write_draft_index(project, path, build_section_index(project, path))
-
-
 def write_citation_index(project: Project) -> None:
     index: dict[str, dict[str, int]] = defaultdict(dict)
     for path in draft_files(project):

@@ -776,7 +776,9 @@ def check(
         if r.detail:
             typer.echo(f"          {r.detail}")
     say(f"{len(results)} quotations checked, {bad} need attention.")
-    raise typer.Exit(1 if any(r.status == "not_found" for r in results) else 0)
+    raise typer.Exit(
+        1 if any(r.status in {"not_found", "cannot check"} for r in results) else 0
+    )
 
 
 # notes -----------------------------------------------------------------------

@@ -438,13 +438,11 @@ def make_server(project: Project) -> FastMCP:
                     )
             warnings = [warning] if warning else []
             if sources:
-                named = []
-                for ref in sources:
-                    src = s.source(ref)
-                    if src is None or not is_metadata_only(src):
-                        named = []
-                        break
-                    named.append(str(src["cite_key"] or ref))
+                named = [
+                    str(src["cite_key"] or ref)
+                    for ref in sources
+                    if (src := s.source(ref)) is not None and is_metadata_only(src)
+                ]
                 warnings.extend(
                     read_unavailable_message(key) for key in dict.fromkeys(named)
                 )

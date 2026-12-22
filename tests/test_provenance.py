@@ -11,7 +11,6 @@ from rai.provenance import (
     EpistemicStatus,
     Origin,
     Provenance,
-    SourceCitation,
     ToolResult,
     VoiceOwner,
     agent_memory_provenance,
@@ -66,31 +65,17 @@ def test_provenance_factories_produce_distinct_boundaries():
     assert cand.voice == VoiceOwner.EXTERNAL
 
 
-def test_tool_result_serializes_json_and_xml_envelope():
-    cit = SourceCitation(
-        source_key="zotero:K1",
-        cite_key="weber1922",
-        quote="Exact quote here.",
-        loc="p. 14",
-        verified=True,
-    )
+def test_tool_result_serializes_json():
     res = ToolResult(
         provenance=primary_excerpt_provenance(source_key="zotero:K1", verified=True),
-        data={"citation": cit.model_dump()},
+        data={"cite_key": "weber1922", "quote": "Exact quote here."},
         warnings=["check edition page numbering"],
     )
     as_json = json.loads(res.to_json())
     assert as_json["provenance"]["origin"] == "primary_source_excerpt"
     assert as_json["provenance"]["epistemic_status"] == "verified_quote"
-    assert as_json["data"]["citation"]["source_key"] == "zotero:K1"
-
-    xml = res.to_xml_envelope(tag="deep_read_result", cite_key="weber1922")
-    assert 'origin="primary_source_excerpt"' in xml
-    assert 'epistemic_status="verified_quote"' in xml
-    assert 'voice="source_author"' in xml
-    assert 'cite_key="weber1922"' in xml
-    assert "<warning>check edition page numbering</warning>" in xml
-    assert "</deep_read_result>" in xml
+    assert as_json["data"]["cite_key"] == "weber1922"
+    assert as_json["warnings"] == ["check edition page numbering"]
 
 
 def test_render_xml_block_escapes_attributes():

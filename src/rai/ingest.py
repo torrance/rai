@@ -744,7 +744,7 @@ def reembed_library(project: Project, say: Callable[[str], None] = print) -> int
         embedding_text(
             {
                 "title": r["title"],
-                "authors": yaml.safe_load(r["authors"] or "[]"),
+                "authors": json.loads(r["authors"] or "[]"),
                 "year": r["year"],
             },
             {"heading_path": r["heading_path"], "text": r["text"]},

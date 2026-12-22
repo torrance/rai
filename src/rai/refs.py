@@ -34,10 +34,6 @@ def isbn13(value: str) -> str:
     return core + str(check)
 
 
-def is_isbn(value: str) -> bool:
-    return bool(isbn13(value))
-
-
 def isbns_from_field(value: str) -> list[str]:
     """Every valid ISBN in a Zotero ISBN field ('0262019000 9780262019002')."""
     out: list[str] = []

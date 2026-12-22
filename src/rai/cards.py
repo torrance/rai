@@ -237,18 +237,8 @@ def card_model_signature(project: Project) -> str:
     """Both stages that shape a card; a change in either makes it stale."""
     return (
         f"reading={model_identity(project.models.reading)} "
-        f"+ summarising={model_identity(project.models.summarising)}"
+        + f"+ summarising={model_identity(project.models.summarising)}"
     )
-
-
-def read_frontmatter(path: Path) -> tuple[dict[str, Any], str]:
-    if not path.exists():
-        return {}, ""
-    text = path.read_text(encoding="utf-8")
-    match = FRONTMATTER.match(text)
-    if not match:
-        return {}, text
-    return yaml.safe_load(match.group(1)) or {}, text[match.end() :]
 
 
 def write_with_frontmatter(path: Path, meta: dict[str, Any], body: str) -> str:
@@ -389,10 +379,6 @@ def ignored_question_tags(project: Project) -> list[str]:
     return found
 
 
-def open_question_texts(project: Project) -> list[str]:
-    return [text for _, text in open_questions(project)]
-
-
 def format_questions(questions: list[tuple[str, str]]) -> str:
     """The questions as the models see them, one ``id: text`` per line."""
     return "\n".join(f"{qid}: {text}" for qid, text in questions)
@@ -422,10 +408,6 @@ def project_note_json_path(project: Project, cite_key: str) -> Path:
 
 def read_card_data(project: Project, cite_key: str) -> dict[str, Any]:
     return read_json(card_json_path(project, cite_key))
-
-
-def read_project_note_data(project: Project, cite_key: str) -> dict[str, Any]:
-    return read_json(project_note_json_path(project, cite_key))
 
 
 # Checks ----------------------------------------------------------------------
@@ -1623,10 +1605,6 @@ def build_project_note(
     return _run_project_notes(project, store, [plan], say=say)[0]
 
 
-def _cited_in_drafts_map(project: Project, cite_key: str) -> dict[str, int] | None:
-    return _citations_snapshot(project, cite_key)[0]
-
-
 def _citations_hash(project: Project, cite_key: str) -> str:
     return _citations_snapshot(project, cite_key)[1]
 
@@ -1678,10 +1656,6 @@ def stale_card_details(project: Project, store: Store) -> list[tuple[Any, list[s
         if reasons:
             out.append((source, reasons))
     return out
-
-
-def stale_sources(project: Project, store: Store) -> list[Any]:
-    return [source for source, _ in stale_card_details(project, store)]
 
 
 def stale_project_note_details(

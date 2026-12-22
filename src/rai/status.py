@@ -44,6 +44,7 @@ def _question_warnings(project: Project) -> list[str]:
 @dataclass
 class Status:
     sources: int = 0
+    writer_notes: int = 0
     metadata_only: int = 0
     flagged: list[tuple[str, str, str]] = field(default_factory=list)
     stale_cards: list[str] = field(default_factory=list)
@@ -58,6 +59,10 @@ class Status:
     annotation_count: int = 0
     annotated_sources: int = 0
     annotated_unrecorded: int = 0  # annotated, but the writer set no reading status
+
+    @property
+    def literature_sources(self) -> int:
+        return max(0, self.sources - self.writer_notes)
 
     @property
     def stale_summaries(self) -> list[str]:
@@ -96,6 +101,7 @@ def compute(project: Project) -> Status:
         s = Status()
         rows = store.sources()
         s.sources = len(rows)
+        s.writer_notes = sum(1 for r in rows if str(r["role"] or "") == "writer_notes")
         s.metadata_only = sum(1 for r in rows if is_metadata_only(r))
         s.flagged = [
             (r["cite_key"], r["status"], r["status_detail"])

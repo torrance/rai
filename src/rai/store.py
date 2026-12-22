@@ -620,13 +620,6 @@ class Store:
             for path in paths:
                 self.conn.execute("DELETE FROM notes WHERE path=?", (path,))
 
-    def all_text_chunks(self) -> list[sqlite3.Row]:
-        return list(
-            self.conn.execute(
-                "SELECT id, source_id, heading_path, text FROM chunks ORDER BY id"
-            )
-        )
-
     def replace_vector(self, chunk_id: int, vec: np.ndarray) -> None:
         blob = np.asarray(vec, dtype=np.float32).tobytes()
         self.conn.execute("UPDATE chunks SET embedding=? WHERE id=?", (blob, chunk_id))

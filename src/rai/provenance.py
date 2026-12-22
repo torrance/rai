@@ -89,19 +89,6 @@ class Provenance(BaseModel):
         return attrs
 
 
-class SourceCitation(BaseModel):
-    """A structured primary-source citation tied to an immutable source_key."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    source_key: str
-    cite_key: str = ""
-    quote: str = ""
-    loc: str = ""
-    verified: bool = False
-    match_note: str = ""
-
-
 class ToolResult[T](BaseModel):
     """Enforced serialization boundary for structured data returned to agents."""
 
@@ -113,22 +100,6 @@ class ToolResult[T](BaseModel):
 
     def to_json(self) -> str:
         return self.model_dump_json(indent=2)
-
-    def to_xml_envelope(self, tag: str = "tool_result", **extra_attrs: str) -> str:
-        attrs = {**self.provenance.xml_attrs(), **extra_attrs}
-        body_parts: list[str] = []
-        if self.warnings:
-            warnings_xml = "\n".join(
-                f"  <warning>{escape(w)}</warning>" for w in self.warnings
-            )
-            body_parts.append(f"<warnings>\n{warnings_xml}\n</warnings>")
-        payload_json = (
-            self.data.model_dump_json(indent=2)
-            if isinstance(self.data, BaseModel)
-            else __import__("json").dumps(self.data, indent=2, ensure_ascii=False)
-        )
-        body_parts.append(payload_json)
-        return render_xml_block(tag, "\n".join(body_parts), **attrs)
 
 
 def utc_now() -> str:
