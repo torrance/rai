@@ -6,8 +6,8 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
-from .cards import read_json
 from .config import Project
+from .io_utils import read_json
 from .store import Store, is_metadata_only
 from .verify import verify_quote
 

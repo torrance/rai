@@ -517,6 +517,15 @@ def test_append_jsonl_many_uses_one_write(project, monkeypatch):
         def __exit__(self, *args):
             return False
 
+        def seek(self, offset, whence=0):
+            return 0
+
+        def tell(self):
+            return 0
+
+        def read(self, size=-1):
+            return b""
+
         def write(self, text):
             writes.append(text)
 

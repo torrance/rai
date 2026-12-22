@@ -20,6 +20,7 @@ from rapidfuzz import fuzz, process
 
 from .config import Project
 from .memory import CommitmentsStore
+from .refs import normalise_doi
 from .store import Store, authors_list, loc_label
 
 REFERENCE_HEADING = re.compile(
@@ -72,15 +73,10 @@ def author_surnames(authors: list[str]) -> list[str]:
     return out
 
 
-def _norm_doi(value: str) -> str:
-    value = re.sub(r"^(https?://)?(dx\.)?doi\.org/", "", value.strip(), flags=re.I)
-    return re.sub(r"^doi:\s*", "", value, flags=re.I).lower().rstrip(".,;)")
-
-
 def parse_entry(raw: str) -> tuple[str, str, str]:
     """(year, doi, title fragment) of one reference."""
     year = m.group(1) if (m := YEAR.search(raw)) else ""
-    doi = _norm_doi(m.group(0)) if (m := DOI.search(raw)) else ""
+    doi = normalise_doi(m.group(0)) if (m := DOI.search(raw)) else ""
     without_doi = DOI.sub(" ", raw)
     quoted = re.search(
         r"[“\"‘]([^”\"’]{12,})[”\"’]|(?<!\w)'([^']{12,})'(?!\w)", without_doi
@@ -170,7 +166,7 @@ def rebuild_references(project: Project, store: Store) -> int:
     targets = [s for s in sources if str(s["role"] or "") != "writer_notes"]
     titles = {s["id"]: (s["title"] or "").lower() for s in targets if s["title"]}
     years = {s["id"]: str(s["year"] or "") for s in targets}
-    by_doi = {_norm_doi(s["doi"]): s["id"] for s in targets if s["doi"]}
+    by_doi = {normalise_doi(s["doi"]): s["id"] for s in targets if s["doi"]}
     candidates = [
         c
         for c in CommitmentsStore(project).candidates()
@@ -181,7 +177,7 @@ def rebuild_references(project: Project, store: Store) -> int:
     for c in candidates:
         match = DOI.search(str(c.get("ref", "")))
         if match:
-            cand_doi[_norm_doi(match.group(0))] = c["id"]
+            cand_doi[normalise_doi(match.group(0))] = c["id"]
 
     surnames = {s["id"]: author_surnames(authors_list(s)) for s in targets}
 

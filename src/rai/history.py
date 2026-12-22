@@ -28,7 +28,6 @@ from __future__ import annotations
 import json
 import logging
 import re
-import tempfile
 from collections.abc import Iterator
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
@@ -36,6 +35,7 @@ from pathlib import Path
 from typing import Any
 
 from .config import Project
+from .io_utils import append_jsonl, atomic_write_text, clip_text, read_jsonl
 from .memory import ledger_lock
 from .opencode_sessions import (
     OpenCodeUnavailable,
@@ -106,12 +106,6 @@ class HistoryTurn:
         return asdict(self)
 
 
-def _clip(text: str, limit: int) -> str:
-    return (
-        text if len(text) <= limit else text[:limit] + f" [clipped: {len(text)} chars]"
-    )
-
-
 def _message_time(m: dict[str, Any]) -> datetime | None:
     time = m.get("time")
     for value in (
@@ -147,7 +141,10 @@ def _json_text(value: Any) -> str:
 def _clip_field(value: Any, limit: int) -> tuple[str, int, bool]:
     """The stored text, the length received, and whether it was clipped."""
     text = _json_text(value)
-    return _clip(text, limit), len(text), len(text) > limit
+    clipped = clip_text(
+        text, limit, suffix=f" [clipped: {len(text)} chars]", count_suffix=False
+    )
+    return clipped, len(text), len(text) > limit
 
 
 def parse_export(
@@ -312,68 +309,10 @@ def _lock(project: Project) -> Iterator[None]:
     return ledger_lock(history_dir(project))
 
 
-def _append_jsonl(path: Path, records: list[dict[str, Any]]) -> None:
-    """Append records verbatim: the history owns its own timestamps."""
-    if not records:
-        return
-    path.parent.mkdir(parents=True, exist_ok=True)
-    text = "".join(json.dumps(record, ensure_ascii=False) + "\n" for record in records)
-    with path.open("a+b") as fh:
-        # A crash can leave the last line without its newline; never glue a new
-        # record onto it.
-        fh.seek(0, 2)
-        if fh.tell():
-            fh.seek(-1, 2)
-            if fh.read(1) != b"\n":
-                fh.write(b"\n")
-        fh.write(text.encode("utf-8"))
-
-
-def atomic_write_text(path: Path, text: str) -> None:
-    """Write `text` to `path` so readers never see a half-written file."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp: Path | None = None
-    try:
-        with tempfile.NamedTemporaryFile(
-            "w",
-            encoding="utf-8",
-            dir=path.parent,
-            prefix=path.name + ".",
-            suffix=".tmp",
-            delete=False,
-        ) as fh:
-            tmp = Path(fh.name)
-            fh.write(text)
-        tmp.replace(path)
-    except BaseException:
-        if tmp is not None:
-            tmp.unlink(missing_ok=True)
-        raise
-
-
-def _read_jsonl(path: Path) -> list[dict[str, Any]]:
-    if not path.exists():
-        return []
-    out = []
-    for number, line in enumerate(path.read_text(encoding="utf-8").split("\n"), 1):
-        if not line.strip():
-            continue
-        try:
-            value = json.loads(line)
-        except json.JSONDecodeError:
-            log.warning("Ignoring unreadable line %s of %s", number, path)
-            continue
-        if isinstance(value, dict):
-            out.append(value)
-        else:
-            log.warning("Ignoring non-object line %s of %s", number, path)
-    return out
-
-
 def session_index(project: Project) -> dict[str, dict[str, Any]]:
     """The session index, replayed from ``sessions.jsonl``: handle -> record."""
     index: dict[str, dict[str, Any]] = {}
-    for event in _read_jsonl(sessions_path(project)):
+    for event in read_jsonl(sessions_path(project), warn_logger=log):
         handle = str(event.get("handle") or "")
         if event.get("event") == "add" and handle:
             index[handle] = event
@@ -421,7 +360,7 @@ def _ensure_handles(project: Project, infos: list[SessionInfo]) -> dict[str, str
                     }
                 )
             handles[info.id] = handle
-        _append_jsonl(sessions_path(project), events)
+        append_jsonl(sessions_path(project), events)
         return handles
 
 
@@ -437,7 +376,7 @@ def digest_covers(digest: Any, last_turn: int) -> bool:
 
 def read_turns(project: Project, handle: str) -> list[HistoryTurn]:
     turns: list[HistoryTurn] = []
-    for record in _read_jsonl(turn_path(project, handle)):
+    for record in read_jsonl(turn_path(project, handle), warn_logger=log):
         try:
             turns.append(
                 HistoryTurn(
@@ -500,7 +439,7 @@ def append_turns(project: Project, handle: str, parsed: list[HistoryTurn]) -> in
             raise HistoryMismatch(handle)
         new = parsed[len(stored) :]
         if new:
-            _append_jsonl(turn_path(project, handle), [t.to_json() for t in new])
+            append_jsonl(turn_path(project, handle), [t.to_json() for t in new])
         return len(new)
 
 
@@ -513,7 +452,9 @@ def _write_turns(path: Path, turns: list[HistoryTurn]) -> None:
 def forgotten_sessions(project: Project) -> set[str]:
     return {
         str(event["session"])
-        for event in _read_jsonl(history_dir(project) / "forgotten.jsonl")
+        for event in read_jsonl(
+            history_dir(project) / "forgotten.jsonl", warn_logger=log
+        )
         if event.get("session")
     }
 
@@ -522,7 +463,7 @@ def forgotten_turns(project: Project, handle: str) -> set[int] | None:
     """Turns blanked by `rai history forget`; ``None`` means the whole session."""
     turns: set[int] = set()
     through: int | None = None
-    for event in _read_jsonl(history_dir(project) / "forgotten.jsonl"):
+    for event in read_jsonl(history_dir(project) / "forgotten.jsonl", warn_logger=log):
         if str(event.get("session") or "") != handle:
             continue
         value = event.get("turns")
@@ -871,7 +812,7 @@ def forget_session(
         }
         if selected is None:
             event["through"] = through
-        _append_jsonl(history_dir(project) / "forgotten.jsonl", [event])
+        append_jsonl(history_dir(project) / "forgotten.jsonl", [event])
         gone = None if selected is None else selected
         _, count = _blank_turns(stored, gone)
         _write_turns(path, stored)

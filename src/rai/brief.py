@@ -20,10 +20,11 @@ from .candidates import (
     effective_reading,
     with_library_status,
 )
-from .cards import _section_body, open_questions, parse_project_sections, read_json
+from .cards import _section_body, open_questions, parse_project_sections
 from .config import Project, estimate_tokens
-from .history import atomic_write_text, digest_covers, latest_session_end
+from .history import digest_covers, latest_session_end
 from .history_index import history_sessions, last_turns_hint, links_for
+from .io_utils import atomic_write_text, clip_text, read_json
 from .manuscript import draft_files, indexed_on, load_or_index_draft
 from .memory import CommitmentsStore
 from .provenance import (
@@ -104,11 +105,6 @@ def _read(path: Path) -> str:
     return path.read_text(encoding="utf-8") if path.exists() else ""
 
 
-def _clip(text: str, limit: int) -> str:
-    text = " ".join(text.split())
-    return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
-
-
 def _linked_turns(project: Project) -> list[tuple[str, int]]:
     """Every linked turn, for the ±3 window around a writer record."""
     if not project.db_path.exists():
@@ -175,7 +171,7 @@ class ContextCompiler:
             )
         return render_xml_block(
             "writer_thesis",
-            _esc(_clip(thesis, 1200)),
+            _esc(clip_text(thesis, 1200, collapse_whitespace=True)),
             provenance=writer_prose_provenance(),
         )
 
@@ -184,7 +180,11 @@ class ContextCompiler:
         if not questions:
             return None
         items = [
-            render_xml_block("question", _esc(_clip(text, 2500)), id=qid)
+            render_xml_block(
+                "question",
+                _esc(clip_text(text, 2500, collapse_whitespace=True)),
+                id=qid,
+            )
             for qid, text in questions
         ]
         return render_xml_block(
@@ -435,7 +435,9 @@ class ContextCompiler:
                 text = str(digest.get("title") or f"Session {item['session']}")
                 left = str(digest.get("left_off") or "").strip()
                 if left:
-                    text += ". Left off: " + _clip(left, left_off_limit)
+                    text += ". Left off: " + clip_text(
+                        left, left_off_limit, collapse_whitespace=True
+                    )
             else:
                 attrs["digest"] = "pending"
                 text = "Not summarised yet. Its last turns: " + last_turns_hint(
@@ -519,7 +521,7 @@ class ContextCompiler:
         lines = [
             render_xml_block(
                 "objection",
-                _esc(_clip(o["summary"], 200)),
+                _esc(clip_text(o["summary"], 200, collapse_whitespace=True)),
                 id=o["id"],
                 file=o["file"],
                 paras=o["paras"],
@@ -592,8 +594,8 @@ class ContextCompiler:
         decisions, left_out = self._pick_decisions(decisions, max_items)
         lines: list[str] = []
         for decision in decisions:
-            text = _clip(" ".join(decision["text"].split()), limit)
-            refs = _clip(" ".join((decision.get("refs") or "").split()), 120)
+            text = clip_text(decision["text"], limit, collapse_whitespace=True)
+            refs = clip_text(decision.get("refs") or "", 120, collapse_whitespace=True)
             said_in = self.said_in.get(decision["id"], "")
             lines.append(
                 render_xml_block(

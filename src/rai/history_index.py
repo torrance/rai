@@ -27,6 +27,7 @@ from .history import (
     session_index,
     turn_path,
 )
+from .io_utils import clip_text
 from .opencode_sessions import _parse_time
 from .output import MAX_TOOL_OUTPUT_BYTES, clip_tool_text
 from .search import RRF_K, SEARCH_DEGRADED, fts_query
@@ -606,10 +607,6 @@ def _dedupe_by_turn(store: Store, ranked: list[int]) -> list[Any]:
     return out
 
 
-def _clip_search(text: str, limit: int = 600) -> str:
-    return text if len(text) <= limit else text[: limit - 3].rstrip() + "..."
-
-
 def _read_hint(session: str, turn: int, *, context: bool = True) -> str:
     if context:
         return (
@@ -632,7 +629,7 @@ def _hit(row: Any, matched_by: str = "words") -> dict[str, Any]:
         "speaker": speaker,
         "said_by": SAID_BY.get(speaker, SAID_BY["agent"]),
         "matched_by": matched_by,
-        "text": _clip_search(str(row["text"])),
+        "text": clip_text(str(row["text"]), 600, suffix="..."),
         "read": _read_hint(session, turn, context=speaker != "tool"),
         "later_matches": [],
     }

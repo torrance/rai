@@ -48,7 +48,7 @@ def normalise_doi(value: str) -> str:
     value = value.strip()
     value = re.sub(r"^(https?://)?(dx\.)?doi\.org/", "", value, flags=re.IGNORECASE)
     value = re.sub(r"^doi:\s*", "", value, flags=re.IGNORECASE)
-    return value.lower()
+    return value.lower().rstrip(".,;)")
 
 
 def is_doi(value: str) -> bool:

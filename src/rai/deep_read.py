@@ -911,6 +911,10 @@ def _strings_of(raw: dict[str, Any], key: str) -> list[str]:
 _STOPWORDS = {"what", "when", "where", "which", "about", "does", "this", "that", "with"}
 
 
+def _query_keywords(text: str) -> set[str]:
+    return {w for w in re.findall(r"[a-z0-9]{4,}", text.lower()) if w not in _STOPWORDS}
+
+
 def _select_units(
     project: Project, store: Store, source: Any, query_text: str
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], int] | None:
@@ -960,11 +964,7 @@ def _select_units(
             )
         except (ValueError, RuntimeError):
             hits = []  # embeddings unavailable: rely on the cached summaries
-    words = {
-        w
-        for w in re.findall(r"[a-z0-9]{4,}", query_text.lower())
-        if w not in _STOPWORDS
-    }
+    words = _query_keywords(query_text)
     scored = []
     for n, unit in enumerate(units):
         in_unit = sum(
@@ -1648,21 +1648,7 @@ def _pick_candidate_sections(
                 f"Location {location_or_section!r} did not match any candidate "
                 f"section heading; available headings: {shown}{more}."
             )
-    terms = [
-        w
-        for w in re.findall(r"[a-z0-9]{4,}", (query + " " + question).lower())
-        if w
-        not in {
-            "what",
-            "when",
-            "where",
-            "which",
-            "about",
-            "does",
-            "this",
-            "that",
-        }
-    ]
+    terms = _query_keywords(f"{query} {question}")
     if terms:
         matched = sorted(
             (

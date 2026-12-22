@@ -22,7 +22,6 @@ from .history import (
     HistoryTurn,
     _lock,
     _tool_changed,
-    atomic_write_text,
     digest_body,
     digest_covers,
     digest_path,
@@ -30,6 +29,7 @@ from .history import (
     read_turns,
     session_index,
 )
+from .io_utils import atomic_write_text
 from .llm import artefact_prompt_version, chat_json, load_prompt
 from .opencode_sessions import _parse_time
 from .progress import (

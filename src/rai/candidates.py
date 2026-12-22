@@ -22,6 +22,7 @@ import httpx
 
 from .config import Project, estimate_tokens
 from .extract import extract, extract_html_string
+from .io_utils import read_json
 from .memory import (
     CANDIDATE_BIB_FIELDS,
     CANDIDATE_DECISIONS,
@@ -64,14 +65,6 @@ def _metadata_fields(meta: dict[str, Any]) -> dict[str, Any]:
         "title": str(meta.get("title") or "").strip(),
         **normalise_bib(meta, type_key="type"),
     }
-
-
-def _read_json(path: Path) -> dict[str, Any] | None:
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    return data if isinstance(data, dict) else None
 
 
 def _metadata_from_payload(payload: dict[str, Any]) -> dict[str, Any]:
@@ -128,9 +121,11 @@ def _folder_payload(folder: Path) -> dict[str, Any] | None:
     if not folder.is_dir():
         return None
     for name in ("metadata.json", "candidate.json"):
-        data = _read_json(folder / name)
-        if data is not None:
-            return data
+        path = folder / name
+        if path.is_file():
+            data = read_json(path)
+            if data:
+                return data
     return None
 
 

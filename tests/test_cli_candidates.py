@@ -799,13 +799,13 @@ def test_reading_list_reads_each_metadata_sidecar_once(project, monkeypatch):
         )
 
     calls: list[Path] = []
-    original = candidates._read_json
+    original = candidates.read_json
 
     def counting(path):
         calls.append(path)
         return original(path)
 
-    monkeypatch.setattr(candidates, "_read_json", counting)
+    monkeypatch.setattr(candidates, "read_json", counting)
     candidates.render_reading_list(project)
     assert len(calls) == 20
     assert len(set(calls)) == 20
@@ -839,13 +839,13 @@ def test_candidate_alias_lookups_share_one_index(project, monkeypatch):
 
     candidates._ALIAS_INDEX.clear()
     calls: list[Path] = []
-    original = candidates._read_json
+    original = candidates.read_json
 
     def counting(path):
         calls.append(path)
         return original(path)
 
-    monkeypatch.setattr(candidates, "_read_json", counting)
+    monkeypatch.setattr(candidates, "read_json", counting)
     for i in range(10):
         candidates.candidate_aliases(project, f"10.1/uncached-{i}")
     assert len(calls) == 20

@@ -27,8 +27,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from .cards import read_json, text_hash, write_json
+from .cards import text_hash
 from .config import Project
+from .io_utils import read_json, write_json
 from .progress import (
     plural,
 )

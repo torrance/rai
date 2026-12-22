@@ -208,10 +208,7 @@ def test_audit_uses_stored_author_for_dispositions_and_candidates(project, monke
 
     # A non-writer-authored event (no writer_record origin) is excluded from
     # writer_records rather than being falsely stamped author="writer".
-    from rai.memory import _append_jsonl
-
-    _append_jsonl(
-        cs.path,
+    cs._append(
         {
             "entity": "anchor",
             "event": "resolve_objection",
@@ -221,8 +218,7 @@ def test_audit_uses_stored_author_for_dispositions_and_candidates(project, monke
             "confirmed_by_writer": False,
         },
     )
-    _append_jsonl(
-        cs.path,
+    cs._append(
         {
             "entity": "candidate",
             "event": "decide",

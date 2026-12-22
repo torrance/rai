@@ -18,13 +18,12 @@ from .cards import (
     open_questions,
     project_note_json_path,
     questions_digest_text,
-    read_json,
     relevance_spec,
     relevance_spec_text,
     text_hash,
-    write_json,
 )
 from .config import Project, model_identity, parse_ref, same_model
+from .io_utils import read_json, write_json
 from .llm import artefact_prompt_version, chat_json, load_prompt
 from .progress import (
     plural,

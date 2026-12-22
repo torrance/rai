@@ -109,7 +109,7 @@ def test_build_manuscript_prunes_deleted_draft_indexes(project):
 def test_indexed_on_distinguishes_never_indexed_cached_and_edited(project):
     import os
 
-    from rai.cards import read_json
+    from rai.io_utils import read_json
     from rai.manuscript import build_manuscript, index_json_path, indexed_on
 
     path = project.drafts_dir / "a.md"
@@ -223,7 +223,7 @@ def test_build_manuscript_only_hardlink_indexes_canonical_draft(project):
 def test_malformed_cache_recomputes_and_bad_indexed_date_is_empty(project):
     import json
 
-    from rai.cards import write_json
+    from rai.io_utils import write_json
     from rai.manuscript import (
         _valid_index,
         build_manuscript,

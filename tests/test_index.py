@@ -994,9 +994,9 @@ def test_removed_source_cleans_up_cards_notes_and_index(project, fake_ollama):
         card_path,
         project_note_json_path,
         project_note_path,
-        write_json,
         write_with_frontmatter,
     )
+    from rai.io_utils import write_json
 
     _ingest(project)
     card = card_path(project, "writer2024")
@@ -1033,10 +1033,9 @@ def test_content_change_with_a_new_key_moves_the_card(project, fake_ollama):
         card_path,
         project_note_json_path,
         project_note_path,
-        read_json,
-        write_json,
         write_with_frontmatter,
     )
+    from rai.io_utils import read_json, write_json
 
     _ingest(project)
     old_card = card_path(project, "writer2024")

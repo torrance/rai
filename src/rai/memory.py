@@ -21,6 +21,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from .config import Project
+from .io_utils import append_jsonl, cached_state, jsonl_problems, read_jsonl
 from .provenance import (
     Author,
     EpistemicStatus,
@@ -207,85 +208,13 @@ def ledger_lock(path: Path) -> Iterator[None]:
 def _append_jsonl_many(
     path: Path, records: list[dict[str, Any]]
 ) -> list[dict[str, Any]]:
-    path.parent.mkdir(parents=True, exist_ok=True)
     stamp = now()
     entries = [{"ts": stamp, **record} for record in records]
-    text = "".join(json.dumps(e, ensure_ascii=False) + "\n" for e in entries)
-    with path.open("a", encoding="utf-8") as fh:
-        fh.write(text)
+    append_jsonl(path, entries)
     return entries
 
 
-def _append_jsonl(path: Path, record: dict[str, Any]) -> dict[str, Any]:
-    return _append_jsonl_many(path, [record])[0]
-
-
-# Replaying a ledger is the same work every time until the file changes, and a
-# briefing or a search replays it many times. These caches are keyed on the file's
-# (mtime, size): every append changes the size, so a stale entry is never served.
-# What they return is shared, so callers treat replayed state as read-only (none
-# of them change it).
-_Sig = tuple[int, int] | None
-_JSONL_CACHE: dict[str, tuple[_Sig, list[dict[str, Any]]]] = {}
-_STATE_CACHE: dict[tuple[str, str], tuple[Any, Any]] = {}
-
-
-def _stat_sig(path: Path) -> _Sig:
-    try:
-        st = path.stat()
-    except OSError:
-        return None
-    return (st.st_mtime_ns, st.st_size)
-
-
-def _cached_state(kind: str, path: Path, extra: Any, compute: Any) -> Any:
-    sig = (_stat_sig(path), extra)
-    hit = _STATE_CACHE.get((kind, str(path)))
-    if hit is not None and sig[0] is not None and hit[0] == sig:
-        return hit[1]
-    value = compute()
-    if sig[0] is not None:
-        _STATE_CACHE[(kind, str(path))] = (sig, value)
-    return value
-
-
-def _read_jsonl(path: Path) -> list[dict[str, Any]]:
-    sig = _stat_sig(path)
-    hit = _JSONL_CACHE.get(str(path))
-    if sig is not None and hit is not None and hit[0] == sig:
-        return list(hit[1])
-    out = _parse_jsonl(path)
-    if sig is not None:
-        _JSONL_CACHE[str(path)] = (sig, out)
-    return list(out)
-
-
-# Lines that could not be read as events, by ledger path: (line number, the first 80
-# characters). A line is never repaired or dropped from the file; it is skipped when
-# replaying, and recorded here so that it can be reported (see ledger_problems).
-_LEDGER_PROBLEMS: dict[str, list[tuple[int, str]]] = {}
 _CONFLICT_MARKER = re.compile(r"^(<{7}|>{7})( |$)|^={7}$")
-
-
-def _parse_jsonl(path: Path) -> list[dict[str, Any]]:
-    problems: list[tuple[int, str]] = []
-    _LEDGER_PROBLEMS[str(path)] = problems
-    if not path.exists():
-        return []
-    out: list[dict[str, Any]] = []
-    for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
-        if not line.strip():
-            continue
-        try:
-            data = json.loads(line)
-        except json.JSONDecodeError:
-            problems.append((number, line.strip()[:80]))
-            continue
-        if isinstance(data, dict):
-            out.append(data)
-        else:
-            problems.append((number, line.strip()[:80]))
-    return out
 
 
 def _candidate_status_problems(project: Project) -> list[str]:
@@ -313,9 +242,8 @@ def ledger_problems_by_file(project: Project) -> dict[str, list[str]]:
     path = project.commitments_path
     if not path.exists():
         return out
-    _read_jsonl(path)  # parses (or finds it already parsed)
     lines = []
-    for number, text in _LEDGER_PROBLEMS.get(str(path), []):
+    for number, text in jsonl_problems(path):
         if _CONFLICT_MARKER.match(text):
             what = f'is a git merge conflict marker ("{text}")'
         else:
@@ -483,10 +411,10 @@ class CommitmentsStore:
         self.path = project.commitments_path
 
     def _events(self) -> list[dict[str, Any]]:
-        return _read_jsonl(self.path)
+        return read_jsonl(self.path)
 
     def _append(self, record: dict[str, Any]) -> dict[str, Any]:
-        return _append_jsonl(self.path, record)
+        return _append_jsonl_many(self.path, [record])[0]
 
     # Decisions ---------------------------------------------------------------
     def decisions_state(self) -> dict[str, Decision]:
@@ -725,7 +653,7 @@ class CommitmentsStore:
     def _anchors_state(self) -> dict[str, DraftAnchor]:
         return {
             k: v.model_copy()
-            for k, v in _cached_state(
+            for k, v in cached_state(
                 "anchors", self.path, None, self._compute_anchors_state
             ).items()
         }
@@ -1206,7 +1134,7 @@ class CommitmentsStore:
 
     def library_judgements(self) -> dict[tuple[str, str], dict[str, Any]]:
         return dict(
-            _cached_state(
+            cached_state(
                 "library_judgements",
                 self.path,
                 None,

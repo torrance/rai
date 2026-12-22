@@ -34,6 +34,7 @@ import yaml
 from .chunk import embedding_text, make_units, marked_text
 from .config import Project, model_identity, same_model
 from .embed import embed_texts
+from .io_utils import read_json, write_json
 from .llm import (
     artefact_prompt_version,
     chat_json,
@@ -219,23 +220,6 @@ def json_hash(data: Any) -> str:
 def card_content_hash(card_record: dict[str, Any]) -> str:
     """Hash a card's content independent of its mutable cite_key."""
     return json_hash({k: v for k, v in card_record.items() if k != "cite_key"})
-
-
-def write_json(path: Path, data: Any) -> str:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    raw = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
-    path.write_text(raw, encoding="utf-8")
-    return raw
-
-
-def read_json(path: Path) -> dict[str, Any]:
-    if not path.exists():
-        return {}
-    try:
-        loaded = json.loads(path.read_text(encoding="utf-8"))
-        return loaded if isinstance(loaded, dict) else {}
-    except json.JSONDecodeError:
-        return {}
 
 
 def card_model_signature(project: Project) -> str:

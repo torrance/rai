@@ -14,7 +14,6 @@ import rai.history_digest as history_digest
 import rai.history_index as history_index
 from rai.history import (
     HistoryTurn,
-    _append_jsonl,
     forget_session,
     ingest_sessions,
     parse_export,
@@ -30,6 +29,7 @@ from rai.history_index import (
     reembed_history,
     search_history,
 )
+from rai.io_utils import append_jsonl
 from rai.opencode_sessions import SessionInfo
 from rai.output import MAX_TOOL_OUTPUT_BYTES
 
@@ -1457,10 +1457,7 @@ def test_only_quiet_sessions_need_a_digest(project, monkeypatch):
         turns = read_turns(project, "S1")
         for turn in turns:
             turn.ts = when.isoformat()
-        turn_path(project, "S1").write_text(
-            "".join(json.dumps(turn.to_json()) + "\n" for turn in turns),
-            encoding="utf-8",
-        )
+        history._write_turns(turn_path(project, "S1"), turns)
 
     set_time(now - timedelta(minutes=5))
     assert history_digest.digest_candidates(project) == []
@@ -1532,7 +1529,7 @@ def test_only_quiet_sessions_need_a_digest(project, monkeypatch):
     digest_file.write_text(json.dumps(stored), encoding="utf-8")
     assert history_digest.digest_candidates(project)[0]["model_stale"] is True
 
-    _append_jsonl(
+    append_jsonl(
         turn_path(project, "S1"),
         [
             HistoryTurn(
