@@ -877,16 +877,18 @@ def test_ingest_is_append_only_and_idempotent(project, monkeypatch):
 
     assert partial.new_sessions == 1 and partial.new_turns == 1
     index = session_index(project)
-    assert index["S1"]["opencode_id"] == "ses_older"
-    assert index["S2"]["opencode_id"] == "ses_newer"
-    assert index["S3"]["opencode_id"] == "ses_newest"
-    assert read_turns(project, "S1") == []
-    assert read_turns(project, "S2") == []
+    assert list(index) == ["S1"]
+    assert index["S1"]["opencode_id"] == "ses_newest"
+    assert len(read_turns(project, "S1")) == 1
 
     report = ingest_sessions(project)
 
     assert report.new_sessions == 2
     assert report.new_turns == 3
+    index = session_index(project)
+    assert index["S1"]["opencode_id"] == "ses_newest"
+    assert index["S2"]["opencode_id"] == "ses_older"
+    assert index["S3"]["opencode_id"] == "ses_newer"
     before = {
         handle: turn_path(project, handle).read_text(encoding="utf-8")
         for handle in index
@@ -911,10 +913,10 @@ def test_ingest_is_append_only_and_idempotent(project, monkeypatch):
 
     assert extended.new_sessions == 0
     assert extended.new_turns == 2
-    assert len(read_turns(project, "S1")) == 4
-    assert session_index(project)["S1"]["opencode_id"] == "ses_older"
-    assert session_index(project)["S2"]["opencode_id"] == "ses_newer"
-    assert session_index(project)["S3"]["opencode_id"] == "ses_newest"
+    assert len(read_turns(project, "S2")) == 4
+    assert session_index(project)["S1"]["opencode_id"] == "ses_newest"
+    assert session_index(project)["S2"]["opencode_id"] == "ses_older"
+    assert session_index(project)["S3"]["opencode_id"] == "ses_newer"
 
 
 def test_ingest_refuses_a_changed_prefix(project, monkeypatch):
@@ -946,8 +948,8 @@ def test_sessions_without_writer_turns_are_skipped(project, monkeypatch):
     report = ingest_sessions(project)
 
     assert report.new_sessions == 0 and report.new_turns == 0
-    assert session_index(project)["S1"]["opencode_id"] == "ses_agent"
-    assert read_turns(project, "S1") == []
+    assert session_index(project) == {}
+    assert not sessions_path(project).exists()
     assert not turn_path(project, "S1").exists()
 
 
@@ -2258,3 +2260,106 @@ def test_validate_digest_normalizes_agent_proposal_turns_and_drops_bad_response(
             "writer_response": "deferred",
         },
     ]
+
+
+def test_writerless_session_does_not_burn_handle_and_counts_when_writer_speaks(
+    project, monkeypatch
+):
+    t0 = datetime(2026, 1, 1, 9, tzinfo=UTC)
+    t1 = t0 + timedelta(minutes=5)
+    t2 = t1 + timedelta(minutes=5)
+    empty_info = session("ses_empty", t0, t0)
+    exports = {
+        "ses_empty": export(peer(text("Hello, writer."), t=ms(t0)), sid="ses_empty"),
+    }
+    sessions_list = [empty_info]
+    fake_open_code(monkeypatch, sessions_list, exports)
+
+    r1 = ingest_sessions(project)
+    assert r1.new_sessions == 0 and r1.new_turns == 0
+    assert not sessions_path(project).exists()
+    assert session_index(project) == {}
+
+    # Later the writer speaks in ses_empty (updated advances) and a new session
+    # is created after it. ses_empty gets S1 and counts as new_sessions += 1.
+    exports["ses_empty"]["messages"].append(user("Now I speak.", ms(t1)))
+    empty_info.updated = t1
+    later_info = session("ses_later", t2, t2)
+    exports["ses_later"] = export(user("Second session.", ms(t2)), sid="ses_later")
+    sessions_list.append(later_info)
+
+    r2 = ingest_sessions(project)
+    assert r2.new_sessions == 2
+    assert r2.new_turns == 3
+    index = session_index(project)
+    assert index["S1"]["opencode_id"] == "ses_empty"
+    assert index["S2"]["opencode_id"] == "ses_later"
+
+
+def test_writerless_session_never_steals_s1_from_subsequent_real_session(
+    project, monkeypatch
+):
+    t0 = datetime(2026, 1, 1, 9, tzinfo=UTC)
+    t1 = t0 + timedelta(minutes=5)
+    empty_info = session("ses_empty", t0, t0)
+    real_info = session("ses_real", t1, t1)
+    exports = {
+        "ses_empty": {"messages": []},
+        "ses_real": export(user("First real thought.", ms(t1)), sid="ses_real"),
+    }
+    fake_open_code(monkeypatch, [empty_info, real_info], exports)
+
+    r1 = ingest_sessions(project)
+    assert r1.new_sessions == 1 and r1.new_turns == 1
+    index = session_index(project)
+    assert list(index) == ["S1"]
+    assert index["S1"]["opencode_id"] == "ses_real"
+
+
+def test_reparse_session_refreshes_ingest_cache(project, monkeypatch):
+    t0 = datetime(2026, 1, 1, 9, tzinfo=UTC)
+    t1 = t0 + timedelta(minutes=5)
+    info = session("ses_a", t0, t0)
+    data = export(
+        user("Check this.", ms(t0)),
+        peer(
+            text("Checking."),
+            tool(
+                "read_location", args={"source": "k"}, result="Initial", t=ms(t0) + 1000
+            ),
+            t=ms(t0) + 1000,
+        ),
+        sid="ses_a",
+    )
+    fake_open_code(monkeypatch, [info], {"ses_a": data})
+    ingest_sessions(project)
+
+    # OpenCode session advances with an updated tool output on an earlier turn.
+    data["messages"][1]["content"][1] = tool(
+        "read_location",
+        args={"source": "k"},
+        result="Completed output",
+        t=ms(t0) + 1000,
+    )
+    info.updated = t1
+
+    reparse_session(project, "S1")
+    turns = read_turns(project, "S1")
+    assert turns[2].tool["result"] == "Completed output"
+    cache = json.loads(
+        (project.state_dir / "history_ingest.json").read_text(encoding="utf-8")
+    )
+    assert cache["ses_a"] == t1.isoformat()
+
+    export_calls: list[str] = []
+    real_export = history.export_session
+
+    def spy_export(proj, sid):
+        export_calls.append(sid)
+        return real_export(proj, sid)
+
+    monkeypatch.setattr(history, "export_session", spy_export)
+    report = ingest_sessions(project)
+    assert export_calls == []
+    assert report.new_sessions == 0 and report.new_turns == 0
+    assert report.mismatched == []

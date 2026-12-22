@@ -624,8 +624,8 @@ def ingest_sessions(project: Project, *, limit: int | None = None) -> IngestRepo
     """Bring changed OpenCode sessions into the history. Never raises.
 
     Sessions are exported only when their `updated` time differs from the cache.
-    Handles follow the order sessions were created, so they remain stable even
-    when a run processes only the most recently updated ones.
+    Sessions without a writer turn are cached without assigning an ``S<n>``
+    handle.
     """
     report = IngestReport()
     try:
@@ -638,12 +638,12 @@ def ingest_sessions(project: Project, *, limit: int | None = None) -> IngestRepo
         return report
 
     cache = _load_ingest_cache(project)
+    known_with_turns = {
+        str(record.get("opencode_id"))
+        for handle, record in session_index(project).items()
+        if record.get("opencode_id") and turn_path(project, handle).exists()
+    }
     changed = [s for s in sessions if not _unchanged(cache, s)]
-    try:
-        handles = _ensure_handles(project, sorted(changed, key=_created_key))
-    except (OSError, ValueError) as exc:
-        report.unavailable = f"Could not write the history: {exc}"
-        return report
     if limit is not None:
         changed = sorted(changed, key=_updated_key, reverse=True)[: max(0, int(limit))]
     changed.sort(key=_created_key)
@@ -663,11 +663,12 @@ def ingest_sessions(project: Project, *, limit: int | None = None) -> IngestRepo
             cache[info.id] = stamp
             dirty = True
             continue
-        handle = handles.get(info.id)
-        if handle is None:
-            log.warning("No handle was assigned to session %s", info.id)
-            continue
         try:
+            handles = _ensure_handles(project, [info])
+            handle = handles.get(info.id)
+            if handle is None:
+                log.warning("No handle was assigned to session %s", info.id)
+                continue
             if handle in forgotten_sessions(project):
                 gone = forgotten_turns(project, handle)
                 with _lock(project):
@@ -694,8 +695,9 @@ def ingest_sessions(project: Project, *, limit: int | None = None) -> IngestRepo
             log.warning("Could not store session %s: %s", info.id, exc)
             report.unavailable = f"Could not write the history: {exc}"
             continue
-        if info.id not in cache and added > 0:
+        if info.id not in known_with_turns and added > 0:
             report.new_sessions += 1
+        known_with_turns.add(info.id)
         report.new_turns += added
         cache[info.id] = stamp
         dirty = True
@@ -778,6 +780,17 @@ def reparse_session(project: Project, handle: str) -> int:
                 turn.tool = None
                 turn.forgotten = True
         _write_turns(turn_path(project, handle), parsed)
+        try:
+            found = next(
+                (s for s in project_sessions(project) if s.id == opencode_id),
+                None,
+            )
+        except (OpenCodeUnavailable, OSError):
+            found = None
+        if found is not None:
+            cache = _load_ingest_cache(project)
+            cache[opencode_id] = _updated_stamp(found)
+            _save_ingest_cache(project, cache)
         digest_path(project, handle).unlink(missing_ok=True)
         _refresh_derived_after_change(project, "reparsing")
     _rebuild_brief_after_change(project, "reparsing")
