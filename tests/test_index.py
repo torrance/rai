@@ -2339,3 +2339,110 @@ def test_chapter_para_match_filters_in_sql(project):
         assert match.total_paras == 3
     finally:
         store.close()
+
+
+def test_docling_converter_cached_per_outline_mode(tmp_path, monkeypatch):
+    import sys
+    import types
+
+    import pymupdf
+
+    import rai.extract as extract_mod
+
+    monkeypatch.setattr(extract_mod, "_DOCLING_CONVERTERS", {})
+
+    init_modes: list[bool] = []
+    convert_paths: list[str] = []
+
+    class FakeAcceleratorOptions:
+        pass
+
+    class FakeHeadingHierarchyOptions:
+        def __init__(self, enabled=False):
+            self.enabled = enabled
+
+    class FakePdfPipelineOptions:
+        def __init__(self, heading_hierarchy_options=None):
+            self.heading_hierarchy_options = heading_hierarchy_options
+            self.do_ocr = True
+            self.accelerator_options = None
+
+    class FakeInputFormat:
+        PDF = "pdf"
+
+    class FakePdfFormatOption:
+        def __init__(self, pipeline_options=None):
+            self.pipeline_options = pipeline_options
+
+    class FakeProv:
+        page_no = 1
+
+    class FakeItem:
+        label = "text"
+        text = "Extracted body paragraph. " * 40
+        prov = [FakeProv()]
+
+    class FakeDoc:
+        pages = {1: object()}
+
+        def iterate_items(self):
+            return [(FakeItem(), 0)]
+
+    class FakeResult:
+        document = FakeDoc()
+
+    class FakeDocumentConverter:
+        def __init__(self, format_options=None):
+            pdf_opt = format_options[FakeInputFormat.PDF]
+            init_modes.append(
+                pdf_opt.pipeline_options.heading_hierarchy_options.enabled
+            )
+
+        def convert(self, path_str):
+            convert_paths.append(path_str)
+            return FakeResult()
+
+    docling_pkg = types.ModuleType("docling")
+    datamodel_pkg = types.ModuleType("docling.datamodel")
+    accel_mod = types.ModuleType("docling.datamodel.accelerator_options")
+    accel_mod.AcceleratorOptions = FakeAcceleratorOptions
+    pipe_mod = types.ModuleType("docling.datamodel.pipeline_options")
+    pipe_mod.HeadingHierarchyOptions = FakeHeadingHierarchyOptions
+    pipe_mod.PdfPipelineOptions = FakePdfPipelineOptions
+    base_mod = types.ModuleType("docling.datamodel.base_models")
+    base_mod.InputFormat = FakeInputFormat
+    conv_mod = types.ModuleType("docling.document_converter")
+    conv_mod.DocumentConverter = FakeDocumentConverter
+    conv_mod.PdfFormatOption = FakePdfFormatOption
+
+    for name, mod in (
+        ("docling", docling_pkg),
+        ("docling.datamodel", datamodel_pkg),
+        ("docling.datamodel.accelerator_options", accel_mod),
+        ("docling.datamodel.pipeline_options", pipe_mod),
+        ("docling.datamodel.base_models", base_mod),
+        ("docling.document_converter", conv_mod),
+    ):
+        monkeypatch.setitem(sys.modules, name, mod)
+
+    def _make_pdf(name, toc):
+        p = tmp_path / name
+        doc = pymupdf.open()
+        page = doc.new_page()
+        page.insert_text((72, 72), "Sample text for extraction.")
+        if toc:
+            doc.set_toc(toc)
+        doc.save(p)
+        doc.close()
+        return p
+
+    flat1 = _make_pdf("flat1.pdf", [])
+    flat2 = _make_pdf("flat2.pdf", [[1, "Chapter One", 1]])
+    hier = _make_pdf("hier.pdf", [[1, "Part One", 1], [2, "Chapter One", 1]])
+
+    for pdf in (flat1, flat2, hier):
+        res = extract_mod.extract(pdf, pdf_engine="docling")
+        assert res.status == "ok"
+
+    assert init_modes == [False, True]
+    assert len(convert_paths) == 3

@@ -236,8 +236,8 @@ digest indexes it afterwards.
 | `logs.py` | Rotating project log files and quiet HTTP client logging |
 | `provenance.py` | `Origin`, `EpistemicStatus`, `VoiceOwner`, `Provenance`, `ToolResult[T]`, XML helpers |
 | `progress.py` | Pipeline terminal progress: section headings, indented per-item completion lines, quiet-period heartbeat with current activity and elapsed time; callable fallback for plain `say` callbacks |
-| `providers.py` | Provider registry and transport adapters for rai's own model calls: OpenCode Go, OpenCode Console, Command Code and Ollama; chat and embedding capabilities, credentials, model lists, shared OpenCode key |
-| `llm.py` | Provider-resolved OpenAI-compatible chat, transient-failure retries with backoff, a 600 s read timeout and a 900 s per-call deadline, read timeouts reported rather than retried, per-model response_format memoization, defensive JSON extraction, invalid-JSON retry |
+| `providers.py` | Provider registry and transport adapters for rai's own model calls: OpenCode Go, OpenCode Console, Command Code and Ollama; chat and embedding capabilities, credentials, model lists, shared OpenCode key, pooled `httpx.Client` instances for bulk vs. interactive embeddings |
+| `llm.py` | Provider-resolved OpenAI-compatible chat over a pooled `httpx.Client`, transient-failure retries with backoff, a 600 s read timeout and a 900 s per-call deadline, read timeouts reported rather than retried, `finish_reason='length'` truncation diagnostics, per-model response_format memoization, defensive JSON extraction, invalid-JSON retry |
 | `cli.py` | Typer CLI (`new`, `doctor`, `config`, `sync`, `ingest`, `cards`, `map`, `manuscript`, `brief`, `refresh`, `status`, `check`, `show`, `inspect`, `history`, `refs`, `audit`, `open`, `selftest`, `serve`) |
 | `server.py` | FastMCP stdio server exposing reading, search, history and candidate tools; structured results use `ToolResult` envelopes, bounded at the internal ceiling with paged reads at the agent caps |
 | `output.py` | Shared 40,000-byte internal tool-output ceiling plus 20,000-byte/4,000-token agent caps, text clipping, lossless paging (`page_text`), exact-call rendering (`next_call`), serialized `ToolResult` measurement, and unified JSON payload byte-budgeting (`bound_json_lists`, `bound_tool_payload`) |
@@ -248,16 +248,16 @@ digest indexes it afterwards.
 | `zotero.py` | Read-only Zotero local desktop API & Better BibTeX key resolution |
 | `reembed.py` | Recompute every stored vector from its text after an embedding-model change |
 | `ingest.py` | Zotero and `sources-local/` ingestion, metadata-only records for Zotero items without attachments, source-role detection, Zotero annotation capture, re-embedding |
-| `extract.py` | Docling / PyMuPDF / EbookLib / BeautifulSoup / trafilatura extractors; Docling's PDF pipeline infers heading hierarchy only when the PDF outline has at least two levels; flat or absent outlines leave headings flat; the EPUB walker uses leaf block elements and TOC chapter titles |
+| `extract.py` | Docling / PyMuPDF / EbookLib / BeautifulSoup / trafilatura extractors; Docling's `DocumentConverter` is cached per outline-hierarchy mode (`enabled=False`/`True`, inferred when the PDF outline has at least two levels; flat or absent outlines leave headings flat); the EPUB walker uses leaf block elements and TOC chapter titles |
 | `chunk.py` | Chunking for vector retrieval & larger units for reading pipelines |
 | `embed.py` | Embedding facade: batching, timeouts, normalisation and dimension checks, delegated to the configured provider (Ollama today) |
 | `store.py` | SQLite schema and queries for sources, source identifiers, blocks, chunks, annotations, references and notes |
 | `search.py` | Hybrid vector + FTS5 RRF search (`search`, `search_with_status`, `fts_query`) |
-| `locate.py` | Canonical section index from `heading_path`; location parser (`p.`, `ch. para`, headings, `seq:`, `toc`) with bounds/clamping; coverage-bearing `read_location` and bounded `outline` |
+| `locate.py` | Canonical section index from `heading_path` (`_source_sections` cached on `Store` by `(block_count, max_seq)` and cleared on source writes/deletes); location parser (`p.`, `ch. para` filtered in SQL, headings, `seq:`, `toc`) with bounds/clamping; coverage-bearing `read_location` and bounded `outline` |
 | `verify.py` | Verbatim, elided, & RapidFuzz quote verifier; optional block-seq range and restricted-span matching for `deep_read` |
 | `cards.py` | Canonical JSON card & project note builders via global unit-read/combine/relevance stage maps + Markdown renderers; `cite_key`-independent `card_content_hash` for project-note staleness; `has_card` excludes writer notes and metadata-only sources; `read_card` returns the full rendered string (the server pages it) |
-| `corpus_map.py` | Single-pass or scikit-learn clustered corpus map builder (JSON + rendered view) |
-| `manuscript.py` | Pandoc-based Markdown/Typst draft parser with regex fallback, deterministic section index (line/para ranges, citations, opening text from the raw draft), `citations.json` |
+| `corpus_map.py` | Single-pass or scikit-learn clustered corpus map builder (JSON + rendered view), running uncached `corpus_theme` calls in parallel via `map_model_calls` with deterministic theme ordering |
+| `manuscript.py` | Pandoc-based Markdown/Typst draft parser with regex fallback, deterministic section index (line/para ranges, citations, opening text from the raw draft), `citations.json` aggregated from cached draft indexes |
 | `scholarly_api.py` | OpenAlex, Unpaywall, and arXiv HTTP clients, work summarization, secret redaction, and embedded reference extraction |
 | `candidates.py` | Candidate caching, reading, profiling (`HTML > 400` words), library entity matching, citation-graph snowballing (`trace_citations`), `reading-list.md` rendering, and payload bounding via `output.py` |
 | `references.py` | Local citation graph parsed from the library's own footnotes and bibliographies |

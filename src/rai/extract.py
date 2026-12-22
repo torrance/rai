@@ -8,8 +8,10 @@ Every extractor returns the same shape: a list of dicts with ``seq``, ``kind``,
 
 from __future__ import annotations
 
+import os
 import posixpath
 import re
+import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -114,19 +116,33 @@ def _pdf_options(path: Path):
     return _docling_options(enabled=_has_hierarchical_outline(path))
 
 
-def _pdf_docling(path: Path) -> Extracted:
-    import os
+_DOCLING_LOCK = threading.Lock()
+_DOCLING_CONVERTERS: dict[bool, Any] = {}
 
+
+def _get_docling_converter(enabled: bool) -> Any:
     from .config import MODEL_CACHE
 
     os.environ.setdefault("HF_HOME", str(MODEL_CACHE))  # before Docling imports
     from docling.datamodel.base_models import InputFormat
     from docling.document_converter import DocumentConverter, PdfFormatOption
 
-    options = _pdf_options(path)
-    converter = DocumentConverter(
-        format_options={InputFormat.PDF: PdfFormatOption(pipeline_options=options)}
-    )
+    with _DOCLING_LOCK:
+        converter = _DOCLING_CONVERTERS.get(enabled)
+        if converter is None:
+            converter = DocumentConverter(
+                format_options={
+                    InputFormat.PDF: PdfFormatOption(
+                        pipeline_options=_docling_options(enabled=enabled)
+                    )
+                }
+            )
+            _DOCLING_CONVERTERS[enabled] = converter
+        return converter
+
+
+def _pdf_docling(path: Path) -> Extracted:
+    converter = _get_docling_converter(_has_hierarchical_outline(path))
     doc = converter.convert(str(path)).document
     result = Extracted(pages=len(getattr(doc, "pages", {}) or {}))
     headings = _Headings()
