@@ -2118,3 +2118,107 @@ def test_unheaded_legacy_chapter_labels_still_resolve_by_sequence(project):
     # Manual legacy chapter queries still work when there are no canonical chapters.
     assert resolve_location(store, source_id, "ch. 5, paras 1-2") == (10, 11)
     store.close()
+
+
+def test_local_html_preserves_extracted_metadata_across_reingest(
+    project, fake_ollama, monkeypatch
+):
+    from rai.extract import Extracted
+
+    html = project.sources_local_dir / "article.html"
+    html.write_text("<html><body><p>Body text.</p></body></html>", encoding="utf-8")
+    (project.sources_local_dir / "article.html.yaml").write_text(
+        "title:\n", encoding="utf-8"
+    )
+    extracted = Extracted(
+        blocks=[
+            {
+                "seq": 0,
+                "kind": "paragraph",
+                "heading_path": "",
+                "text": "Body text about platforms and regulation.",
+                "para": 1,
+            }
+        ],
+        metadata={
+            "title": "Extracted Article Title",
+            "authors": ["Jane Doe"],
+            "year": "2022",
+            "url": "https://example.org/article",
+        },
+    )
+    monkeypatch.setattr("rai.ingest.extract", lambda *a, **kw: extracted)
+
+    first = ingest_local(project, say=lambda _: None)
+    assert first.added == ["local-article"]
+    store = Store(project)
+    try:
+        row = store.source("local-article")
+        assert row["title"] == "Extracted Article Title"
+        assert json.loads(row["authors"]) == ["Jane Doe"]
+        assert row["year"] == "2022"
+        assert row["url"] == "https://example.org/article"
+        assert store.source_identifiers().get(row["id"]) == [
+            "https://example.org/article"
+        ]
+    finally:
+        store.close()
+
+    second = ingest_local(project, say=lambda _: None)
+    assert second.unchanged == ["local-article"]
+    store = Store(project)
+    try:
+        row = store.source("local-article")
+        assert row["title"] == "Extracted Article Title"
+        assert json.loads(row["authors"]) == ["Jane Doe"]
+        assert row["year"] == "2022"
+        assert row["url"] == "https://example.org/article"
+        assert store.source_identifiers().get(row["id"]) == [
+            "https://example.org/article"
+        ]
+    finally:
+        store.close()
+
+
+def test_local_sidecar_clearing_doi_clears_stored_doi(project, fake_ollama):
+    md = project.sources_local_dir / "paper.md"
+    side = project.sources_local_dir / "paper.md.yaml"
+    md.write_text(SAMPLE, encoding="utf-8")
+    side.write_text(
+        "title: Paper\ncite_key: paper2024\ndoi: 10.1000/xyz\n", encoding="utf-8"
+    )
+    ingest_local(project, say=lambda _: None)
+    store = Store(project)
+    assert store.source("paper2024")["doi"] == "10.1000/xyz"
+    store.close()
+
+    side.write_text("title: Paper\ncite_key: paper2024\n", encoding="utf-8")
+    ingest_local(project, say=lambda _: None)
+    store = Store(project)
+    row = store.source("paper2024")
+    assert row["doi"] == ""
+    assert store.source_identifiers().get(row["id"]) is None
+    store.close()
+
+
+def test_unique_cite_key_uses_alpha_suffix_past_z(project):
+    from rai.ingest import _unique_cite_key
+
+    store = Store(project)
+    try:
+        existing = ["dup"] + [f"dup{chr(ord('a') + i)}" for i in range(26)]
+        for i, ck in enumerate(existing):
+            store.conn.execute(
+                "INSERT INTO sources(key, title, cite_key) VALUES(?, ?, ?)",
+                (f"local:{i}", f"Title {i}", ck),
+            )
+        store.conn.commit()
+        assert _unique_cite_key(store, "dup", "local:new") == "dupaa"
+        store.conn.execute(
+            "INSERT INTO sources(key, title, cite_key) VALUES(?, ?, ?)",
+            ("local:27", "Title 27", "dupaa"),
+        )
+        store.conn.commit()
+        assert _unique_cite_key(store, "dup", "local:new2") == "dupab"
+    finally:
+        store.close()

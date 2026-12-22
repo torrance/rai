@@ -21,7 +21,7 @@ import yaml
 from .chunk import embedding_text, make_chunks
 from .config import Project, parse_ref
 from .embed import embed_texts
-from .extract import SUPPORTED, extract
+from .extract import EPUB_SUFFIXES, HTML_SUFFIXES, SUPPORTED, extract
 from .progress import (
     format_duration,
     plural,
@@ -88,6 +88,14 @@ def sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _alpha_suffix(n: int) -> str:
+    chars: list[str] = []
+    while n > 0:
+        n, rem = divmod(n - 1, 26)
+        chars.append(chr(ord("a") + rem))
+    return "".join(reversed(chars))
+
+
 def _unique_cite_key(store: Store, wanted: str, own_key: str) -> str:
     candidate, n = wanted, 0
     while True:
@@ -97,7 +105,7 @@ def _unique_cite_key(store: Store, wanted: str, own_key: str) -> str:
         if row is None or row["key"] == own_key:
             return candidate
         n += 1
-        candidate = f"{wanted}{chr(ord('a') + n - 1)}"
+        candidate = f"{wanted}{_alpha_suffix(n)}"
 
 
 def _index_file(
@@ -108,6 +116,7 @@ def _index_file(
     report: IngestReport,
     pdf_engine: str,
     say: Callable[[str], None],
+    fallback_title: str = "",
 ) -> _IndexOutcome:
     started = time.monotonic()
     digest = sha256(path)
@@ -128,6 +137,11 @@ def _index_file(
             meta[key] = result.metadata[key]
     if not meta.get("authors") and result.metadata.get("authors"):
         meta["authors"] = result.metadata["authors"]
+    meta["title"] = meta.get("title") or fallback_title or path.stem
+    meta.setdefault("authors", [])
+    meta.setdefault("year", "")
+    meta.setdefault("url", "")
+    meta.setdefault("doi", "")
     meta["cite_key"] = _unique_cite_key(store, meta["cite_key"], meta["key"])
     meta.update(
         file_path=str(path),
@@ -181,9 +195,15 @@ def _refresh_metadata(
 
     new_key = _unique_cite_key(store, meta["cite_key"], meta["key"])
     meta["cite_key"] = new_key
-    updates: dict[str, Any] = {
-        f: meta[f] for f in META_FIELDS if meta.get(f) and meta[f] != existing[f]
-    }
+    updates: dict[str, Any] = {}
+    for f in META_FIELDS:
+        if f in meta:
+            if f == "title" and not meta[f]:
+                meta[f] = existing[f]
+            elif meta[f] != existing[f]:
+                updates[f] = meta[f]
+        else:
+            meta[f] = existing[f]
     for f in JSON_FIELDS:
         if f in meta and json.dumps(meta[f]) != existing[f]:
             updates[f] = json.dumps(meta[f])
@@ -629,19 +649,32 @@ def ingest_local(
         label = path.stem
         progress_status(say, f"[{index}/{total}] checking {label}")
         side = _sidecar(path)
-        authors = side.get("authors", side.get("author", []))
-        if isinstance(authors, str):
-            authors = [authors]
-        meta = {
+        meta: dict[str, Any] = {
             "key": f"local:{rel}",
-            "title": side.get("title", path.stem),
-            "authors": authors,
-            "year": str(side.get("year", side.get("date", "")))[:4],
             "kind": side.get("kind", "note"),
             "cite_key": side.get("cite_key", f"local-{path.stem}".lower()),
-            "doi": side.get("doi", ""),
-            "url": side.get("url", ""),
+            "doi": str(side.get("doi") or ""),
         }
+        authors = side.get("authors", side.get("author", [])) or []
+        if isinstance(authors, str):
+            authors = [authors]
+        title = str(side.get("title") or "").strip()
+        year = str(side.get("year", side.get("date", "")) or "")[:4]
+        url = str(side.get("url") or "")
+        if path.suffix.lower() in (EPUB_SUFFIXES | HTML_SUFFIXES):
+            if title:
+                meta["title"] = title
+            if "authors" in side or "author" in side:
+                meta["authors"] = authors
+            if "year" in side or "date" in side:
+                meta["year"] = year
+            if "url" in side:
+                meta["url"] = url
+        else:
+            meta["title"] = title or path.stem
+            meta["authors"] = authors
+            meta["year"] = year
+            meta["url"] = url
         label = meta["cite_key"]
         seen.add(meta["key"])
         role = str(side.get("role") or "").strip().lower()
@@ -651,7 +684,16 @@ def ingest_local(
             progress_step(say, index, total, f"{label}: skipped: {msg}")
             continue
         try:
-            outcome = _index_file(project, store, meta, path, report, pdf_engine, say)
+            outcome = _index_file(
+                project,
+                store,
+                meta,
+                path,
+                report,
+                pdf_engine,
+                say,
+                fallback_title=path.stem,
+            )
             if outcome.ok:
                 store.set_source_identifiers(meta["key"], identifier_keys(meta))
             store.set_source_role(meta["key"], source_role(meta["kind"], [], side))
