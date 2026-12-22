@@ -969,3 +969,61 @@ def test_transient_429_still_retries_and_is_not_fatal_batch(project, monkeypatch
     assert len(calls) == llm.MAX_ATTEMPTS
     assert len(sleeps) == llm.MAX_ATTEMPTS - 1
     assert exc_info.value.fatal_batch is False
+
+
+@pytest.mark.parametrize("empty_content", [None, ""])
+def test_finish_reason_length_with_empty_content_raises_token_limit_error(
+    project, monkeypatch, empty_content
+):
+    project.models.reading = "opencode-go/model"
+    monkeypatch.setattr(
+        llm,
+        "_post",
+        lambda p, payload, stage: Response(
+            200,
+            {
+                "choices": [
+                    {
+                        "message": {"content": empty_content},
+                        "finish_reason": "length",
+                    }
+                ]
+            },
+        ),
+    )
+    with pytest.raises(llm.LLMError) as exc_info:
+        llm.chat(project, "s", "u", stage="reading")
+    msg = str(exc_info.value)
+    assert "output token limit" in msg
+    assert "finish_reason='length'" in msg
+
+
+def test_chat_json_surfaces_finish_reason_length_truncation(
+    project, monkeypatch, caplog
+):
+    project.models.reading = "opencode-go/model"
+    monkeypatch.setattr(
+        llm,
+        "_post",
+        lambda p, payload, stage: Response(
+            200,
+            {
+                "choices": [
+                    {
+                        "message": {"content": '{"thesis": "cut'},
+                        "finish_reason": "length",
+                    }
+                ]
+            },
+        ),
+    )
+    with caplog.at_level(logging.WARNING, logger="rai.llm"):
+        with pytest.raises(llm.LLMError) as exc_info:
+            llm.chat_json(
+                project, "s", "u", {"type": "object"}, retries=0, stage="reading"
+            )
+    assert "finish_reason='length'" in caplog.text
+    assert "output token limit" in caplog.text
+    msg = str(exc_info.value)
+    assert "finish_reason='length'" in msg
+    assert "output token limit" in msg

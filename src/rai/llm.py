@@ -302,7 +302,9 @@ def _without_schema(payload: dict[str, Any]) -> dict[str, Any]:
     return fallback
 
 
-def _content(response: httpx.Response, ref: ModelRef, stage: str) -> str:
+def _content(
+    response: httpx.Response, ref: ModelRef, stage: str
+) -> tuple[str, str | None]:
     if response.status_code != 200:
         hint = ""
         quota_limit = _is_quota_or_plan_limit(response)
@@ -352,20 +354,27 @@ def _content(response: httpx.Response, ref: ModelRef, stage: str) -> str:
         if isinstance(choices, list) and choices and isinstance(choices[0], dict)
         else {}
     )
+    raw_reason = choice.get("finish_reason")
+    finish_reason = raw_reason if isinstance(raw_reason, str) else None
     message = choice.get("message")
     content = message.get("content") if isinstance(message, dict) else None
     if isinstance(content, list):  # some OpenAI-compatible servers return parts
         content = "".join(
             part.get("text", "") for part in content if isinstance(part, dict)
         )
+    if finish_reason == "length" and (not isinstance(content, str) or content == ""):
+        raise LLMError(
+            f"The {stage} model {ref} ({ref.provider}) hit its output token limit "
+            "(finish_reason='length') before completing a reply."
+        )
     if not isinstance(content, str):
         raise LLMError(
             f"The {stage} model {ref} ({ref.provider}) returned no text content."
         )
-    return content
+    return content, finish_reason
 
 
-def chat(
+def _chat_reply(
     project: Project,
     system: str,
     user: str,
@@ -373,7 +382,7 @@ def chat(
     temperature: float | None = None,
     *,
     stage: str,
-) -> str:
+) -> tuple[str, str | None]:
     ref = stage_ref(project, stage)
     key = ref.base
     with _NO_SCHEMA_LOCK:
@@ -406,6 +415,28 @@ def chat(
                 ref,
             )
     return _content(response, ref, stage)
+
+
+def chat(
+    project: Project,
+    system: str,
+    user: str,
+    schema: dict[str, Any] | None = None,
+    temperature: float | None = None,
+    *,
+    stage: str,
+) -> str:
+    return _chat_reply(
+        project,
+        system,
+        user,
+        schema=schema,
+        temperature=temperature,
+        stage=stage,
+    )[0]
+
+
+_DEFAULT_CHAT = chat
 
 
 _THINK_RE = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
@@ -451,27 +482,51 @@ def chat_json(
 ) -> dict[str, Any]:
     """Structured call; retries if the reply isn't valid JSON or isn't an object."""
     last_error: Exception | None = None
+    last_finish_reason: str | None = None
     started = time.monotonic()
     for attempt in range(retries + 1):
-        text = chat(
-            project,
-            system,
-            user,
-            schema=schema,
-            temperature=temperature,
-            stage=stage,
-        )
+        if chat is _DEFAULT_CHAT:
+            text, finish_reason = _chat_reply(
+                project,
+                system,
+                user,
+                schema=schema,
+                temperature=temperature,
+                stage=stage,
+            )
+        else:
+            # Allow tests monkeypatching llm.chat to intercept chat_json calls.
+            text = chat(
+                project,
+                system,
+                user,
+                schema=schema,
+                temperature=temperature,
+                stage=stage,
+            )
+            finish_reason = None
+        last_finish_reason = finish_reason
         try:
             result = _loads(text)
         except json.JSONDecodeError as exc:
             last_error = exc
-            log.warning(
-                "chat_json %s: attempt %d/%d returned invalid JSON after %.1fs",
-                stage,
-                attempt + 1,
-                retries + 1,
-                time.monotonic() - started,
-            )
+            if finish_reason == "length":
+                log.warning(
+                    "chat_json %s: attempt %d/%d JSON reply was truncated at the "
+                    "output token limit (finish_reason='length') after %.1fs",
+                    stage,
+                    attempt + 1,
+                    retries + 1,
+                    time.monotonic() - started,
+                )
+            else:
+                log.warning(
+                    "chat_json %s: attempt %d/%d returned invalid JSON after %.1fs",
+                    stage,
+                    attempt + 1,
+                    retries + 1,
+                    time.monotonic() - started,
+                )
             user = (
                 user
                 + "\n\nYour previous reply was not valid JSON. Reply with JSON only."
@@ -500,14 +555,23 @@ def chat_json(
                 attempt + 1,
             )
             return result
+    truncation_note = (
+        " (output token limit truncation: finish_reason='length')"
+        if last_finish_reason == "length"
+        and isinstance(last_error, json.JSONDecodeError)
+        else ""
+    )
     log.warning(
-        "chat_json %s: failed after %.1fs and %d attempt(s): %s",
+        "chat_json %s: failed after %.1fs and %d attempt(s)%s: %s",
         stage,
         time.monotonic() - started,
         retries + 1,
+        truncation_note,
         last_error,
     )
-    raise LLMError(f"The {stage} model did not return a JSON object: {last_error}")
+    raise LLMError(
+        f"The {stage} model did not return a JSON object{truncation_note}: {last_error}"
+    )
 
 
 def map_model_calls(
