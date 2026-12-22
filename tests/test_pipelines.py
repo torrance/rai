@@ -2665,3 +2665,117 @@ def test_parse_project_sections_and_relevance_spec_handles_h1_and_custom_section
         ("Thesis", "H1 thesis."),
         ("Outline", "1. Skip."),
     ]
+
+
+def test_corpus_map_parallelizes_uncached_themes_deterministically(
+    project, fake_ollama, monkeypatch
+):
+    import json
+    import time
+
+    from rai import corpus_map
+
+    project.limits.corpus_single_pass_cards = 2
+    project.limits.unit_read_workers = 3
+
+    store = Store(project)
+    for i in range(4):
+        key = f"k{i}"
+        store.conn.execute(
+            "INSERT INTO sources(key, title, cite_key, status) VALUES(?, ?, ?, 'ok')",
+            (f"local:{key}", f"Title {i}", key),
+        )
+        cards.write_json(
+            cards.card_json_path(project, key),
+            {"cite_key": key, "source_key": f"local:{key}", "card": {"thesis": "T"}},
+        )
+        cards.write_json(
+            cards.project_note_json_path(project, key),
+            {"overall": f"note {i}", "relevance": []},
+        )
+    store.conn.commit()
+    store.close()
+
+    def make_groups(proj, st, items):
+        by_key = {c["cite_key"]: c for c in items}
+        return [
+            {"cards": [by_key["k0"], by_key["k1"]]},
+            {"cards": [by_key["k2"]]},
+            {"cards": [by_key["k3"]]},
+        ]
+
+    monkeypatch.setattr(corpus_map, "_groups", make_groups)
+
+    theme_calls: list[str] = []
+
+    def fake_chat(proj, system, user, schema, retries=1, *, stage=""):
+        if "members" in schema.get("properties", {}):
+            if '"k0"' in user:
+                # Delay cluster 0 so later clusters finish first out of order.
+                time.sleep(0.05)
+                name = "Theme 0"
+                keys = ["k0", "k1"]
+            elif '"k2"' in user:
+                name = "Theme 1 (updated)" if "updated" in user else "Theme 1"
+                keys = ["k2"]
+            else:
+                name = "Theme 2"
+                keys = ["k3"]
+            theme_calls.append(name)
+            return {
+                "name": name,
+                "description": f"desc {name}",
+                "members": [{"cite_key": k, "stance": "supports"} for k in keys],
+                "tensions": "",
+            }
+        return {
+            "overview": "o",
+            "themes": [],
+            "disagreements": [],
+            "gaps": [],
+        }
+
+    monkeypatch.setattr(corpus_map, "chat_json", fake_chat)
+
+    map_calls: list[tuple[int, int | None]] = []
+    real_map = corpus_map.map_model_calls
+
+    def spy_map(proj, func, items, *, workers=None, cancel_pending_on_error=False):
+        item_list = list(items)
+        map_calls.append((len(item_list), workers))
+        return real_map(
+            proj,
+            func,
+            item_list,
+            workers=workers,
+            cancel_pending_on_error=cancel_pending_on_error,
+        )
+
+    monkeypatch.setattr(corpus_map, "map_model_calls", spy_map)
+
+    corpus_map.build_map(project, say=lambda _: None)
+    assert map_calls == [(3, 3)]
+    data = json.loads((project.corpus_dir / "map.json").read_text(encoding="utf-8"))
+    assert [t["name"] for t in data["themes"]] == ["Theme 0", "Theme 1", "Theme 2"]
+
+    # Re-run with no edits: all 3 clusters hit cache, map_model_calls is skipped.
+    map_calls.clear()
+    theme_calls.clear()
+    corpus_map.build_map(project, say=lambda _: None)
+    assert map_calls == []
+    assert theme_calls == []
+
+    # Invalidate only cluster 1 (k2): only 1 uncached theme runs via map_model_calls.
+    cards.write_json(
+        cards.project_note_json_path(project, "k2"),
+        {"overall": "updated note 2", "relevance": []},
+    )
+    corpus_map.build_map(project, say=lambda _: None)
+    assert map_calls == [(1, 3)]
+    assert theme_calls == ["Theme 1 (updated)"]
+    data2 = json.loads((project.corpus_dir / "map.json").read_text(encoding="utf-8"))
+    assert [t["name"] for t in data2["themes"]] == [
+        "Theme 0",
+        "Theme 1 (updated)",
+        "Theme 2",
+    ]

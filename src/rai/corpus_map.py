@@ -24,7 +24,7 @@ from .cards import (
 )
 from .config import Project, model_identity, parse_ref, same_model
 from .io_utils import read_json, write_json
-from .llm import artefact_prompt_version, chat_json, load_prompt
+from .llm import artefact_prompt_version, chat_json, load_prompt, map_model_calls
 from .progress import (
     plural,
 )
@@ -450,9 +450,11 @@ def build_map(
             )
             new_cache: dict[str, Any] = {}
         else:
-            themes = []
+            themes_by_idx: dict[int, Any] = {}
             new_cache = {}
-            for n, group in enumerate(groups, start=1):
+            uncached: list[tuple[int, int, list[str], list[dict[str, Any]], str]] = []
+            for idx, group in enumerate(groups):
+                step_no = idx + 1
                 ordered_cards = sorted(
                     group["cards"], key=lambda c: (c["cite_key"], c["source_key"])
                 )
@@ -460,39 +462,67 @@ def build_map(
                 payloads = [_format_card_payload(c) for c in ordered_cards]
                 digest = json_hash(payloads)
                 if digest in theme_cache:
-                    themes.append(theme_cache[digest])
-                    new_cache[digest] = theme_cache[digest]
+                    cached_theme = theme_cache[digest]
+                    themes_by_idx[idx] = cached_theme
+                    new_cache[digest] = cached_theme
                     progress_step(
                         say,
-                        n,
+                        step_no,
                         total_steps,
                         f"theme ({plural(len(keys), 'source')}): reused from cache",
                     )
-                    continue
-                progress_status(
-                    say,
-                    f"[{n}/{total_steps}] building corpus map theme "
-                    f"({plural(len(keys), 'source')})",
-                )
-                theme = chat_json(
+                else:
+                    uncached.append((idx, step_no, keys, payloads, digest))
+
+            if uncached:
+                theme_prompt = load_prompt("corpus_theme")
+                for _, step_no, keys, _, _ in uncached:
+                    progress_status(
+                        say,
+                        f"[{step_no}/{total_steps}] building corpus map theme "
+                        f"({plural(len(keys), 'source')})",
+                    )
+
+                def run_one_theme(
+                    item: tuple[int, int, list[str], list[dict[str, Any]], str],
+                ) -> dict[str, Any]:
+                    _, _, _, payloads, _ = item
+                    return chat_json(
+                        project,
+                        theme_prompt,
+                        render_xml_block(
+                            "source_cards",
+                            json.dumps(payloads, ensure_ascii=False),
+                            provenance=cards_prov,
+                        ),
+                        THEME_SCHEMA,
+                        stage="summarising",
+                    )
+
+                outcomes = map_model_calls(
                     project,
-                    load_prompt("corpus_theme"),
-                    render_xml_block(
-                        "source_cards",
-                        json.dumps(payloads, ensure_ascii=False),
-                        provenance=cards_prov,
-                    ),
-                    THEME_SCHEMA,
-                    stage="summarising",
+                    run_one_theme,
+                    uncached,
+                    workers=project.limits.unit_read_workers,
+                    cancel_pending_on_error=True,
                 )
-                themes.append(theme)
-                new_cache[digest] = theme
-                progress_step(
-                    say,
-                    n,
-                    total_steps,
-                    f"theme ({plural(len(keys), 'source')}): built",
-                )
+                try:
+                    for item_idx, outcome in outcomes:
+                        if isinstance(outcome, Exception):
+                            raise outcome
+                        idx, step_no, keys, _, digest = uncached[item_idx]
+                        themes_by_idx[idx] = outcome
+                        new_cache[digest] = outcome
+                        progress_step(
+                            say,
+                            step_no,
+                            total_steps,
+                            f"theme ({plural(len(keys), 'source')}): built",
+                        )
+                finally:
+                    outcomes.close()
+
+            themes = [themes_by_idx[i] for i in range(len(groups))]
             progress_status(
                 say, "synthesising corpus map overview, debates, coverage and gaps"
             )
