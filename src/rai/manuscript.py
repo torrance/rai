@@ -580,12 +580,23 @@ def _valid_section(section: Any) -> bool:
 
 
 def _valid_index(record: Any) -> bool:
-    """A cached index with the keys and types brief/render rely on."""
+    """A cached index with the keys and types brief/render/citations rely on."""
     if not isinstance(record, dict):
         return False
-    if not {"file", "file_hash", "words", "paragraphs", "sections"} <= record.keys():
+    if (
+        not {
+            "file",
+            "file_hash",
+            "words",
+            "paragraphs",
+            "sections",
+            "sources_cited",
+        }
+        <= record.keys()
+    ):
         return False
     sections = record.get("sections")
+    sources_cited = record.get("sources_cited")
     return (
         isinstance(record["file"], str)
         and isinstance(record["file_hash"], str)
@@ -593,6 +604,8 @@ def _valid_index(record: Any) -> bool:
         and _is_int(record["paragraphs"])
         and isinstance(sections, list)
         and all(_valid_section(s) for s in sections)
+        and isinstance(sources_cited, dict)
+        and all(isinstance(k, str) and _is_int(v) for k, v in sources_cited.items())
     )
 
 
@@ -645,14 +658,12 @@ def _write_draft_index(project: Project, path: Path, record: dict[str, Any]) -> 
 def write_citation_index(project: Project) -> None:
     index: dict[str, dict[str, int]] = defaultdict(dict)
     for path in draft_files(project):
-        for p in parse_draft(path):
-            for c in p.get("citations", []):
-                key = c.split(",")[0].lstrip("@")
-                rel = project.rel(path)
-                index[key][rel] = index[key].get(rel, 0) + 1
-    (project.state_dir / "citations.json").write_text(
-        json.dumps(index, indent=2), encoding="utf-8"
-    )
+        record = load_or_index_draft(project, path)
+        rel = project.rel(path)
+        for key, count in record["sources_cited"].items():
+            if count:
+                index[key][rel] = count
+    write_json(project.state_dir / "citations.json", index)
 
 
 def build_manuscript(

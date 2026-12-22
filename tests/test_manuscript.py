@@ -337,3 +337,66 @@ def test_todo_flags_word_boundaries_only(project):
     )
     record = build_section_index(project, path)
     assert record["sections"][0]["todos"] == [2, 3]
+
+
+def test_build_manuscript_reuses_draft_cache_for_citations(project, monkeypatch):
+    import json
+
+    import rai.manuscript as ms
+
+    d1 = project.drafts_dir / "ch1.md"
+    d2 = project.drafts_dir / "ch2.md"
+    d1.write_text("# One\n\nText [@alpha, p. 1; @beta].\n", encoding="utf-8")
+    d2.write_text("# Two\n\nText [@beta, p. 2].\n", encoding="utf-8")
+
+    calls: list[str] = []
+    real_parse = ms._parse_draft_with_mode
+
+    def spy_parse(path):
+        calls.append(path.name)
+        return real_parse(path)
+
+    monkeypatch.setattr(ms, "_parse_draft_with_mode", spy_parse)
+
+    ms.build_manuscript(project, say=lambda _: None)
+    assert len(calls) == 2
+    assert json.loads(
+        (project.state_dir / "citations.json").read_text(encoding="utf-8")
+    ) == {
+        "alpha": {"drafts/ch1.md": 1},
+        "beta": {"drafts/ch1.md": 1, "drafts/ch2.md": 1},
+    }
+
+    calls.clear()
+    ms.build_manuscript(project, say=lambda _: None)
+    assert calls == []
+
+    d1.write_text("# One\n\nUpdated [@alpha, p. 1] and [@gamma].\n", encoding="utf-8")
+    calls.clear()
+    ms.build_manuscript(project, say=lambda _: None)
+    assert calls == ["ch1.md"]
+    assert json.loads(
+        (project.state_dir / "citations.json").read_text(encoding="utf-8")
+    ) == {
+        "alpha": {"drafts/ch1.md": 1},
+        "beta": {"drafts/ch2.md": 1},
+        "gamma": {"drafts/ch1.md": 1},
+    }
+
+
+def test_valid_index_requires_valid_sources_cited(project):
+    from rai.manuscript import _valid_index, build_section_index
+
+    path = project.drafts_dir / "a.md"
+    path.write_text("# A\n\nBody [@k1].\n", encoding="utf-8")
+    record = build_section_index(project, path)
+    assert _valid_index(record) is True
+
+    missing = dict(record)
+    missing.pop("sources_cited")
+    assert _valid_index(missing) is False
+
+    for bad in (None, [], {"k1": "1"}, {"k1": True}, {1: 1}):
+        mutated = dict(record)
+        mutated["sources_cited"] = bad
+        assert _valid_index(mutated) is False
