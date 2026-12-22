@@ -65,7 +65,7 @@ ARTICLE = (
     "<html><head><title>Riders</title></head><body><article>"
     + "<h1>Riders and platforms</h1>"
     + "".join(
-        f"<p>Paragraph {i} about couriers and ratings and pay.</p>" for i in range(30)
+        f"<p>Paragraph {i} about couriers and ratings and pay.</p>" for i in range(60)
     )
     + "</article></body></html>"
 )
@@ -120,7 +120,9 @@ def test_build_candidate_records_unreadable_and_extracted_attempts(
         candidates,
         "extract_html_string",
         lambda *args, **kwargs: SimpleNamespace(
-            blocks=[{"text": "Text", "page_index": 0}], status="ok", metadata={}
+            blocks=[{"text": "word " * 450, "page_index": 0}],
+            status="ok",
+            metadata={},
         ),
     )
     extracted = candidates._build_candidate(
@@ -931,3 +933,77 @@ def test_reference_links_handle_doi_openalex_ids_and_plain_text():
         "[https://openalex.org/W123](https://openalex.org/W123)"
     )
     assert candidates.reference_link("not a reference") == "not a reference"
+
+
+def test_short_html_landing_page_falls_back_to_abstract_only(project, monkeypatch):
+    doi = "10.1000/landing"
+    monkeypatch.setattr(
+        candidates,
+        "openalex",
+        lambda client, d: {
+            "doi": d,
+            "url": f"https://doi.org/{d}",
+            "title": "Landing Paper",
+            "authors": ["A. Scholar"],
+            "year": 2024,
+            "abstract": "Real OpenAlex abstract for the paper.",
+            "oa_urls": [
+                "https://publisher.example/paper.pdf",
+                "https://publisher.example/paper",
+            ],
+        },
+    )
+    monkeypatch.setattr(candidates, "unpaywall", lambda client, d: [])
+
+    short_body = " ".join(f"word{i}" for i in range(60))
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith(".pdf"):
+            return httpx.Response(403)
+        return httpx.Response(
+            200,
+            text=f"<html><body><p>{short_body}</p></body></html>",
+            headers={"content-type": "text/html"},
+        )
+
+    monkeypatch.setattr(
+        candidates,
+        "_client",
+        lambda: httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+
+    shown = candidates.read_candidate(project, doi)
+    assert shown["read_depth"] == "abstract only"
+    assert shown["access"] == "abstract only"
+    assert shown["abstract"] == "Real OpenAlex abstract for the paper."
+    statuses = [a["status"] for a in shown["attempts"]]
+    assert "http_error" in statuses
+    assert "short_html" in statuses
+    folder = project.candidates_dir / candidates.candidate_id(doi)
+    assert not (folder / "source.html").exists()
+
+
+def test_long_html_article_candidate_succeeds_as_full_text(project, monkeypatch):
+    url = "https://blog.example/essay"
+    long_body = " ".join(f"essayword{i}" for i in range(450))
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            text=(
+                "<html><head><title>Long Essay</title></head>"
+                f"<body><h1>Long Essay</h1><p>{long_body}</p></body></html>"
+            ),
+            headers={"content-type": "text/html"},
+        )
+
+    monkeypatch.setattr(
+        candidates,
+        "_client",
+        lambda: httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+
+    shown = candidates.read_candidate(project, url)
+    assert shown["read_depth"] == "full text"
+    assert shown["access"].startswith("full text")
+    assert shown["attempts"][0]["status"] == "extracted"

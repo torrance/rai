@@ -256,7 +256,7 @@ digest indexes it afterwards.
 | `cards.py` | Canonical JSON card & project note builders via global unit-read/combine/relevance stage maps + Markdown renderers; `has_card` excludes writer notes and metadata-only sources; `read_card` returns the full rendered string (the server pages it) |
 | `corpus_map.py` | Single-pass or scikit-learn clustered corpus map builder (JSON + rendered view) |
 | `manuscript.py` | Pandoc-based Markdown/Typst draft parser with regex fallback, deterministic section index (line/para ranges, citations, opening text from the raw draft), `citations.json` |
-| `candidates.py` | OpenAlex/Unpaywall/arXiv candidate fetching with recorded access attempts, citation-graph snowballing (`trace_citations`), section extraction, bibliographic metadata capture, readable `reading-list.md` rendering; bounds candidate text, profiles and citation lists |
+| `candidates.py` | OpenAlex/Unpaywall/arXiv candidate fetching with recorded access attempts (HTML full text requires `> 400` words), citation-graph snowballing (`trace_citations`), section extraction, bibliographic metadata capture, readable `reading-list.md` rendering; bounds candidate text, profiles and citation lists |
 | `references.py` | Local citation graph parsed from the library's own footnotes and bibliographies |
 | `notes.py` | Read-only formatted views for the `read_notes` MCP tool and `rai show` CLI, including one-candidate detail and `limit` footers |
 | `history.py` | The conversation ledger: session handles, append-only turn files, ingestion and forgetting |

@@ -50,6 +50,7 @@ UA = "rai/0.1 (non-fiction research harness; mailto:{email})"
 OPENALEX_BASE = "https://api.openalex.org"
 POSSIBLE_SCORE = 85
 TRACE_ABSTRACT_CHARS = 600
+MIN_CANDIDATE_HTML_WORDS = 400
 
 log = logging.getLogger("rai.candidates")
 
@@ -932,16 +933,19 @@ def _candidate_access(
     if blocks:
         return ("full text" if abstract else "full text; no abstract"), attempts
     if attempts:
-        if any(a.get("status") == "extracted" for a in attempts):
-            return "full text fetched but not readable", attempts
         if any(
-            a.get("status") in {"unreadable_pdf", "empty_text", "fetched"}
-            or a.get("http_status") == 200
+            a.get("status") in {"extracted", "unreadable_pdf", "empty_text", "fetched"}
             for a in attempts
         ):
             return "full text fetched but not readable", attempts
         if abstract:
             return "abstract only", attempts
+        if any(
+            a.get("status") in {"short_html", "empty_html"}
+            or a.get("http_status") == 200
+            for a in attempts
+        ):
+            return "full text fetched but not readable", attempts
         return "no free copy found; may need library access", attempts
     # Old caches have no attempts: derive the state from what is on disk.
     fetched = bool(data.get("text_url")) or any(
@@ -1184,18 +1188,43 @@ def _build_candidate(project: Project, ref: str, folder: Path, cid: str) -> dict
                 log.debug("Could not extract %s: %s", url, attempt["detail"])
                 continue
             for k, v in result.metadata.items():
-                data["metadata"].setdefault(k, v)
-            if result.blocks and result.status != "needs_ocr":
-                attempt["status"] = "extracted"
-                data["text_url"] = url
-                data["blocks"] = result.blocks
-                break
-            attempt["status"] = "unreadable_pdf" if is_pdf else "empty_text"
-            if result.status == "needs_ocr":
-                attempt["detail"] = "needs OCR"
-            elif not result.blocks:
-                attempt["detail"] = "no extractable text"
-            log.debug("No usable text from %s: %s", url, attempt["detail"])
+                if v:
+                    data["metadata"].setdefault(k, v)
+            if is_pdf:
+                if result.blocks and result.status != "needs_ocr":
+                    attempt["status"] = "extracted"
+                    data["text_url"] = url
+                    data["blocks"] = result.blocks
+                    break
+                attempt["status"] = "unreadable_pdf"
+                if result.status == "needs_ocr":
+                    attempt["detail"] = "needs OCR"
+                elif not result.blocks:
+                    attempt["detail"] = "no extractable text"
+                log.debug("No usable text from %s: %s", url, attempt["detail"])
+            else:
+                words = sum(len(b["text"].split()) for b in result.blocks)
+                if (
+                    result.blocks
+                    and result.status != "needs_ocr"
+                    and words > MIN_CANDIDATE_HTML_WORDS
+                ):
+                    attempt["status"] = "extracted"
+                    data["text_url"] = url
+                    data["blocks"] = result.blocks
+                    break
+                if result.blocks and 0 < words <= MIN_CANDIDATE_HTML_WORDS:
+                    attempt["status"] = "short_html"
+                    attempt["detail"] = (
+                        f"only {words} words extracted "
+                        f"(need > {MIN_CANDIDATE_HTML_WORDS} for full text)"
+                    )
+                else:
+                    attempt["status"] = "empty_html"
+                    attempt["detail"] = "no extractable text"
+                path.unlink(missing_ok=True)
+                log.debug("No usable text from %s: %s", url, attempt["detail"])
+                continue
     return data
 
 
