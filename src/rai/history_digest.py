@@ -300,7 +300,7 @@ _RECORD_TOOLS = frozenset(
         "rai_save_candidates",
     }
 )
-_RECORD_ID = re.compile(r"[DOC]\d+")
+_RECORD_ID = re.compile(r"\b[DOC]\d+\b")
 
 
 def _record_ids(value: Any) -> set[str]:

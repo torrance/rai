@@ -157,6 +157,7 @@ class DraftAnchor(Authorship):
     # Kept apart so a later "I'll fix it" or reopening neither hands the objection
     # to the writer nor loses what they said.
     disposition_provenance: Provenance | None = None
+    disposition_author: str = ""
     disposition_utterance: str = ""
     disposition_recorded_by: str = ""
 
@@ -809,6 +810,7 @@ class CommitmentsStore:
                 # again), this is the writer's disposition. The objection itself
                 # stays the Critic's.
                 auth = _authorship(e)
+                anchor.disposition_author = auth["author"]
                 anchor.disposition_utterance = auth["writer_utterance"]
                 anchor.disposition_recorded_by = auth["recorded_by"]
                 anchor.disposition_provenance = provenance_for(
@@ -991,6 +993,7 @@ class CommitmentsStore:
                         auth["author"],
                         confirmed_by_writer=auth["confirmed_by_writer"],
                     ).model_dump(mode="json"),
+                    decision_author=auth["author"],
                     decision_utterance=auth["writer_utterance"],
                     decision_recorded_by=auth["recorded_by"],
                 )

@@ -2059,3 +2059,23 @@ def test_forget_blanks_turns_and_survives_reingest(project, fake_ollama, monkeyp
     reparsed = read_turns(project, "S1")
     assert reparsed[0].text == ""
     assert reparsed[1].text == "A second thought."
+
+
+def test_records_made_non_json_requires_word_boundaries():
+    from rai.history import HistoryTurn
+    from rai.history_digest import records_made
+
+    turns = [
+        HistoryTurn(
+            turn=1,
+            ts="2026-01-01T00:00:00+00:00",
+            speaker="tool",
+            text="",
+            tool={
+                "name": "rai_record_decision",
+                "status": "completed",
+                "result": "DOC2 CD123 saved D4 [clipped: 99 chars]",
+            },
+        )
+    ]
+    assert records_made(turns) == [{"id": "D4", "turn": "T1"}]

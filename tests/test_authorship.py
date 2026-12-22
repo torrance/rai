@@ -186,3 +186,82 @@ def test_an_objection_stays_the_critics_whatever_the_writer_does_with_it(
     ids = [r.id for r in unquoted.unquoted if r.kind == "objection disposition"]
     assert ids == ["O1"]
     assert unquoted.ok
+
+
+def test_audit_uses_stored_author_for_dispositions_and_candidates(project, monkeypatch):
+    cs = CommitmentsStore(project)
+    cs.raise_objections(
+        "drafts/ch1.md", [{"paras": "1", "summary": "S"}], agent="critic"
+    )
+    cs.resolve_objection("O1", "dismissed", writer_utterance="leave it", agent="peer")
+    cs.add_candidate(
+        {"url_or_doi": "10.1000/a", "title": "Paper A"},
+        status="shortlisted",
+        writer_utterance="add it",
+        agent="peer",
+    )
+    report = audit(project)
+    assert report.ok
+    by_kind = {r.kind: r for r in report.writer_records}
+    assert by_kind["objection disposition"].author == "writer"
+    assert by_kind["candidate decision"].author == "writer"
+
+    # A non-writer-authored event (no writer_record origin) is excluded from
+    # writer_records rather than being falsely stamped author="writer".
+    from rai.memory import _append_jsonl
+
+    _append_jsonl(
+        cs.path,
+        {
+            "entity": "anchor",
+            "event": "resolve_objection",
+            "id": "O1",
+            "status": "answered",
+            "author": "peer",
+            "confirmed_by_writer": False,
+        },
+    )
+    _append_jsonl(
+        cs.path,
+        {
+            "entity": "candidate",
+            "event": "decide",
+            "id": "C1",
+            "decision": "maybe",
+            "author": "peer",
+            "confirmed_by_writer": False,
+        },
+    )
+    after = audit(project)
+    assert not any(r.kind == "objection disposition" for r in after.writer_records)
+    assert not any(r.kind == "candidate decision" for r in after.writer_records)
+
+    # If state ever carries writer_record origin with a non-writer author,
+    # audit() copies the stored author and flags it in report.mislabelled.
+    orig_anchors = CommitmentsStore._anchors_state
+    orig_candidates = CommitmentsStore.candidates
+
+    def bad_anchors(self):
+        state = orig_anchors(self)
+        state["O1"].disposition_provenance = writer_record_provenance()
+        state["O1"].disposition_author = "peer"
+        return state
+
+    def bad_candidates(self):
+        items = orig_candidates(self)
+        items[0]["decision_provenance"] = writer_record_provenance().model_dump(
+            mode="json"
+        )
+        items[0]["decision_author"] = "peer"
+        return items
+
+    from rai.provenance import writer_record_provenance
+
+    monkeypatch.setattr(CommitmentsStore, "_anchors_state", bad_anchors)
+    monkeypatch.setattr(CommitmentsStore, "candidates", bad_candidates)
+    mislabelled = audit(project)
+    assert not mislabelled.ok
+    assert {(r.kind, r.author) for r in mislabelled.mislabelled} == {
+        ("objection disposition", "peer"),
+        ("candidate decision", "peer"),
+    }

@@ -91,15 +91,19 @@ def audit(project: Project) -> AuditReport:
     for a in cs._anchors_state().values():
         if a.kind != "objection" or a.disposition_provenance is None:
             continue
+        if a.disposition_provenance.origin != Origin.WRITER_RECORD:
+            continue
         row = AuditRow(
             kind="objection disposition",
             id=a.id,
-            author="writer",
+            author=a.disposition_author,
             recorded_by=a.disposition_recorded_by,
             writer_utterance=a.disposition_utterance,
             summary=" ".join(f"{a.status}: {a.summary_or_claim}".split())[:80],
         )
         report.writer_records.append(row)
+        if row.author != Author.WRITER:
+            report.mislabelled.append(row)
         if not a.disposition_utterance.strip():
             report.unquoted.append(row)
 
@@ -116,18 +120,21 @@ def audit(project: Project) -> AuditReport:
     # The writer's decisions on candidates are theirs too, and are not in the
     # lists above: show them, and say which carry no quote.
     for c in cs.candidates():
-        if not c.get("decision_provenance"):
+        prov = c.get("decision_provenance")
+        if not prov or prov.get("origin") != Origin.WRITER_RECORD.value:
             continue
         quote = str(c.get("decision_utterance") or "")
         row = AuditRow(
             kind="candidate decision",
             id=str(c["id"]),
-            author="writer",
+            author=str(c.get("decision_author") or ""),
             recorded_by=str(c.get("decision_recorded_by") or ""),
             writer_utterance=quote,
             summary=f"{c['status']}: {str(c.get('title', ''))[:60]}",
         )
         report.writer_records.append(row)
+        if row.author != Author.WRITER:
+            report.mislabelled.append(row)
         if not quote.strip():
             report.unquoted.append(row)
 
