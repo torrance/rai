@@ -164,27 +164,38 @@ def test_custom_project_sections_reach_brief_and_relevance_spec_without_outline(
 ):
     from rai.cards import relevance_spec
 
+    scope_section = (
+        "## Scope notes\nCore scope.\n\n"
+        "### Included detail\nKeep nested under Scope notes."
+    )
     project.project_md.write_text(
         "# T\n\n"
         "## Thesis\nCentral thesis.\n\n"
         "## Active focus (current phase)\nDrafting chapter 3 on mutual aid.\n\n"
+        f"{scope_section}\n\n"
         "## Reader\nPolitical theorists.\n\n"
-        "## Outline\n1. Secret outline item\n\n"
+        "## Outline\n1. Secret outline item\n\n### Part I\nNested outline detail.\n\n"
         "## Open questions\n- How does mutual aid scale?\n",
         encoding="utf-8",
     )
     spec = relevance_spec(project)
     assert "## Active focus (current phase)\nDrafting chapter 3 on mutual aid." in spec
+    assert scope_section in spec
     assert "## Reader\nPolitical theorists." in spec
     assert "Secret outline item" not in spec
+    assert "Part I" not in spec
+    assert "Nested outline detail" not in spec
 
     brief_text = build_brief(project)
     assert '<project_notes origin="writer_prose"' in brief_text
     assert "## Active focus (current phase)\nDrafting chapter 3 on mutual aid." in (
         brief_text
     )
+    assert scope_section in brief_text
     assert "## Reader\nPolitical theorists." in brief_text
     assert "Secret outline item" not in brief_text
+    assert "Part I" not in brief_text
+    assert "Nested outline detail" not in brief_text
     assert brief_text.index("<open_questions") < brief_text.index("<project_notes")
 
     project.project_md.write_text(

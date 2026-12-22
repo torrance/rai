@@ -299,7 +299,7 @@ def _open_question_items(project: Project) -> list[str]:
     return [q for q in questions if q]
 
 
-_SUBHEADING_RE = re.compile(r"^#{2,6}[ \t]+(.+?)[ \t]*$", re.MULTILINE)
+_SUBHEADING_RE = re.compile(r"^#{2}[ \t]+(.+?)[ \t]*$", re.MULTILINE)
 _ANY_HEADING_RE = re.compile(r"^#+[ \t]+(.+?)[ \t]*$", re.MULTILINE)
 
 

@@ -620,12 +620,17 @@ def _created_key(info: SessionInfo) -> float:
     return info.updated.timestamp() if info.updated else float("inf")
 
 
+def _has_writer_turn(turns: list[HistoryTurn]) -> bool:
+    return any(t.speaker == "writer" and t.text.strip() for t in turns)
+
+
 def ingest_sessions(project: Project, *, limit: int | None = None) -> IngestReport:
     """Bring changed OpenCode sessions into the history. Never raises.
 
     Sessions are exported only when their `updated` time differs from the cache.
-    Sessions without a writer turn are cached without assigning an ``S<n>``
-    handle.
+    Handles follow the order sessions were created, so they remain stable even
+    when a run processes only the most recently updated ones. Sessions without
+    a writer turn are cached without assigning an ``S<n>`` handle.
     """
     report = IngestReport()
     try:
@@ -638,37 +643,73 @@ def ingest_sessions(project: Project, *, limit: int | None = None) -> IngestRepo
         return report
 
     cache = _load_ingest_cache(project)
+    index = session_index(project)
     known_with_turns = {
         str(record.get("opencode_id"))
-        for handle, record in session_index(project).items()
+        for handle, record in index.items()
         if record.get("opencode_id") and turn_path(project, handle).exists()
     }
     changed = [s for s in sessions if not _unchanged(cache, s)]
-    if limit is not None:
-        changed = sorted(changed, key=_updated_key, reverse=True)[: max(0, int(limit))]
-    changed.sort(key=_created_key)
+    selected = (
+        sorted(changed, key=_updated_key, reverse=True)[: max(0, int(limit))]
+        if limit is not None
+        else list(changed)
+    )
+    selected.sort(key=_created_key)
 
     dirty = False
-    for info in changed:
-        stamp = _updated_stamp(info)
-        try:
-            data = export_session(project, info.id)
-        except (OpenCodeUnavailable, OSError) as exc:
-            log.warning("Could not export session %s: %s", info.id, exc)
-            if not report.unavailable:
-                report.unavailable = str(exc)
-            continue
-        parsed = parse_export(data, info.created)
-        if not any(t.speaker == "writer" and t.text.strip() for t in parsed):
-            cache[info.id] = stamp
-            dirty = True
-            continue
-        try:
-            handles = _ensure_handles(project, [info])
-            handle = handles.get(info.id)
-            if handle is None:
-                log.warning("No handle was assigned to session %s", info.id)
+    handles: dict[str, str] = {}
+    exported: dict[str, list[HistoryTurn]] = {}
+    if selected:
+        selected_ids = {s.id for s in selected}
+        existing_handles = {
+            str(r.get("opencode_id")): h
+            for h, r in index.items()
+            if r.get("opencode_id")
+        }
+        cutoff = _created_key(selected[-1])
+        candidates_for_handles = [
+            s
+            for s in sorted(changed, key=_created_key)
+            if s.id in selected_ids
+            or (s.id not in existing_handles and _created_key(s) <= cutoff)
+        ]
+        need_handles: list[SessionInfo] = []
+        for s in candidates_for_handles:
+            try:
+                data = export_session(project, s.id)
+            except (OpenCodeUnavailable, OSError) as exc:
+                log.warning("Could not export session %s: %s", s.id, exc)
+                if not report.unavailable:
+                    report.unavailable = str(exc)
                 continue
+            parsed = parse_export(data, s.created)
+            exported[s.id] = parsed
+            if not _has_writer_turn(parsed):
+                cache[s.id] = _updated_stamp(s)
+                dirty = True
+                continue
+            need_handles.append(s)
+
+        if need_handles:
+            try:
+                handles = _ensure_handles(project, need_handles)
+            except (OSError, ValueError) as exc:
+                log.warning("Could not assign session handles: %s", exc)
+                report.unavailable = f"Could not write the history: {exc}"
+
+    for info in selected:
+        if info.id not in exported:
+            continue
+        parsed = exported[info.id]
+        if not _has_writer_turn(parsed):
+            continue
+        stamp = _updated_stamp(info)
+        handle = handles.get(info.id)
+        if handle is None:
+            log.warning("No handle was assigned to session %s", info.id)
+            continue
+        try:
             if handle in forgotten_sessions(project):
                 gone = forgotten_turns(project, handle)
                 with _lock(project):
