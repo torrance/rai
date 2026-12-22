@@ -447,6 +447,12 @@ def _check_entries(
 def _check_passage_quotes(
     store: Store, source_id: int, output: dict[str, Any], unit: dict | None = None
 ) -> int:
+    def in_unit(res: dict[str, Any]) -> bool:
+        return unit is None or not (
+            res["end_block_seq"] < unit["first_block"]
+            or res["block_seq"] > unit["last_block"]
+        )
+
     dropped = 0
     kept = []
     for passage in output.get("passages", []):
@@ -457,22 +463,20 @@ def _check_passage_quotes(
         result = verify_quote(
             store, source_id, quote, passage["location"], with_block_seq=True
         )
-        if result["status"] == "exact":
+        if result["status"] == "exact" and in_unit(result):
             kept.append(passage)
-        elif result["status"] == "near" and result.get("actual_wording"):
+        elif (
+            result["status"] == "near"
+            and result.get("actual_wording")
+            and in_unit(result)
+        ):
             passage["quote"] = result["actual_wording"]
             kept.append(passage)
         elif (
             result["status"] == "elsewhere"
             and result.get("match") == "exact"
             and result.get("location")
-            and (
-                unit is None
-                or not (
-                    result["end_block_seq"] < unit["first_block"]
-                    or result["block_seq"] > unit["last_block"]
-                )
-            )
+            and in_unit(result)
         ):
             passage["location"] = result["location"]
             kept.append(passage)

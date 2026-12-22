@@ -93,6 +93,27 @@ def test_reembed_on_an_empty_index_updates_the_vector_setup(project):
     store.close()
 
 
+def test_reembed_closes_store_when_embed_texts_raises(
+    project, fake_ollama, monkeypatch
+):
+    _ingest(project)
+    closed = []
+    orig_close = Store.close
+
+    def tracking_close(self):
+        closed.append(True)
+        orig_close(self)
+
+    monkeypatch.setattr(Store, "close", tracking_close)
+    monkeypatch.setattr(
+        "rai.ingest.embed_texts",
+        lambda p, texts: (_ for _ in ()).throw(RuntimeError("embed failed")),
+    )
+    with pytest.raises(RuntimeError, match="embed failed"):
+        reembed_library(project)
+    assert closed == [True]
+
+
 def test_search_falls_back_to_keywords_on_an_embedding_change(project, fake_ollama):
     _ingest(project)
     project.models.embedding_dims = 8
@@ -2268,6 +2289,35 @@ def test_verify_quote_reports_multi_block_page_and_para_spans(project):
         )
         assert para_res["status"] == "exact"
         assert para_res["location"] == "paras 4-5"
+    finally:
+        store.close()
+
+
+def test_verify_quote_checks_all_discontinuous_location_intervals(project):
+    store = Store(project)
+    try:
+        sid = store.conn.execute(
+            "INSERT INTO sources(key, title, cite_key) "
+            "VALUES('local:disc', 'Discontinuous', 'disc')"
+        ).lastrowid
+        store.conn.executemany(
+            "INSERT INTO blocks(source_id, seq, kind, text, page_index, page_label) "
+            "VALUES(?, ?, 'paragraph', ?, ?, ?)",
+            [
+                (sid, 0, "Opening on page five.", 5, "5"),
+                (sid, 1, "Middle on page one hundred.", 100, "100"),
+                (sid, 2, "Closing insight on page three ten.", 310, "310"),
+            ],
+        )
+        store.conn.commit()
+        res = verify_quote(
+            store,
+            sid,
+            "Closing insight on page three ten.",
+            "pp. 5, 310",
+        )
+        assert res["status"] == "exact"
+        assert res["location"] == "p. 310"
     finally:
         store.close()
 

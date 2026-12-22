@@ -13,7 +13,7 @@ import json
 import re
 import shlex
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from .config import (
     HARNESS_ROOT,
@@ -63,7 +63,13 @@ def template_values(
     tags: list[str] | None = None,
 ) -> dict[str, str]:
     command = rai_command(settings)
-    drafts_prefix = (settings.drafts_dir_name.strip().strip("/") or "drafts") + "/"
+    norm_drafts = (
+        PurePosixPath(settings.drafts_dir_name.strip().replace("\\", "/"))
+        .as_posix()
+        .strip("/")
+    )
+    drafts_prefix = ("" if norm_drafts in {"", "."} else norm_drafts) or "drafts"
+    drafts_prefix = f"{drafts_prefix}/"
     peer = parse_agent_ref(settings.agents.peer, field="[agents] peer")
     critic = parse_agent_ref(settings.agents.critic, field="[agents] critic")
     return {

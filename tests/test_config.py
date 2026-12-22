@@ -469,6 +469,16 @@ def test_changing_settings_then_syncing_updates_every_generated_value(project):
     assert "You are the Peer" in (agents / "peer.md").read_text()
 
 
+def test_sync_normalises_leading_dot_slash_in_drafts_dir(project):
+    toml = project.root / "rai.toml"
+    toml.write_text(
+        toml.read_text().replace('dir = "drafts"', 'dir = "./chapters/"', 1)
+    )
+    assert cli(project, "sync").exit_code == 0
+    hook = (project.root / ".githooks" / "post-commit").read_text()
+    assert "DRAFTS='chapters/'" in hook
+
+
 def test_hand_edited_generated_files_are_not_overwritten(project):
     path = project.root / "opencode.jsonc"
     path.write_text(path.read_text() + "// my own note\n")

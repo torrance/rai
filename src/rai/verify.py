@@ -8,7 +8,7 @@ from typing import Any
 
 from rapidfuzz import fuzz
 
-from .locate import resolve_location, widen
+from .locate import resolve_location, resolve_location_parts, widen
 from .store import Store, citation, loc_label
 
 NEAR_THRESHOLD = 95.0
@@ -231,9 +231,11 @@ def verify_quote(
         }
 
     if loc:
-        span = resolve_location(store, sid, loc)
-        if span:
-            first, last = widen(store, sid, *span, radius=1)
+        parts = resolve_location_parts(store, sid, loc)
+        if parts is None:
+            parts = [span] if (span := resolve_location(store, sid, loc)) else []
+        for part_span in parts:
+            first, last = widen(store, sid, *part_span, radius=1)
             found = _search(store.blocks(sid, first, last), quote)
             if found["status"] != "none":
                 where = loc_label(found.get("blocks") or [found["block"]])

@@ -965,6 +965,18 @@ def read_candidate(
     return _bound_candidate_result(result, max_bytes=max_bytes)
 
 
+def _safe_unpaywall(client: httpx.Client, doi: str) -> list[str]:
+    try:
+        return scholarly_api.unpaywall(client, doi)
+    except httpx.HTTPError as exc:
+        log.debug(
+            "Unpaywall lookup failed for %s: %s",
+            doi,
+            scholarly_api._redact_secrets(str(exc)),
+        )
+        return []
+
+
 def _build_candidate(project: Project, ref: str, folder: Path, cid: str) -> dict:
     data: dict[str, Any] = {"ref": ref, "fetched": now(), "attempts": []}
     urls: list[str] = []
@@ -972,13 +984,30 @@ def _build_candidate(project: Project, ref: str, folder: Path, cid: str) -> dict
         if is_doi(ref):
             doi = normalise_doi(ref)
             data["doi"] = doi
-            meta = scholarly_api.openalex(client, doi) or {}
-            data["metadata"] = meta or {"note": "not found in OpenAlex"}
+            oa_failed = False
+            try:
+                meta = scholarly_api.openalex(client, doi) or {}
+                data["metadata"] = meta or {"note": "not found in OpenAlex"}
+            except httpx.HTTPError as exc:
+                oa_failed = True
+                meta = {}
+                msg = scholarly_api._redact_secrets(str(exc))
+                log.debug("OpenAlex lookup failed for %s: %s", doi, msg)
+                data["metadata"] = {"note": f"OpenAlex lookup failed: {msg}"}
             urls += meta.get("oa_urls", [])
-            urls += scholarly_api.unpaywall(client, doi)
+            urls += _safe_unpaywall(client, doi)
+            if oa_failed and not urls:
+                urls.append(f"https://doi.org/{doi}")
         elif is_openalex_id(ref):
             oa_id = normalise_openalex_id(ref)
-            work = scholarly_api._fetch_openalex_work(client, openalex_id=oa_id)
+            oa_note = "not found in OpenAlex"
+            try:
+                work = scholarly_api._fetch_openalex_work(client, openalex_id=oa_id)
+            except httpx.HTTPError as exc:
+                work = None
+                msg = scholarly_api._redact_secrets(str(exc))
+                log.debug("OpenAlex lookup failed for %s: %s", oa_id, msg)
+                oa_note = f"OpenAlex lookup failed: {msg}"
             if work is not None:
                 meta = scholarly_api._summarise_openalex_work(work)
                 data["openalex_id"] = meta["openalex_id"] or oa_id
@@ -987,11 +1016,11 @@ def _build_candidate(project: Project, ref: str, folder: Path, cid: str) -> dict
                 data["metadata"] = meta
                 urls += meta.get("oa_urls", [])
                 if meta["doi"]:
-                    urls += scholarly_api.unpaywall(client, meta["doi"])
+                    urls += _safe_unpaywall(client, meta["doi"])
             else:
                 data["openalex_id"] = oa_id
                 data["url"] = f"https://openalex.org/{oa_id}"
-                data["metadata"] = {"note": "not found in OpenAlex"}
+                data["metadata"] = {"note": oa_note}
         else:
             data["url"] = ref
             data["metadata"] = {}

@@ -36,8 +36,10 @@ def _oa_headers() -> dict[str, str]:
 
 def _redact_secrets(text: str) -> str:
     redacted = re.sub(r"api_key=[^&\s'\"]+", "api_key=[REDACTED]", text)
-    if key := os.environ.get("OPENALEX_API_KEY"):
-        redacted = redacted.replace(key, "[REDACTED]")
+    redacted = re.sub(r"email=[^&\s'\"]+", "email=[REDACTED]", redacted)
+    for var in ("OPENALEX_API_KEY", "UNPAYWALL_EMAIL"):
+        if secret := os.environ.get(var):
+            redacted = redacted.replace(secret, "[REDACTED]")
     return redacted
 
 

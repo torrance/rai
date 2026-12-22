@@ -1007,3 +1007,76 @@ def test_long_html_article_candidate_succeeds_as_full_text(project, monkeypatch)
     assert shown["read_depth"] == "full text"
     assert shown["access"].startswith("full text")
     assert shown["attempts"][0]["status"] == "extracted"
+
+
+def test_read_candidate_handles_scholarly_http_errors_and_redacts_email(
+    project, monkeypatch
+):
+    doi = "10.1000/unreachable"
+    monkeypatch.setenv("UNPAYWALL_EMAIL", "secret@univ.edu")
+    long_body = " ".join(f"fallbackword{i}" for i in range(450))
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host in ("api.openalex.org", "api.unpaywall.org"):
+            raise httpx.ConnectError(
+                f"connect failed for {request.url} (email=secret@univ.edu)",
+                request=request,
+            )
+        if str(request.url) == f"https://doi.org/{doi}":
+            return httpx.Response(
+                200,
+                text=(
+                    "<html><head><title>DOI Fallback</title></head>"
+                    f"<body><h1>Fallback</h1><p>{long_body}</p></body></html>"
+                ),
+                headers={"content-type": "text/html"},
+            )
+        return httpx.Response(404)
+
+    monkeypatch.setattr(
+        scholarly_api,
+        "_client",
+        lambda: httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+
+    shown = candidates.read_candidate(project, doi)
+    assert shown["read_depth"] == "full text"
+    assert shown["full_text_source"] == f"https://doi.org/{doi}"
+    assert shown["attempts"][0]["url"] == f"https://doi.org/{doi}"
+    assert shown["attempts"][0]["status"] == "extracted"
+    assert "OpenAlex lookup failed:" in shown["metadata"]["note"]
+    assert "[REDACTED]" in shown["metadata"]["note"]
+    assert "secret@univ.edu" not in json.dumps(shown)
+
+    oa_shown = candidates.read_candidate(project, "W999999")
+    assert oa_shown["read_depth"] == "abstract only"
+    assert "OpenAlex lookup failed:" in oa_shown["metadata"]["note"]
+    assert "secret@univ.edu" not in json.dumps(oa_shown)
+
+    # Closed-access DOI where OpenAlex succeeds with no OA URLs keeps attempts empty.
+    closed_doi = "10.1000/closed"
+
+    def closed_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "api.openalex.org":
+            return httpx.Response(
+                200,
+                json={
+                    "id": "https://openalex.org/W1",
+                    "doi": f"https://doi.org/{closed_doi}",
+                    "display_name": "Closed Paper",
+                    "open_access": {"is_oa": False},
+                    "locations": [],
+                },
+            )
+        if request.url.host == "api.unpaywall.org":
+            return httpx.Response(404)
+        raise AssertionError(f"Unexpected fallback request: {request.url}")
+
+    monkeypatch.setattr(
+        scholarly_api,
+        "_client",
+        lambda: httpx.Client(transport=httpx.MockTransport(closed_handler)),
+    )
+    closed_shown = candidates.read_candidate(project, closed_doi)
+    assert closed_shown["attempts"] == []
+    assert closed_shown["read_depth"] == "abstract only"

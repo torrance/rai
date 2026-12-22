@@ -335,103 +335,109 @@ def ingest_zotero(
     items = zotero.items(collection=collection, tags=tags, tag_match=tag_match)
 
     store = Store(project)
-    store.check_embedding_model(
-        project.models.embedding,
-        project.models.embedding_dims,
-        project.models.document_template,
-    )
-    total = len(items)
-    seen: set[str] = set()
-    for index, item in enumerate(items, start=1):
-        label = item.cite_key
-        progress_status(say, f"[{index}/{total}] checking {label}")
-        meta = _zotero_meta(item)
-        seen.add(meta["key"])
-        if item.key_source == "generated":
-            report.generated_keys.append(label)
-        elif item.key_source == "placeholder":
-            report.placeholder_keys.append(label)
-        if item.file is None:
-            if item.file_note == NO_ATTACHMENT:
-                try:
-                    _index_metadata_only(project, store, meta, report)
-                    store.set_source_identifiers(meta["key"], identifier_keys(meta))
-                    store.set_source_role(
-                        meta["key"], source_role(item.kind, item.tags, {})
-                    )
-                except Exception as exc:  # noqa: BLE001 - report and carry on
-                    log.exception("failed on %s", label)
-                    report.skipped.append((label, f"error: {exc}"))
+    try:
+        store.check_embedding_model(
+            project.models.embedding,
+            project.models.embedding_dims,
+            project.models.document_template,
+        )
+        total = len(items)
+        seen: set[str] = set()
+        for index, item in enumerate(items, start=1):
+            label = item.cite_key
+            progress_status(say, f"[{index}/{total}] checking {label}")
+            meta = _zotero_meta(item)
+            seen.add(meta["key"])
+            if item.key_source == "generated":
+                report.generated_keys.append(label)
+            elif item.key_source == "placeholder":
+                report.placeholder_keys.append(label)
+            if item.file is None:
+                if item.file_note == NO_ATTACHMENT:
+                    try:
+                        _index_metadata_only(project, store, meta, report)
+                        store.set_source_identifiers(meta["key"], identifier_keys(meta))
+                        store.set_source_role(
+                            meta["key"], source_role(item.kind, item.tags, {})
+                        )
+                    except Exception as exc:  # noqa: BLE001 - report and carry on
+                        log.exception("failed on %s", label)
+                        report.skipped.append((label, f"error: {exc}"))
+                        progress_step(
+                            say,
+                            index,
+                            total,
+                            f"{label}: skipped: error: {exc}",
+                        )
+                        continue
+                    if project.zotero.annotations:
+                        try:
+                            _ingest_annotations(
+                                store, zotero, item, meta["key"], report
+                            )
+                        except Exception as exc:  # noqa: BLE001
+                            log.exception("failed annotations on %s", label)
+                            report.annotation_problems.append(f"{label}: {exc}")
                     progress_step(
                         say,
                         index,
                         total,
-                        f"{label}: skipped: error: {exc}",
+                        f"{label}: held without text",
                     )
                     continue
-                if project.zotero.annotations:
-                    try:
-                        _ingest_annotations(store, zotero, item, meta["key"], report)
-                    except Exception as exc:  # noqa: BLE001
-                        log.exception("failed annotations on %s", label)
-                        report.annotation_problems.append(f"{label}: {exc}")
+                report.skipped.append((label, item.file_note))
                 progress_step(
                     say,
                     index,
                     total,
-                    f"{label}: held without text",
+                    f"{label}: skipped: {item.file_note}",
                 )
                 continue
-            report.skipped.append((label, item.file_note))
-            progress_step(
-                say,
-                index,
-                total,
-                f"{label}: skipped: {item.file_note}",
-            )
-            continue
-        try:
-            outcome = _index_file(
-                project, store, meta, item.file, report, pdf_engine, say
-            )
-            if outcome.ok:
-                store.set_source_identifiers(meta["key"], identifier_keys(meta))
-            store.set_source_role(meta["key"], source_role(item.kind, item.tags, {}))
-        except Exception as exc:  # noqa: BLE001 - report and carry on
-            log.exception("failed on %s", label)
-            report.skipped.append((label, f"error: {exc}"))
-            progress_step(
-                say,
-                index,
-                total,
-                f"{label}: skipped: error: {exc}",
-            )
-            continue
-        if project.zotero.annotations:
             try:
-                _ingest_annotations(store, zotero, item, meta["key"], report)
-            except Exception as exc:  # noqa: BLE001
-                log.exception("failed annotations on %s", label)
-                report.annotation_problems.append(f"{label}: {exc}")
-        progress_step(
-            say,
-            index,
-            total,
-            f"{meta.get('cite_key') or label}: {outcome.describe()}",
-        )
+                outcome = _index_file(
+                    project, store, meta, item.file, report, pdf_engine, say
+                )
+                if outcome.ok:
+                    store.set_source_identifiers(meta["key"], identifier_keys(meta))
+                store.set_source_role(
+                    meta["key"], source_role(item.kind, item.tags, {})
+                )
+            except Exception as exc:  # noqa: BLE001 - report and carry on
+                log.exception("failed on %s", label)
+                report.skipped.append((label, f"error: {exc}"))
+                progress_step(
+                    say,
+                    index,
+                    total,
+                    f"{label}: skipped: error: {exc}",
+                )
+                continue
+            if project.zotero.annotations:
+                try:
+                    _ingest_annotations(store, zotero, item, meta["key"], report)
+                except Exception as exc:  # noqa: BLE001
+                    log.exception("failed annotations on %s", label)
+                    report.annotation_problems.append(f"{label}: {exc}")
+            progress_step(
+                say,
+                index,
+                total,
+                f"{meta.get('cite_key') or label}: {outcome.describe()}",
+            )
 
-    removed: list[str] = []
-    if not overridden:
-        for row in store.sources():
-            if row["key"].startswith("zotero:") and row["key"] not in seen:
-                store.delete_source(row["id"])
-                report.removed.append(row["cite_key"])
-                removed.append(row["cite_key"])
-        store.conn.commit()
-    for removed_index, key in enumerate(removed, start=1):
-        progress_step(say, removed_index, len(removed), f"{key}: removed")
-    _rebuild_references(project, store)
-    store.close()
+        removed: list[str] = []
+        if not overridden:
+            for row in store.sources():
+                if row["key"].startswith("zotero:") and row["key"] not in seen:
+                    store.delete_source(row["id"])
+                    report.removed.append(row["cite_key"])
+                    removed.append(row["cite_key"])
+            store.conn.commit()
+        for removed_index, key in enumerate(removed, start=1):
+            progress_step(say, removed_index, len(removed), f"{key}: removed")
+        _rebuild_references(project, store)
+    finally:
+        store.close()
     return report
 
 
@@ -632,140 +638,145 @@ def ingest_local(
         report.planned = [project.rel(p) for p in files]
         return report
     store = Store(project)
-    store.check_embedding_model(
-        project.models.embedding,
-        project.models.embedding_dims,
-        project.models.document_template,
-    )
-    total = len(files)
-    progress_section(
-        say,
-        f"Ingesting {plural(total, 'local source')} from "
-        f"{project.rel(project.sources_local_dir)}...",
-    )
-    seen: set[str] = set()
-    for index, path in enumerate(files, start=1):
-        rel = project.rel(path)
-        label = path.stem
-        progress_status(say, f"[{index}/{total}] checking {label}")
-        side = _sidecar(path)
-        meta: dict[str, Any] = {
-            "key": f"local:{rel}",
-            "kind": side.get("kind", "note"),
-            "cite_key": side.get("cite_key", f"local-{path.stem}".lower()),
-            "doi": str(side.get("doi") or ""),
-        }
-        authors = side.get("authors", side.get("author", [])) or []
-        if isinstance(authors, str):
-            authors = [authors]
-        title = str(side.get("title") or "").strip()
-        year = str(side.get("year", side.get("date", "")) or "")[:4]
-        url = str(side.get("url") or "")
-        if path.suffix.lower() in (EPUB_SUFFIXES | HTML_SUFFIXES):
-            if title:
-                meta["title"] = title
-            if "authors" in side or "author" in side:
+    try:
+        store.check_embedding_model(
+            project.models.embedding,
+            project.models.embedding_dims,
+            project.models.document_template,
+        )
+        total = len(files)
+        progress_section(
+            say,
+            f"Ingesting {plural(total, 'local source')} from "
+            f"{project.rel(project.sources_local_dir)}...",
+        )
+        seen: set[str] = set()
+        for index, path in enumerate(files, start=1):
+            rel = project.rel(path)
+            label = path.stem
+            progress_status(say, f"[{index}/{total}] checking {label}")
+            side = _sidecar(path)
+            meta: dict[str, Any] = {
+                "key": f"local:{rel}",
+                "kind": side.get("kind", "note"),
+                "cite_key": side.get("cite_key", f"local-{path.stem}".lower()),
+                "doi": str(side.get("doi") or ""),
+            }
+            authors = side.get("authors", side.get("author", [])) or []
+            if isinstance(authors, str):
+                authors = [authors]
+            title = str(side.get("title") or "").strip()
+            year = str(side.get("year", side.get("date", "")) or "")[:4]
+            url = str(side.get("url") or "")
+            if path.suffix.lower() in (EPUB_SUFFIXES | HTML_SUFFIXES):
+                if title:
+                    meta["title"] = title
+                if "authors" in side or "author" in side:
+                    meta["authors"] = authors
+                if "year" in side or "date" in side:
+                    meta["year"] = year
+                if "url" in side:
+                    meta["url"] = url
+            else:
+                meta["title"] = title or path.stem
                 meta["authors"] = authors
-            if "year" in side or "date" in side:
                 meta["year"] = year
-            if "url" in side:
                 meta["url"] = url
-        else:
-            meta["title"] = title or path.stem
-            meta["authors"] = authors
-            meta["year"] = year
-            meta["url"] = url
-        label = meta["cite_key"]
-        seen.add(meta["key"])
-        role = str(side.get("role") or "").strip().lower()
-        if role and role not in SOURCE_ROLES:
-            msg = f"unknown role {role!r}; use one of {', '.join(SOURCE_ROLES)}"
-            report.skipped.append((rel, msg))
-            progress_step(say, index, total, f"{label}: skipped: {msg}")
-            continue
-        try:
-            outcome = _index_file(
-                project,
-                store,
-                meta,
-                path,
-                report,
-                pdf_engine,
-                say,
-                fallback_title=path.stem,
-            )
-            if outcome.ok:
-                store.set_source_identifiers(meta["key"], identifier_keys(meta))
-            store.set_source_role(meta["key"], source_role(meta["kind"], [], side))
-        except Exception as exc:  # noqa: BLE001
-            log.exception("failed on %s", rel)
-            report.skipped.append((rel, f"error: {exc}"))
+            label = meta["cite_key"]
+            seen.add(meta["key"])
+            role = str(side.get("role") or "").strip().lower()
+            if role and role not in SOURCE_ROLES:
+                msg = f"unknown role {role!r}; use one of {', '.join(SOURCE_ROLES)}"
+                report.skipped.append((rel, msg))
+                progress_step(say, index, total, f"{label}: skipped: {msg}")
+                continue
+            try:
+                outcome = _index_file(
+                    project,
+                    store,
+                    meta,
+                    path,
+                    report,
+                    pdf_engine,
+                    say,
+                    fallback_title=path.stem,
+                )
+                if outcome.ok:
+                    store.set_source_identifiers(meta["key"], identifier_keys(meta))
+                store.set_source_role(meta["key"], source_role(meta["kind"], [], side))
+            except Exception as exc:  # noqa: BLE001
+                log.exception("failed on %s", rel)
+                report.skipped.append((rel, f"error: {exc}"))
+                progress_step(
+                    say,
+                    index,
+                    total,
+                    f"{label}: skipped: error: {exc}",
+                )
+                continue
             progress_step(
                 say,
                 index,
                 total,
-                f"{label}: skipped: error: {exc}",
+                f"{meta.get('cite_key') or label}: {outcome.describe()}",
             )
-            continue
-        progress_step(
-            say,
-            index,
-            total,
-            f"{meta.get('cite_key') or label}: {outcome.describe()}",
-        )
-    removed: list[str] = []
-    for row in store.sources():
-        if row["key"].startswith("local:") and row["key"] not in seen:
-            store.delete_source(row["id"])
-            report.removed.append(row["cite_key"])
-            removed.append(row["cite_key"])
-    store.conn.commit()
-    for removed_index, key in enumerate(removed, start=1):
-        progress_step(say, removed_index, len(removed), f"{key}: removed")
-    _rebuild_references(project, store)
-    store.close()
+        removed: list[str] = []
+        for row in store.sources():
+            if row["key"].startswith("local:") and row["key"] not in seen:
+                store.delete_source(row["id"])
+                report.removed.append(row["cite_key"])
+                removed.append(row["cite_key"])
+        store.conn.commit()
+        for removed_index, key in enumerate(removed, start=1):
+            progress_step(say, removed_index, len(removed), f"{key}: removed")
+        _rebuild_references(project, store)
+    finally:
+        store.close()
     return report
 
 
 def reembed_library(project: Project, say: Callable[[str], None] = print) -> int:
     """Re-embed every chunk with the configured model, keeping all text."""
     store = Store(project)
-    store.dims = project.models.embedding_dims
-    rows = store.conn.execute(
-        "SELECT c.id, c.heading_path, c.text, s.title, s.authors, s.year "
-        "FROM chunks c JOIN sources s ON s.id = c.source_id ORDER BY c.id"
-    ).fetchall()
-    progress_section(
-        say,
-        f"Re-embedding {plural(len(rows), 'chunk')} with {project.models.embedding}...",
-    )
-    progress_status(say, f"embedding {plural(len(rows), 'chunk')}")
-    texts = [
-        embedding_text(
-            {
-                "title": r["title"],
-                "authors": json.loads(r["authors"] or "[]"),
-                "year": r["year"],
-            },
-            {"heading_path": r["heading_path"], "text": r["text"]},
-        )
-        for r in rows
-    ]
-    vectors = embed_texts(project, texts) if texts else []
-    with store.conn:
-        if store.has_vec:
-            store.conn.execute("DROP TABLE IF EXISTS chunks_vec")
-            store.conn.execute(
-                "CREATE VIRTUAL TABLE chunks_vec "
-                f"USING vec0(embedding float[{project.models.embedding_dims}])"
-            )
+    try:
         store.dims = project.models.embedding_dims
-        for row, vec in zip(rows, vectors, strict=True):
-            store.replace_vector(row["id"], vec)
-        ref = parse_ref(project.models.embedding)
-        store.set_meta("embed_ref", str(ref))
-        store.set_meta("embed_dims", str(project.models.embedding_dims))
-        store.set_meta("embed_doc_template", project.models.document_template)
-    store.close()
-    progress_step(say, 1, 1, f"{plural(len(rows), 'chunk')} embedded")
-    return len(rows)
+        rows = store.conn.execute(
+            "SELECT c.id, c.heading_path, c.text, s.title, s.authors, s.year "
+            "FROM chunks c JOIN sources s ON s.id = c.source_id ORDER BY c.id"
+        ).fetchall()
+        progress_section(
+            say,
+            f"Re-embedding {plural(len(rows), 'chunk')} "
+            f"with {project.models.embedding}...",
+        )
+        progress_status(say, f"embedding {plural(len(rows), 'chunk')}")
+        texts = [
+            embedding_text(
+                {
+                    "title": r["title"],
+                    "authors": json.loads(r["authors"] or "[]"),
+                    "year": r["year"],
+                },
+                {"heading_path": r["heading_path"], "text": r["text"]},
+            )
+            for r in rows
+        ]
+        vectors = embed_texts(project, texts) if texts else []
+        with store.conn:
+            if store.has_vec:
+                store.conn.execute("DROP TABLE IF EXISTS chunks_vec")
+                store.conn.execute(
+                    "CREATE VIRTUAL TABLE chunks_vec "
+                    f"USING vec0(embedding float[{project.models.embedding_dims}])"
+                )
+            store.dims = project.models.embedding_dims
+            for row, vec in zip(rows, vectors, strict=True):
+                store.replace_vector(row["id"], vec)
+            ref = parse_ref(project.models.embedding)
+            store.set_meta("embed_ref", str(ref))
+            store.set_meta("embed_dims", str(project.models.embedding_dims))
+            store.set_meta("embed_doc_template", project.models.document_template)
+        progress_step(say, 1, 1, f"{plural(len(rows), 'chunk')} embedded")
+        return len(rows)
+    finally:
+        store.close()
