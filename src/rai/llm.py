@@ -102,6 +102,25 @@ def stage_ref(project: Project, stage: str) -> ModelRef:
     return parse_ref(getattr(project.models, stage), field=f"[models] {stage}")
 
 
+_SCHEMA_REJECTION_TERMS = (
+    "response_format",
+    "json_schema",
+    "json schema",
+    "structured_output",
+    "structured output",
+)
+
+
+def _is_schema_rejection(response: httpx.Response) -> bool:
+    """Whether a 400/404/422 response specifically rejected ``response_format``."""
+    if response.status_code not in {400, 404, 422}:
+        return False
+    if _is_zdr_no_providers(response):
+        return False
+    body = response.text.lower()
+    return any(term in body for term in _SCHEMA_REJECTION_TERMS)
+
+
 def _is_zdr_no_providers(response: httpx.Response) -> bool:
     """A Command Code 422: no zero-retention upstream is available.
 
@@ -204,10 +223,8 @@ def _post(project: Project, payload: dict[str, Any], stage: str) -> httpx.Respon
                 CHAT_DEADLINE,
             )
         elapsed = time.monotonic() - started
-        schema_rejected = (
-            response.status_code in {400, 404, 422}
-            and "response_format" in payload
-            and not _is_zdr_no_providers(response)
+        schema_rejected = "response_format" in payload and _is_schema_rejection(
+            response
         )
         if response.status_code == 200:
             log.info("chat %s %s: HTTP 200 in %.1fs", stage, ref, elapsed)
@@ -348,22 +365,20 @@ def chat(
         payload = _without_schema(payload)
     response = _post(project, payload, stage)
     # Some models, including ones behind the OpenCode providers, reject
-    # response_format. If one does, ask for JSON in the prompt instead;
-    # chat_json still validates the reply.
-    if (
-        use_schema
-        and response.status_code in {400, 404, 422}
-        and not _is_zdr_no_providers(response)
-    ):
-        with _NO_SCHEMA_LOCK:
-            _NO_SCHEMA.add(key)
-        log.info(
-            "chat %s %s: model rejects response_format; asking for JSON in the "
-            "prompt from now on",
-            stage,
-            ref,
-        )
+    # response_format. If one does, retry asking for JSON in the prompt, and
+    # remember the model only once that retry succeeds so unrelated 4xx errors
+    # never poison schema support.
+    if use_schema and _is_schema_rejection(response):
         response = _post(project, _without_schema(payload), stage)
+        if response.status_code == 200:
+            with _NO_SCHEMA_LOCK:
+                _NO_SCHEMA.add(key)
+            log.info(
+                "chat %s %s: model rejects response_format; asking for JSON in the "
+                "prompt from now on",
+                stage,
+                ref,
+            )
     return _content(response, ref, stage)
 
 

@@ -626,22 +626,23 @@ class CommitmentsStore:
         self, did: str, *, writer_utterance: str = "", agent: str = ""
     ) -> dict[str, Any]:
         did = str(did or "").strip().upper()
-        known = {d["id"] for d in self.list_decisions()}
-        if did not in known:
-            return {"error": f"No active decision {did!r}."}
-        self._append(
-            {
-                "entity": "decision",
-                "event": "revoke",
-                "id": did,
-                **_stamp(
-                    Author.WRITER.value,
-                    recorded_by=agent or "",
-                    writer_utterance=writer_utterance,
-                    confirmed_by_writer=True,
-                ),
-            }
-        )
+        with ledger_lock(self.path):
+            known = {d["id"] for d in self.list_decisions()}
+            if did not in known:
+                return {"error": f"No active decision {did!r}."}
+            self._append(
+                {
+                    "entity": "decision",
+                    "event": "revoke",
+                    "id": did,
+                    **_stamp(
+                        Author.WRITER.value,
+                        recorded_by=agent or "",
+                        writer_utterance=writer_utterance,
+                        confirmed_by_writer=True,
+                    ),
+                }
+            )
         return {"ok": True, "id": did}
 
     # Writer reading status ---------------------------------------------------
@@ -684,24 +685,25 @@ class CommitmentsStore:
                 )
             }
         resolved_source_key = resolved_source_key or cite_key
-        self._append(
-            {
-                "entity": "reading",
-                "event": "set",
-                "source_key": resolved_source_key,
-                "cite_key": cite_key,
-                "status": status,
-                "note": str(note or "").strip(),
-                "scope": scope,
-                **_stamp(
-                    Author.WRITER.value,
-                    recorded_by=agent,
-                    writer_utterance=writer_utterance,
-                    confirmed_by_writer=True,
-                    session=session,
-                ),
-            }
-        )
+        with ledger_lock(self.path):
+            self._append(
+                {
+                    "entity": "reading",
+                    "event": "set",
+                    "source_key": resolved_source_key,
+                    "cite_key": cite_key,
+                    "status": status,
+                    "note": str(note or "").strip(),
+                    "scope": scope,
+                    **_stamp(
+                        Author.WRITER.value,
+                        recorded_by=agent,
+                        writer_utterance=writer_utterance,
+                        confirmed_by_writer=True,
+                        session=session,
+                    ),
+                }
+            )
         return {
             "ok": True,
             "source_key": resolved_source_key,
@@ -882,30 +884,31 @@ class CommitmentsStore:
     ) -> dict[str, Any]:
         if status not in OBJECTION_STATUSES:
             return {"error": f"status must be one of {', '.join(OBJECTION_STATUSES)}"}
-        state = {
-            k: v for k, v in self._anchors_state().items() if v.kind == "objection"
-        }
-        current = state.get(oid.strip().upper())
-        if current is None:
-            known = ", ".join(state) or "none yet"
-            return {"error": f"No objection {oid!r}. Known: {known}."}
-        self._append(
-            {
-                "entity": "anchor",
-                "event": "resolve_objection",
-                "id": current.id,
-                "status": status,
-                "note": note,
-                "file_hash": file_hash(self.project, current.draft_path),
-                **_stamp(
-                    Author.WRITER.value,
-                    recorded_by=agent,
-                    writer_utterance=writer_utterance,
-                    confirmed_by_writer=True,
-                    session=session,
-                ),
+        with ledger_lock(self.path):
+            state = {
+                k: v for k, v in self._anchors_state().items() if v.kind == "objection"
             }
-        )
+            current = state.get(oid.strip().upper())
+            if current is None:
+                known = ", ".join(state) or "none yet"
+                return {"error": f"No objection {oid!r}. Known: {known}."}
+            self._append(
+                {
+                    "entity": "anchor",
+                    "event": "resolve_objection",
+                    "id": current.id,
+                    "status": status,
+                    "note": note,
+                    "file_hash": file_hash(self.project, current.draft_path),
+                    **_stamp(
+                        Author.WRITER.value,
+                        recorded_by=agent,
+                        writer_utterance=writer_utterance,
+                        confirmed_by_writer=True,
+                        session=session,
+                    ),
+                }
+            )
         return {"ok": True, "id": current.id, "status": status}
 
     def list_objections(self, file: str = "", status: str = "") -> list[dict[str, Any]]:

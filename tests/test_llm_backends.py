@@ -83,6 +83,8 @@ def test_post_logs_status_and_transport_failure(project, monkeypatch, caplog):
 
     class BadRequest(Client):
         def post(self, url, json, headers):
+            if "response_format" in json:
+                return Response(400, {"error": "unsupported response_format"})
             return Response(400, {})
 
     monkeypatch.setattr("rai.llm.httpx.Client", BadRequest)
@@ -727,6 +729,36 @@ def test_a_model_that_rejects_response_format_is_remembered(
     assert len(calls) == 1
     assert "response_format" not in calls[0]
     assert "JSON only" in calls[0]["messages"][-1]["content"]
+
+
+def test_unrelated_400_or_failed_retry_does_not_poison_no_schema(project, monkeypatch):
+    project.models.reading = "opencode-go/model"
+    calls: list[dict] = []
+
+    def context_err(p, payload, stage):
+        calls.append(payload)
+        return Response(400, {"error": "context length exceeded"})
+
+    monkeypatch.setattr(llm, "_post", context_err)
+    with pytest.raises(llm.LLMError):
+        llm.chat(project, "s", "u", {"type": "object"}, stage="reading")
+    assert len(calls) == 1
+    assert "response_format" in calls[0]
+    assert "opencode-go/model" not in llm._NO_SCHEMA
+
+    # Even when the response mentions response_format, a failed retry must not
+    # permanently disable response_format for the model.
+    calls.clear()
+
+    def failing_retry(p, payload, stage):
+        calls.append(payload)
+        return Response(400, {"error": "unsupported response_format"})
+
+    monkeypatch.setattr(llm, "_post", failing_retry)
+    with pytest.raises(llm.LLMError):
+        llm.chat(project, "s", "u", {"type": "object"}, stage="reading")
+    assert len(calls) == 2
+    assert "opencode-go/model" not in llm._NO_SCHEMA
 
 
 def test_chat_json_logs_retries_and_token_usage(project, monkeypatch, caplog):
