@@ -930,3 +930,42 @@ def test_a_stalled_embedding_service_fails_with_a_reason_not_silence(
     monkeypatch.setattr("rai.providers.httpx.Client", Stalled)
     with pytest.raises(RuntimeError, match="ReadTimeout"):
         embed.embed_query(project, "a question")
+
+
+def test_quota_429_does_not_retry_sets_fatal_batch_and_hints_opencode(
+    project, monkeypatch
+):
+    project.models.reading = "opencode/big-pickle"
+    monkeypatch.setenv("OPENCODE_API_KEY", "test-key")
+    calls, sleeps = _sequence_client(
+        monkeypatch,
+        [
+            Response(
+                429,
+                {"error": {"type": "FreeUsageLimitError", "message": "limit hit"}},
+            )
+        ],
+    )
+    with pytest.raises(llm.LLMError) as exc_info:
+        llm.chat(project, "s", "u", stage="reading")
+    assert len(calls) == 1
+    assert sleeps == []
+    assert exc_info.value.fatal_batch is True
+    assert "free-tier models only work inside OpenCode" in str(exc_info.value)
+
+
+def test_transient_429_still_retries_and_is_not_fatal_batch(project, monkeypatch):
+    project.models.reading = "opencode-go/model"
+    monkeypatch.setenv("OPENCODE_API_KEY", "test-key")
+    calls, sleeps = _sequence_client(
+        monkeypatch,
+        [
+            Response(429, {"error": "rate limit"}, {"retry-after": "0"})
+            for _ in range(llm.MAX_ATTEMPTS)
+        ],
+    )
+    with pytest.raises(llm.LLMError) as exc_info:
+        llm.chat(project, "s", "u", stage="reading")
+    assert len(calls) == llm.MAX_ATTEMPTS
+    assert len(sleeps) == llm.MAX_ATTEMPTS - 1
+    assert exc_info.value.fatal_batch is False

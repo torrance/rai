@@ -2167,3 +2167,94 @@ def test_spawn_background_closes_stdout_file_in_parent(project, monkeypatch):
     monkeypatch.setattr(history_digest.subprocess, "Popen", fake_popen)
     _REAL_SPAWN_BACKGROUND(project)
     assert seen["stdout"].closed
+
+
+def test_run_background_aborts_batch_on_fatal_batch_llm_error(project, monkeypatch):
+    from types import SimpleNamespace
+
+    import rai.brief
+    import rai.history
+    import rai.history_index
+    from rai.llm import LLMError
+
+    monkeypatch.setattr(
+        rai.history,
+        "ingest_sessions",
+        lambda project: SimpleNamespace(
+            unavailable="", mismatched=[], new_sessions=0, new_turns=0
+        ),
+    )
+    monkeypatch.setattr(rai.history_index, "sync_history_index", lambda *a, **k: {})
+    monkeypatch.setattr(rai.history_index, "sync_links", lambda project: (0, ""))
+    monkeypatch.setattr(rai.brief, "build_brief", lambda project: "")
+    monkeypatch.setattr(
+        history_digest,
+        "digest_candidates",
+        lambda project, quiet: [
+            {"session": "S1", "model_stale": False},
+            {"session": "S2", "model_stale": False},
+            {"session": "S3", "model_stale": False},
+        ],
+    )
+    attempts: list[str] = []
+
+    def fail_fatal(proj, handle):
+        attempts.append(handle)
+        raise LLMError("429 FreeUsageLimitError", fatal_batch=True)
+
+    monkeypatch.setattr(history_digest, "digest_session", fail_fatal)
+    messages: list[str] = []
+    result = history_digest.run_background(project, say=messages.append)
+    assert attempts == ["S1"]
+    assert result["digested"] == 0
+    assert len(result["failed"]) == 1 and "S1:" in result["failed"][0]
+    assert any("skipped 2 remaining digests" in m for m in messages)
+
+
+def test_validate_digest_normalizes_agent_proposal_turns_and_drops_bad_response():
+    from rai.history import HistoryTurn
+
+    turns = [
+        HistoryTurn(
+            turn=1, ts="2026-01-01T00:00:00+00:00", speaker="writer", text="Hi"
+        ),
+        HistoryTurn(
+            turn=2, ts="2026-01-01T00:01:00+00:00", speaker="peer", text="Proposal"
+        ),
+        HistoryTurn(
+            turn=3, ts="2026-01-01T00:02:00+00:00", speaker="writer", text="Yes"
+        ),
+    ]
+    raw = {
+        "title": "Title",
+        "summary": "Summary",
+        "left_off": "Done",
+        "agent_proposals": [
+            {
+                "gist": "valid response",
+                "turn": "2",
+                "writer_response": "accepted",
+                "response_turn": "3",
+            },
+            {
+                "gist": "invalid response",
+                "turn": "T2",
+                "writer_response": "deferred",
+                "response_turn": "T99",
+            },
+        ],
+    }
+    validated = history_digest.validate_digest(raw, turns)
+    assert validated["agent_proposals"] == [
+        {
+            "gist": "valid response",
+            "turn": "T2",
+            "writer_response": "accepted",
+            "response_turn": "T3",
+        },
+        {
+            "gist": "invalid response",
+            "turn": "T2",
+            "writer_response": "deferred",
+        },
+    ]

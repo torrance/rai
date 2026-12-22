@@ -17,7 +17,7 @@ from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from .config import Project, model_identity, same_model
+from .config import ConfigError, Project, model_identity, same_model
 from .history import (
     HistoryTurn,
     _lock,
@@ -287,6 +287,16 @@ def validate_digest(raw: dict[str, Any], turns: list[HistoryTurn]) -> dict[str, 
         if number is None or by_n[number].speaker in ("writer", "tool"):
             log.warning("Digest dropped an agent proposal not from an agent turn.")
             continue
+        proposal = {**proposal, "turn": f"T{number}"}
+        if (
+            proposal.get("response_turn") is not None
+            and str(proposal.get("response_turn")).strip()
+        ):
+            resp_n = turn_of(proposal["response_turn"])
+            if resp_n is not None:
+                proposal["response_turn"] = f"T{resp_n}"
+            else:
+                proposal.pop("response_turn", None)
         proposals.append(proposal)
     out["agent_proposals"] = proposals
     return out
@@ -629,6 +639,18 @@ def run_background(
                         len(selected),
                         f"{handle}: failed: {exc}",
                     )
+                    if getattr(exc, "fatal_batch", False) or isinstance(
+                        exc, ConfigError
+                    ):
+                        remaining = len(selected) - index
+                        if remaining > 0:
+                            msg = (
+                                f"skipped {plural(remaining, 'remaining digest')} "
+                                "due to provider/configuration error"
+                            )
+                            log.warning("history digest: %s", msg)
+                            progress_item(say, msg)
+                        break
 
         if result["digested"] > 0:
             progress_section(

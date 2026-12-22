@@ -43,7 +43,9 @@ _NO_SCHEMA_LOCK = threading.Lock()
 
 
 class LLMError(RuntimeError):
-    pass
+    def __init__(self, message: str, *, fatal_batch: bool = False) -> None:
+        super().__init__(message)
+        self.fatal_batch = fatal_batch
 
 
 def load_prompt(name: str) -> str:
@@ -130,6 +132,23 @@ def _is_zdr_no_providers(response: httpx.Response) -> bool:
     return response.status_code == 422 and "cmd_zdr_no_providers" in response.text
 
 
+_QUOTA_OR_PLAN_LIMIT_MARKERS = (
+    "freeusagelimiterror",
+    "free usage limit",
+    "insufficient_quota",
+    "billing_hard_limit",
+    "upgrade_required",
+)
+
+
+def _is_quota_or_plan_limit(response: httpx.Response) -> bool:
+    """Whether a 429 response signals a non-retryable quota or plan limit."""
+    if response.status_code != 429:
+        return False
+    body = response.text.lower()
+    return any(marker in body for marker in _QUOTA_OR_PLAN_LIMIT_MARKERS)
+
+
 def _usage(data: dict[str, Any]) -> dict[str, Any]:
     """Token counts a backend reports, if it reports any."""
     usage = data.get("usage")
@@ -151,7 +170,7 @@ def _post(project: Project, payload: dict[str, Any], stage: str) -> httpx.Respon
         url = provider.chat_url(project)
         headers = provider.headers(project, stage)
     except ProviderError as exc:
-        raise LLMError(str(exc)) from exc
+        raise LLMError(str(exc), fatal_batch=True) from exc
     deadline = time.monotonic() + CHAT_DEADLINE
     for attempt in range(MAX_ATTEMPTS):
         started = time.monotonic()
@@ -200,7 +219,11 @@ def _post(project: Project, payload: dict[str, Any], stage: str) -> httpx.Respon
             raise LLMError(
                 f"Could not reach the {stage} model {ref} ({ref.provider}): {exc}"
             ) from exc
-        if response.status_code in RETRY_STATUSES and attempt + 1 < MAX_ATTEMPTS:
+        if (
+            response.status_code in RETRY_STATUSES
+            and not _is_quota_or_plan_limit(response)
+            and attempt + 1 < MAX_ATTEMPTS
+        ):
             delay = _retry_delay(response, attempt)
             if time.monotonic() + delay + CHAT_READ_TIMEOUT < deadline:
                 log.warning(
@@ -282,7 +305,8 @@ def _without_schema(payload: dict[str, Any]) -> dict[str, Any]:
 def _content(response: httpx.Response, ref: ModelRef, stage: str) -> str:
     if response.status_code != 200:
         hint = ""
-        if response.status_code == 403 and ref.provider == "opencode":
+        quota_limit = _is_quota_or_plan_limit(response)
+        if (response.status_code == 403 or quota_limit) and ref.provider == "opencode":
             hint = (
                 " OpenCode's free-tier models only work inside OpenCode; "
                 "use a paid model, OpenCode Go or Ollama for rai's own stages."
@@ -302,9 +326,11 @@ def _content(response: httpx.Response, ref: ModelRef, stage: str) -> str:
                 "model right now; retry later or pick another "
                 "commandcode/... model."
             )
+        fatal = response.status_code in {400, 401, 403} or quota_limit
         raise LLMError(
             f"The {stage} model {ref} ({ref.provider}) returned "
-            f"{response.status_code}: {response.text[:500]}{hint}"
+            f"{response.status_code}: {response.text[:500]}{hint}",
+            fatal_batch=fatal,
         )
     try:
         data = response.json()
