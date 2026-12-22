@@ -216,6 +216,11 @@ def json_hash(data: Any) -> str:
     return text_hash(json.dumps(data, sort_keys=True, ensure_ascii=False))
 
 
+def card_content_hash(card_record: dict[str, Any]) -> str:
+    """Hash a card's content independent of its mutable cite_key."""
+    return json_hash({k: v for k, v in card_record.items() if k != "cite_key"})
+
+
 def write_json(path: Path, data: Any) -> str:
     path.parent.mkdir(parents=True, exist_ok=True)
     raw = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
@@ -1374,7 +1379,7 @@ def _prepare_project_note(
     md_path = project_note_path(project, source["cite_key"])
     json_file = project_note_json_path(project, source["cite_key"])
     card_record = card_record or read_card_data(project, source["cite_key"])
-    card_digest = json_hash(card_record)
+    card_digest = card_content_hash(card_record)
     existing = read_json(json_file)
     reuse = (
         bool(existing)
@@ -1679,7 +1684,7 @@ def stale_project_note_details(
             out.append((source, ["no project-note build record"]))
             continue
         meta = read_json(n_json)
-        card_digest = json_hash(read_json(c_json))
+        card_digest = card_content_hash(read_json(c_json))
         reasons = []
         if meta.get("card_hash") != card_digest:
             reasons.append("card changed")
@@ -1820,8 +1825,4 @@ def rename_source_notes(project: Project, store: Store, old: str, new: str) -> N
         )
         dest.write_text(text, encoding="utf-8")
         src.unlink()
-        store.conn.execute(
-            "UPDATE notes SET path=? WHERE path=?",
-            (project.rel(dest), project.rel(src)),
-        )
     store.conn.commit()

@@ -2497,6 +2497,35 @@ def test_missing_card_and_corpus_map_files_are_reported_even_with_notes_rows(bui
     ]
 
 
+def test_renaming_cite_key_keeps_card_and_project_note_current(project, scripted):
+    project.project_md.write_text("# T\n\n## Open questions\n- Is it flexible?\n")
+    (project.sources_local_dir / "r.md").write_text(SAMPLE)
+    (project.sources_local_dir / "r.md.yaml").write_text("cite_key: writer2024\n")
+    ingest_local(project, say=lambda _: None)
+    store = Store(project)
+    try:
+        cards.build_card(project, store, store.source("writer2024"), say=lambda _: None)
+    finally:
+        store.close()
+
+    (project.sources_local_dir / "r.md.yaml").write_text(
+        "cite_key: writer2024renamed\n"
+    )
+    report = ingest_local(project, say=lambda _: None)
+    assert report.renamed == [("writer2024", "writer2024renamed")]
+    store = Store(project)
+    try:
+        assert cards.stale_card_details(project, store) == []
+        assert cards.stale_project_note_details(project, store) == []
+        note_meta = cards.read_json(
+            cards.project_note_json_path(project, "writer2024renamed")
+        )
+        card_data = cards.read_card_data(project, "writer2024renamed")
+        assert note_meta["card_hash"] == cards.card_content_hash(card_data)
+    finally:
+        store.close()
+
+
 def test_check_unit_and_combined_card_rescue_verbatim_elsewhere_quotes(project):
     store = Store(project)
     try:
