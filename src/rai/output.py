@@ -12,9 +12,13 @@ call, not only to stay under OpenCode's cut-off.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import json
+from collections.abc import Callable, Sequence
+from typing import Any
 
-from .provenance import ToolResult
+from pydantic import BaseModel
+
+from .provenance import Provenance, ToolResult
 
 # Leave headroom for the ToolResult envelope and OpenCode's own metadata.
 MAX_TOOL_OUTPUT_BYTES = 40_000
@@ -156,6 +160,100 @@ def page_text(
     return out
 
 
+def json_bytes(value: Any) -> int:
+    """Serialized UTF-8 byte length of a JSON-serializable object or model."""
+    if isinstance(value, BaseModel):
+        return len(value.model_dump_json().encode("utf-8"))
+    return len(json.dumps(value, ensure_ascii=False).encode("utf-8"))
+
+
 def tool_result_bytes(result: ToolResult) -> int:
     """The fully serialized size, including provenance and warnings."""
-    return len(result.model_dump_json().encode("utf-8"))
+    return json_bytes(result)
+
+
+def payload_bytes(
+    data: Any,
+    *,
+    provenance: Provenance | None = None,
+    warnings: Sequence[str] = (),
+) -> int:
+    """UTF-8 byte length of ``data``, optionally wrapped in a ``ToolResult``."""
+    if provenance is not None:
+        return json_bytes(
+            ToolResult(provenance=provenance, data=data, warnings=list(warnings))
+        )
+    return json_bytes(data)
+
+
+def bound_json_lists(
+    data: dict[str, Any],
+    list_keys: Sequence[str],
+    *,
+    budget_bytes: int,
+    provenance: Provenance | None = None,
+    sample_warnings: Sequence[str] = (),
+) -> dict[str, int]:
+    """Trim tail items from ``list_keys`` in order until ``data`` fits ``budget_bytes``.
+
+    Returns ``{key: omitted_count}`` for keys that had at least one item removed.
+    """
+
+    def fits() -> bool:
+        return (
+            payload_bytes(data, provenance=provenance, warnings=sample_warnings)
+            <= budget_bytes
+        )
+
+    if fits():
+        return {}
+    omitted: dict[str, int] = {}
+    for key in list_keys:
+        items = list(data.get(key) or [])
+        if not items:
+            continue
+        original = len(items)
+        while items and not fits():
+            items.pop()
+            data[key] = items
+        data[key] = items
+        if len(items) < original:
+            omitted[key] = original - len(items)
+    return omitted
+
+
+def bound_tool_payload(
+    data: dict[str, Any],
+    *,
+    budget_bytes: int,
+    list_keys: Sequence[str] = (),
+    text_keys: Sequence[str] = (),
+    text_hint: str = "",
+    min_text_bytes: int = 512,
+    provenance: Provenance | None = None,
+    sample_warnings: Sequence[str] = (),
+) -> dict[str, int]:
+    """Trim ``list_keys`` then clamp ``text_keys`` until ``data`` fits ``budget_bytes``.
+
+    Returns ``{key: omitted_count}`` for list keys that were shortened.
+    """
+    omitted = bound_json_lists(
+        data,
+        list_keys,
+        budget_bytes=budget_bytes,
+        provenance=provenance,
+        sample_warnings=sample_warnings,
+    )
+    for key in text_keys:
+        current_bytes = payload_bytes(
+            data, provenance=provenance, warnings=sample_warnings
+        )
+        if current_bytes <= budget_bytes:
+            break
+        value = str(data.get(key) or "")
+        if not value:
+            continue
+        overflow = current_bytes - budget_bytes + 500
+        limit = max(min_text_bytes, len(value.encode("utf-8")) - overflow)
+        data[key], _ = clip_tool_text(value, limit_bytes=limit, hint=text_hint)
+    return omitted

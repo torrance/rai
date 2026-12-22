@@ -27,9 +27,11 @@ from .output import (
     AGENT_MAX_BYTES,
     AGENT_MAX_TOKENS,
     MAX_TOOL_OUTPUT_BYTES,
+    bound_json_lists,
     clip_tool_text,
     next_call,
     page_text,
+    payload_bytes,
     slice_page,
     tool_result_bytes,
 )
@@ -237,41 +239,25 @@ def _bounded_json_result(
     provenance: Provenance | None = None,
 ) -> tuple[dict[str, Any], list[str]]:
     """Trim JSON lists until the serialized result fits the tool budget."""
-
-    def size(value: dict[str, Any]) -> int:
-        if provenance is not None:
-            return tool_result_bytes(
-                ToolResult(provenance=provenance, data=value, warnings=[hint])
-            )
-        return len(json.dumps(value, ensure_ascii=False).encode("utf-8"))
-
     # Leave room for the warnings that the wrapper adds after trimming.
     budget = AGENT_MAX_BYTES - 500
-    if size(result) <= budget:
+    sample_warnings = [hint] if provenance is not None else ()
+    if payload_bytes(result, provenance=provenance, warnings=sample_warnings) <= budget:
         return result, []
     first_turn_number: int | None = None
     if "turns" in list_keys:
         turns = result.get("turns") or []
         if turns:
             first_turn_number = _turn_number(str(turns[0].get("ref") or ""))
-    for key in list_keys:
-        items = list(result.get(key) or [])
-        while items and size({**result, key: items}) > budget:
-            items.pop()
-        result[key] = items
     result["truncated"] = True
     result["next"] = hint
-    while size(result) > budget:
-        trimmed = False
-        for key in list_keys:
-            items = result.get(key) or []
-            if items:
-                items.pop()
-                result[key] = items
-                trimmed = True
-                break
-        if not trimmed:
-            break
+    bound_json_lists(
+        result,
+        list_keys,
+        budget_bytes=budget,
+        provenance=provenance,
+        sample_warnings=sample_warnings,
+    )
     if "turns" in list_keys:
         turns = result.get("turns") or []
         if turns:

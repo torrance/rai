@@ -27,7 +27,7 @@ from .output import (
     clamp_bytes,
     clip_tool_text,
     next_call,
-    tool_result_bytes,
+    payload_bytes,
 )
 from .provenance import (
     EpistemicStatus,
@@ -630,9 +630,7 @@ def _bound_deep_read_payload(
         payload.coverage = _bound_coverage(payload.coverage)
 
     def size() -> int:
-        return tool_result_bytes(
-            ToolResult(provenance=provenance, data=payload, warnings=warnings)
-        )
+        return payload_bytes(payload, provenance=provenance, warnings=warnings)
 
     total_passages = len(payload.passages) + payload.passages_truncated
     _sort_passages(payload)
@@ -758,34 +756,9 @@ def _bound_deep_read_payload(
         warnings.append("The summary was shortened to fit the output budget.")
     _bound_warnings(warnings)
 
-    # Safety net for unexpected fields (for example a very long attempts list).
-    # This should not run after the reserved-budget pass above.
-    final_cut = False
-    while size() > MAX_TOOL_OUTPUT_BYTES:
-        final_cut = True
-        if payload.attempts:
-            payload.attempts.pop()
-        elif payload.table_of_contents:
-            payload.table_of_contents.pop()
-            payload.table_of_contents_truncated = True
-        elif payload.passages:
-            _pop_last_passage_group(payload)
-        elif payload.caveats:
-            payload.caveats.pop()
-        elif payload.further_reading:
-            payload.further_reading.pop()
-        elif payload.skipped_units:
-            payload.skipped_units.pop()
-        elif payload.claims:
-            payload.claims.pop()
-        elif payload.summary:
-            payload.summary = ""
-        elif payload.coverage:
-            payload.coverage = {}
-        else:
-            warnings[:] = warnings[:2]
-            break
-    if final_cut:
+    if size() > MAX_TOOL_OUTPUT_BYTES:
+        while size() > MAX_TOOL_OUTPUT_BYTES and trim_one():
+            pass
         if continuation_fn is not None:
             payload.next = continuation_fn(payload) or payload.next
         refresh_passage_warning(clear=True)
@@ -793,29 +766,15 @@ def _bound_deep_read_payload(
         warnings.append("The result was shortened to fit the output limit.")
         _bound_warnings(warnings)
         while size() > MAX_TOOL_OUTPUT_BYTES:
-            if payload.coverage:
-                payload.coverage = {}
-            elif payload.attempts:
-                payload.attempts.pop()
-            elif payload.table_of_contents:
-                payload.table_of_contents.pop()
-                payload.table_of_contents_truncated = True
-            elif payload.passages:
-                _pop_last_passage_group(payload)
-                payload.next = (
-                    continuation_fn(payload) if continuation_fn is not None else ""
-                ) or payload.next
-                refresh_passage_warning(clear=True)
-                _bound_warnings(warnings)
-            elif payload.caveats:
-                payload.caveats.pop()
-            elif payload.further_reading:
-                payload.further_reading.pop()
-            elif payload.skipped_units:
-                payload.skipped_units.pop()
-            elif payload.claims:
-                payload.claims.pop()
-            elif payload.summary:
+            prev_passages = len(payload.passages)
+            if trim_one():
+                if len(payload.passages) < prev_passages:
+                    if continuation_fn is not None:
+                        payload.next = continuation_fn(payload) or payload.next
+                    refresh_passage_warning(clear=True)
+                    _bound_warnings(warnings)
+                continue
+            if payload.summary:
                 payload.summary = ""
             elif warnings:
                 warnings.pop()

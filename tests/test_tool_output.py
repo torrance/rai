@@ -225,3 +225,29 @@ def test_clamp_bytes_respects_limit_and_oversized_suffix():
     assert clamp_bytes("a" * 20, 10, " [...]") == "a" * 4 + " [...]"
     assert len(clamp_bytes("a" * 20, 5, "long-suffix").encode()) <= 5
     assert len(clamp_bytes("漢" * 20, 10).encode("utf-8")) <= 10
+
+
+def test_bound_json_lists_and_bound_tool_payload():
+    from rai.output import bound_json_lists, bound_tool_payload, payload_bytes
+    from rai.provenance import candidate_provenance
+
+    data = {"a": ["x" * 200 for _ in range(10)], "b": ["y" * 200 for _ in range(5)]}
+    omitted = bound_json_lists(data, ("a", "b"), budget_bytes=1_200)
+    assert omitted["a"] > 0
+    assert payload_bytes(data) <= 1_200
+
+    prov = candidate_provenance()
+    wrapped = {"items": ["z" * 200 for _ in range(8)], "text": "t" * 5_000}
+    omitted2 = bound_tool_payload(
+        wrapped,
+        budget_bytes=2_000,
+        list_keys=("items",),
+        text_keys=("text",),
+        text_hint="narrow",
+        provenance=prov,
+        sample_warnings=("note",),
+    )
+    assert omitted2 == {"items": 8}
+    assert wrapped["items"] == []
+    assert "truncated" in wrapped["text"]
+    assert payload_bytes(wrapped, provenance=prov, warnings=("note",)) <= 2_000

@@ -33,8 +33,11 @@ from .memory import (
 from .output import (
     MAX_TOOL_OUTPUT_BYTES,
     MAX_TOOL_OUTPUT_TOKENS,
+    bound_json_lists,
+    bound_tool_payload,
     clip_tool_text,
     next_call,
+    payload_bytes,
 )
 from .provenance import ToolResult, candidate_provenance
 from .references import MATCH_SCORE, author_surnames, fold, title_score
@@ -958,41 +961,27 @@ def _bound_candidate_result(
 ) -> dict[str, Any]:
     """Keep a candidate view inside the tool budget, trimming whole sections."""
     budget = max_bytes - 2_000
-
-    def size() -> int:
-        return len(json.dumps(result, ensure_ascii=False).encode("utf-8"))
-
-    if size() <= budget:
+    if payload_bytes(result) <= budget:
         return result
-    for key in ("table_of_contents", "attempts", "headings"):
-        items = list(result.get(key) or [])
-        original = len(items)
-        while items and size() > budget:
-            items.pop()
-            result[key] = items
-        if key == "table_of_contents" and len(items) < original:
-            result["table_of_contents_truncated"] = True
-    for key in (
-        "text",
-        "opening_section",
-        "closing_section",
-        "abstract",
-        "heading",
-        "error",
-        "url",
-        "full_text_source",
-    ):
-        value = str(result.get(key) or "")
-        if not value or size() <= budget:
-            continue
-        overflow = size() - budget + 500
-        limit = max(512, len(value.encode("utf-8")) - overflow)
-        result[key], _omitted = clip_tool_text(
-            value,
-            limit_bytes=limit,
-            hint="Ask for a section by heading to read a smaller part.",
-        )
-    if size() > budget and isinstance(result.get("metadata"), dict):
+    omitted = bound_tool_payload(
+        result,
+        budget_bytes=budget,
+        list_keys=("table_of_contents", "attempts", "headings"),
+        text_keys=(
+            "text",
+            "opening_section",
+            "closing_section",
+            "abstract",
+            "heading",
+            "error",
+            "url",
+            "full_text_source",
+        ),
+        text_hint="Ask for a section by heading to read a smaller part.",
+    )
+    if omitted.get("table_of_contents"):
+        result["table_of_contents_truncated"] = True
+    if payload_bytes(result) > budget and isinstance(result.get("metadata"), dict):
         result["metadata"] = {
             "title": str(result["metadata"].get("title") or "")[:2_000]
         }
@@ -1948,24 +1937,7 @@ def _bound_trace_payload(data: dict[str, Any], warnings: list[str]) -> dict[str,
         "local_backward",
         "unmatched_with_doi",
     )
-    original = {key: len(data.get(key) or []) for key in list_keys}
-
-    def size() -> int:
-        return len(json.dumps(data, ensure_ascii=False).encode("utf-8"))
-
-    if size() <= budget:
-        return data
-    for key in list_keys:
-        items = list(data.get(key) or [])
-        while items and size() > budget:
-            items.pop()
-            data[key] = items
-        data[key] = items
-    omitted = {
-        key: total - len(data.get(key) or [])
-        for key, total in original.items()
-        if total > len(data.get(key) or [])
-    }
+    omitted = bound_json_lists(data, list_keys, budget_bytes=budget)
     if omitted:
         data["truncated"] = True
         data["omitted"] = omitted
