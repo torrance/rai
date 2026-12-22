@@ -20,6 +20,13 @@ from . import candidates as cand
 from .chunk import make_units, marked_text
 from .config import Project, estimate_tokens
 from .llm import chat_json, load_prompt, map_model_calls
+from .locate import (
+    _location_error,
+    locate,
+    read_from_match,
+    resolve_location,
+)
+from .locate import read_location as _read_location
 from .memory import CommitmentsStore
 from .output import (
     MAX_TOOL_OUTPUT_BYTES,
@@ -39,14 +46,7 @@ from .provenance import (
     pipeline_summary_provenance,
     render_xml_block,
 )
-from .search import (
-    _location_error,
-    locate,
-    read_from_match,
-    resolve_location,
-    search,
-)
-from .search import read_location as _read_location
+from .search import search
 from .store import Store, is_metadata_only, loc_label, read_unavailable_message
 from .verify import verify_quote
 

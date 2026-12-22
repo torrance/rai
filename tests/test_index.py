@@ -4,19 +4,18 @@ import numpy as np
 import pytest
 
 from rai.ingest import ingest_local, reembed_library
-from rai.memory import CommitmentsStore
-from rai.notes import read_notes
-from rai.output import AGENT_MAX_BYTES, MAX_TOOL_OUTPUT_BYTES, tool_result_bytes
-from rai.provenance import ToolResult, primary_excerpt_provenance
-from rai.search import (
+from rai.locate import (
     locate,
     outline,
     read_location,
     resolve_location,
     resolve_location_parts,
-    search,
-    search_with_status,
 )
+from rai.memory import CommitmentsStore
+from rai.notes import read_notes
+from rai.output import AGENT_MAX_BYTES, MAX_TOOL_OUTPUT_BYTES, tool_result_bytes
+from rai.provenance import ToolResult, primary_excerpt_provenance
+from rai.search import search, search_with_status
 from rai.status import embedding_problem
 from rai.store import Store
 from rai.verify import verify_quote
@@ -1104,7 +1103,7 @@ def test_key_change_in_zotero_moves_card_and_note(project, fake_ollama):
 
 
 def test_heading_path_sections_are_canonical_and_report_coverage(project):
-    from rai.search import locate
+    from rai.locate import locate
     from rai.store import loc_label
 
     store = Store(project)
@@ -1182,7 +1181,7 @@ def _chaptered_source(store, rows, *, key="chaptered"):
 
 def test_bare_paragraph_is_rejected_on_chaptered_source_and_markers_resolve(project):
     from rai.chunk import marked_text
-    from rai.search import locate
+    from rai.locate import locate
 
     store = Store(project)
     source_id = _chaptered_source(
@@ -1235,7 +1234,7 @@ def test_repeated_heading_path_is_not_merged_into_first_span(project):
             (3, "paragraph", "Intro", "Second intro.", 1, 4),
         ],
     )
-    from rai.search import _source_sections
+    from rai.locate import _source_sections
 
     sections = _source_sections(store, source_id)
     intros = [s for s in sections if s.path == "Intro"]
@@ -1417,7 +1416,7 @@ def test_same_path_runs_split_at_chapter_boundaries_and_parent_scope(project):
         ],
         key="adjacent-paths",
     )
-    from rai.search import _source_sections
+    from rai.locate import _source_sections
 
     sections = _source_sections(store, adjacent)
     assert [(s.first_seq, s.last_seq) for s in sections] == [(0, 0), (1, 1)]
@@ -1627,7 +1626,7 @@ def test_truncation_notice_formats_seq_and_unresumable_reads(project):
 
 
 def test_read_location_internal_token_budget_is_not_clamped(project, monkeypatch):
-    from rai import search as search_module
+    from rai import locate as locate_module
 
     store = Store(project)
     source_id = _chaptered_source(
@@ -1639,7 +1638,7 @@ def test_read_location_internal_token_budget_is_not_clamped(project, monkeypatch
         seen["tokens"] = max_tokens
         return "x", blocks[:1], False, None, False
 
-    monkeypatch.setattr(search_module, "_format_blocks", fake_format)
+    monkeypatch.setattr(locate_module, "_format_blocks", fake_format)
     read_location(store, source_id, "Chapter 1", radius=0, max_tokens=40_000)
     assert seen["tokens"] == 40_000
     store.close()
@@ -1979,7 +1978,7 @@ def test_section_directive_paragraph_range_does_not_widen_to_whole_chapter(proje
 
 
 def test_clip_consumed_uses_formatter_flag_not_literal_marker_text(project):
-    from rai.search import read_from_match
+    from rai.locate import read_from_match
 
     store = Store(project)
     marker_text = "Literal \n\n[... truncated: fake] text"
@@ -2023,7 +2022,7 @@ def test_clip_consumed_uses_formatter_flag_not_literal_marker_text(project):
 
 
 def test_word_chapter_numbers_over_ninety_nine(project):
-    from rai.search import _leading_chapter_number
+    from rai.locate import _leading_chapter_number
 
     assert _leading_chapter_number("Chapter One Hundred And One") == 101
     assert _leading_chapter_number("Chapter One Hundred-and-One") == 101

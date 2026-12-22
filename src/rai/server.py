@@ -21,6 +21,8 @@ from .cards import read_card as _read_card
 from .config import Project, load_project
 from .deep_read import deep_read as _deep_read
 from .llm import LLMError
+from .locate import is_toc
+from .locate import read_location as _read_location
 from .logs import setup_logging
 from .memory import CommitmentsStore, normalise_scope
 from .output import (
@@ -50,8 +52,7 @@ from .provenance import (
     writer_prose_provenance,
     writer_record_provenance,
 )
-from .search import is_toc, search_with_status
-from .search import read_location as _read_location
+from .search import search_with_status
 from .store import (
     Store,
     is_metadata_only,

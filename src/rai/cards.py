@@ -42,6 +42,7 @@ from .llm import (
     map_model_calls,
     prompt_current,
 )
+from .locate import resolve_location, resolve_location_parts
 from .progress import (
     plural,
 )
@@ -63,7 +64,6 @@ from .provenance import (
     primary_excerpt_provenance,
     render_xml_block,
 )
-from .search import resolve_location, resolve_location_parts
 from .store import (
     Store,
     authors_list,

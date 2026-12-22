@@ -468,7 +468,7 @@ def _annotation_rows(
     deletes its annotations with it, so a changed file is always resolved afresh.
     """
     known = known or {}
-    from .search import resolve_location
+    from .locate import resolve_location
     from .verify import verify_quote
 
     rows: list[dict[str, Any]] = []

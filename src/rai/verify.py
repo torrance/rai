@@ -8,7 +8,7 @@ from typing import Any
 
 from rapidfuzz import fuzz
 
-from .search import resolve_location, widen
+from .locate import resolve_location, widen
 from .store import Store, citation, loc_label
 
 NEAR_THRESHOLD = 95.0

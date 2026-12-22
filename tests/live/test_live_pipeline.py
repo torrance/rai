@@ -8,7 +8,8 @@ from rai import cards, corpus_map, manuscript
 from rai.brief import build_brief
 from rai.check import check_quotes
 from rai.ingest import ingest_local
-from rai.search import read_location, search
+from rai.locate import read_location
+from rai.search import search
 from rai.store import Store
 from rai.verify import verify_quote
 
