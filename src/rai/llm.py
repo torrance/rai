@@ -7,6 +7,7 @@ deadlines and JSON handling. Embeddings are handled separately by ``embed.py``.
 
 from __future__ import annotations
 
+import atexit
 import hashlib
 import json
 import logging
@@ -40,6 +41,21 @@ CHAT_TIMEOUT = httpx.Timeout(CHAT_READ_TIMEOUT, connect=10)
 CHAT_DEADLINE = 900.0  # seconds for one _post, all attempts included
 _NO_SCHEMA: set[str] = set()
 _NO_SCHEMA_LOCK = threading.Lock()
+_REAL_HTTPX_CLIENT = httpx.Client
+_CLIENT_LOCK = threading.Lock()
+_CHAT_CLIENT_STATE: tuple[Any, Any] | None = None
+
+
+def _chat_client() -> httpx.Client:
+    global _CHAT_CLIENT_STATE
+    with _CLIENT_LOCK:
+        cls = httpx.Client
+        if _CHAT_CLIENT_STATE is None or _CHAT_CLIENT_STATE[0] is not cls:
+            instance = cls(timeout=CHAT_TIMEOUT)
+            _CHAT_CLIENT_STATE = (cls, instance)
+            if cls is _REAL_HTTPX_CLIENT and isinstance(instance, _REAL_HTTPX_CLIENT):
+                atexit.register(instance.close)
+        return _CHAT_CLIENT_STATE[1]
 
 
 class LLMError(RuntimeError):
@@ -175,8 +191,7 @@ def _post(project: Project, payload: dict[str, Any], stage: str) -> httpx.Respon
     for attempt in range(MAX_ATTEMPTS):
         started = time.monotonic()
         try:
-            with httpx.Client(timeout=CHAT_TIMEOUT) as client:
-                response = client.post(url, json=payload, headers=headers)
+            response = _chat_client().post(url, json=payload, headers=headers)
         except httpx.HTTPError as exc:
             retryable = not isinstance(exc, httpx.ReadTimeout)
             if retryable:

@@ -12,9 +12,11 @@ OpenCode and may name any provider OpenCode can reach.
 
 from __future__ import annotations
 
+import atexit
 import difflib
 import hashlib
 import os
+import threading
 from collections.abc import Sequence
 from typing import Any
 
@@ -43,6 +45,27 @@ MODEL_LIST_TIMEOUT = httpx.Timeout(connect=10, read=15, write=10, pool=10)
 # cold model.
 EMBED_BULK_TIMEOUT = httpx.Timeout(connect=10, read=600, write=60, pool=10)
 EMBED_INTERACTIVE_TIMEOUT = httpx.Timeout(connect=5, read=90, write=30, pool=5)
+
+_REAL_HTTPX_CLIENT = httpx.Client
+_EMBED_CLIENT_LOCK = threading.Lock()
+_EMBED_CLIENT_CLS: Any = None
+_EMBED_CLIENTS: dict[bool, Any] = {}
+
+
+def _embed_client(interactive: bool) -> httpx.Client:
+    global _EMBED_CLIENT_CLS
+    with _EMBED_CLIENT_LOCK:
+        cls = httpx.Client
+        if _EMBED_CLIENT_CLS is not cls:
+            _EMBED_CLIENTS.clear()
+            _EMBED_CLIENT_CLS = cls
+        if interactive not in _EMBED_CLIENTS:
+            timeout = EMBED_INTERACTIVE_TIMEOUT if interactive else EMBED_BULK_TIMEOUT
+            client = cls(timeout=timeout)
+            _EMBED_CLIENTS[interactive] = client
+            if cls is _REAL_HTTPX_CLIENT and isinstance(client, _REAL_HTTPX_CLIENT):
+                atexit.register(client.close)
+        return _EMBED_CLIENTS[interactive]
 
 
 class ProviderError(RuntimeError):
@@ -296,14 +319,12 @@ class OllamaProvider(Provider):
         *,
         interactive: bool = False,
     ) -> list[list[float]]:
-        timeout = EMBED_INTERACTIVE_TIMEOUT if interactive else EMBED_BULK_TIMEOUT
         host = ollama_host(project)
         try:
-            with httpx.Client(timeout=timeout) as client:
-                response = client.post(
-                    f"{host}/api/embed",
-                    json={"model": ref.model, "input": list(texts)},
-                )
+            response = _embed_client(interactive).post(
+                f"{host}/api/embed",
+                json={"model": ref.model, "input": list(texts)},
+            )
             response.raise_for_status()
             data = response.json()
         except httpx.HTTPError as exc:

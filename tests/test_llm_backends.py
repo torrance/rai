@@ -1027,3 +1027,57 @@ def test_chat_json_surfaces_finish_reason_length_truncation(
     msg = str(exc_info.value)
     assert "finish_reason='length'" in msg
     assert "output token limit" in msg
+
+
+def test_llm_post_reuses_chat_client_instance(project, monkeypatch):
+    project.models.reading = "opencode-go/model"
+    monkeypatch.setenv("OPENCODE_API_KEY", "test-key")
+    inits: list[httpx.Timeout | None] = []
+    posts = 0
+
+    class Client:
+        def __init__(self, timeout=None, **kwargs):
+            inits.append(timeout)
+
+        def post(self, url, json=None, headers=None):
+            nonlocal posts
+            posts += 1
+            return Response(200, {"choices": [{"message": {"content": "ok"}}]})
+
+    monkeypatch.setattr("rai.llm.httpx.Client", Client)
+    r1 = llm._post(project, {"messages": []}, "reading")
+    r2 = llm._post(project, {"messages": []}, "reading")
+    assert r1.status_code == 200 and r2.status_code == 200
+    assert posts == 2
+    assert len(inits) == 1
+    assert inits[0] == llm.CHAT_TIMEOUT
+
+
+def test_embed_texts_reuses_bulk_and_interactive_clients(project, monkeypatch):
+    from rai.providers import EMBED_BULK_TIMEOUT, EMBED_INTERACTIVE_TIMEOUT
+
+    dims = project.models.embedding_dims
+    vectors = [[1.0] * dims]
+    created: list[tuple[object, httpx.Timeout | None]] = []
+
+    class Client:
+        def __init__(self, timeout=None, **kwargs):
+            created.append((self, timeout))
+
+        def post(self, url, json=None, headers=None):
+            request = httpx.Request("POST", url)
+            body = {"embeddings": vectors}
+            return httpx.Response(200, json=body, request=request)
+
+    monkeypatch.setattr("rai.providers.httpx.Client", Client)
+    embed.embed_texts(project, ["bulk one"])
+    embed.embed_texts(project, ["bulk two"])
+    embed.embed_texts(project, ["interactive one"], interactive=True)
+    embed.embed_texts(project, ["interactive two"], interactive=True)
+
+    assert len(created) == 2
+    bulk_client, bulk_timeout = created[0]
+    interactive_client, interactive_timeout = created[1]
+    assert bulk_client is not interactive_client
+    assert bulk_timeout == EMBED_BULK_TIMEOUT
+    assert interactive_timeout == EMBED_INTERACTIVE_TIMEOUT
