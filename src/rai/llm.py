@@ -51,6 +51,12 @@ def _chat_client() -> httpx.Client:
     with _CLIENT_LOCK:
         cls = httpx.Client
         if _CHAT_CLIENT_STATE is None or _CHAT_CLIENT_STATE[0] is not cls:
+            if _CHAT_CLIENT_STATE is not None:
+                old_cls, old_instance = _CHAT_CLIENT_STATE
+                if old_cls is _REAL_HTTPX_CLIENT and isinstance(
+                    old_instance, _REAL_HTTPX_CLIENT
+                ):
+                    old_instance.close()
             instance = cls(timeout=CHAT_TIMEOUT)
             _CHAT_CLIENT_STATE = (cls, instance)
             if cls is _REAL_HTTPX_CLIENT and isinstance(instance, _REAL_HTTPX_CLIENT):

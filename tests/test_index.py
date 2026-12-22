@@ -2290,6 +2290,9 @@ def test_source_sections_cache_and_invalidation(project):
         assert first is second
         assert len(first) == 1
 
+        store.record_note("cards/x.json", "card", {}, "m", "1")
+        assert _source_sections(store, source_id) is first
+
         store.conn.execute(
             "INSERT INTO blocks(source_id, seq, kind, heading_path, text, "
             "chapter, para) "

@@ -57,6 +57,10 @@ def _embed_client(interactive: bool) -> httpx.Client:
     with _EMBED_CLIENT_LOCK:
         cls = httpx.Client
         if _EMBED_CLIENT_CLS is not cls:
+            if _EMBED_CLIENT_CLS is _REAL_HTTPX_CLIENT:
+                for old_client in _EMBED_CLIENTS.values():
+                    if isinstance(old_client, _REAL_HTTPX_CLIENT):
+                        old_client.close()
             _EMBED_CLIENTS.clear()
             _EMBED_CLIENT_CLS = cls
         if interactive not in _EMBED_CLIENTS:

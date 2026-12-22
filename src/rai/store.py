@@ -259,7 +259,6 @@ class Store:
         self.set_meta("embed_dims", str(dims))
         self.set_meta("embed_doc_template", doc_template)
         self.conn.commit()
-        self._sections_cache: dict[int, tuple[tuple[int, int | None], Any]] = {}
 
     def embedding_settings_differ(
         self, prefix: str, ref: str, dims: int, doc_template: str
@@ -666,7 +665,6 @@ class Store:
             (path, kind, json.dumps(input_hashes), model, prompt_version, now()),
         )
         self.conn.commit()
-        self._sections_cache: dict[int, tuple[tuple[int, int | None], Any]] = {}
 
     def note(self, path: str) -> sqlite3.Row | None:
         return self.conn.execute("SELECT * FROM notes WHERE path=?", (path,)).fetchone()
