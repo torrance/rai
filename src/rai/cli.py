@@ -1076,9 +1076,6 @@ def refresh(
     if built_notes:
         build_project_notes(project, store, built_notes, say=say)
     corpus_inputs_present = bool(map_hashes(project, store))
-    corpus_missing = (
-        corpus_inputs_present and not (project.corpus_dir / "map.json").exists()
-    )
     store.close()
     say.section("Rendering the reading list...")
     render_reading_list(project)
@@ -1102,17 +1099,12 @@ def refresh(
     # Defer the corpus map only when its sole reason is the summarising
     # model change and no cards/notes were rebuilt in this pass; rebuilt
     # inputs build it even when post-pass reasons are empty, and an
-    # absent map (with card inputs) always builds.
+    # absent map (with card inputs) reports "no corpus map yet".
     rebuilt_inputs = bool(stale or built_notes)
-    if (
-        snapshot.corpus_map_stale
-        or (rebuilt_inputs and corpus_inputs_present)
-        or corpus_missing
-    ):
+    if snapshot.corpus_map_stale or (rebuilt_inputs and corpus_inputs_present):
         if (
             defer
             and not rebuilt_inputs
-            and not corpus_missing
             and snapshot.stale_reasons.get("corpus map")
             == [CORPUS_MAP_MODEL_CHANGED_REASON]
         ):

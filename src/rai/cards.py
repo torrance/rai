@@ -1625,14 +1625,12 @@ def stale_card_details(project: Project, store: Store) -> list[tuple[Any, list[s
         if not has_card(source):
             continue
         json_file = card_json_path(project, source["cite_key"])
+        if not json_file.exists():
+            out.append((source, ["no card yet"]))
+            continue
         note = store.note(project.rel(json_file))
         if note is None:
-            out.append(
-                (
-                    source,
-                    ["no card build record" if json_file.exists() else "no card yet"],
-                )
-            )
+            out.append((source, ["no card build record"]))
             continue
         hashes = read_input_hashes(note)
         reasons = []

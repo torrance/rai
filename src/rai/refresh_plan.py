@@ -125,15 +125,8 @@ def compute_refresh_plan(
             plan.summarising_calls += 1 if has_questions else 0
         rebuilt_inputs = bool(plan.cards or plan.project_notes)
         corpus_reasons = corpus_map_stale_reasons(project, store)
-        # An absent corpus map rebuilds even if a surviving build record
-        # makes its reasons exactly [model changed].
         corpus_inputs_present = bool(map_hashes(project, store))
-        corpus_absent = (
-            corpus_inputs_present and not (project.corpus_dir / "map.json").exists()
-        )
-        if corpus_absent:
-            plan.corpus_map = ["no corpus map yet"]
-        elif (
+        if (
             changed_only
             and corpus_reasons == [CORPUS_MAP_MODEL_CHANGED_REASON]
             and not rebuilt_inputs

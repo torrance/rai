@@ -200,8 +200,10 @@ def corpus_map_stale_reasons(project: Project, store: Store) -> list[str]:
     current = map_hashes(project, store)
     if not current:
         return []
+    if not path.exists():
+        return ["no corpus map yet"]
     if note is None:
-        return ["no corpus map build record" if path.exists() else "no corpus map yet"]
+        return ["no corpus map build record"]
     recorded = read_input_hashes(note)
     reasons: list[str] = []
     if recorded != current:

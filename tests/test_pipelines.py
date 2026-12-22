@@ -2469,3 +2469,18 @@ def test_corpus_map_theme_cache_invalidates_when_project_note_changes(
     )
     corpus_map.build_map(project, say=lambda _: None)
     assert theme_calls == 2
+
+
+def test_missing_card_and_corpus_map_files_are_reported_even_with_notes_rows(built):
+    from rai import corpus_map
+
+    card_json = cards.card_json_path(built.project, "writer2024")
+    map_json = built.project.corpus_dir / "map.json"
+    map_json.unlink()
+    assert corpus_map.corpus_map_stale_reasons(built.project, built.store) == [
+        "no corpus map yet"
+    ]
+    card_json.unlink()
+    assert cards.stale_card_details(built.project, built.store) == [
+        (built.store.source("writer2024"), ["no card yet"])
+    ]
