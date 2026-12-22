@@ -402,7 +402,7 @@ def _gather_library_context(
                 "truncated": hit_truncated or hit_failed > 0,
             }
     if not excerpts:
-        head, head_meta = read_context("seq:1", radius=8, max_tokens=10000)
+        head, head_meta = read_context("seq:0", radius=8, max_tokens=10000)
         if "error" not in head and head.get("text"):
             excerpts.append(f"[Opening passage]\n{head['text']}")
             if head_meta is not None:

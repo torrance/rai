@@ -2811,3 +2811,38 @@ def test_deep_read_units_rejects_quote_from_another_unit(project, monkeypatch):
         assert any("not found in the requested range" in w for w in res.warnings)
     finally:
         store.close()
+
+
+def test_deep_read_single_block_source_opens_at_seq_zero(
+    project, fake_ollama, monkeypatch
+):
+    note = project.sources_local_dir / "tiny.md"
+    note.write_text("A single concise paragraph about autonomy.", encoding="utf-8")
+    (project.sources_local_dir / "tiny.md.yaml").write_text(
+        "title: Tiny\nauthors: [A. Author]\nyear: 2025\ncite_key: tiny2025\n",
+        encoding="utf-8",
+    )
+    ingest_local(project, say=lambda _: None)
+
+    monkeypatch.setattr(dr, "search", lambda *a, **k: [])
+    monkeypatch.setattr(
+        dr,
+        "chat_json",
+        lambda *a, **k: {
+            "summary": "Short note on autonomy.",
+            "claims": [],
+            "passages": [
+                {
+                    "location": "para 1",
+                    "quote": "A single concise paragraph about autonomy.",
+                    "relevance": "Only block in the source.",
+                }
+            ],
+            "caveats": [],
+            "further_reading": [],
+        },
+    )
+    res = dr.deep_read(project, target="tiny2025", question="What does it say?")
+    assert res.data.coverage["mode"] == "opening"
+    assert len(res.data.passages) == 1
+    assert "autonomy" in res.data.passages[0].quote
