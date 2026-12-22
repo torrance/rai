@@ -872,7 +872,7 @@ def _digest_reading(
                     verified=True,
                     match_note=status,
                     block_seq=vq.get("block_seq"),
-                    block_end_seq=vq.get("block_end_seq"),
+                    block_end_seq=vq.get("end_block_seq"),
                 )
             )
         elif restrict_span is not None:
@@ -1230,8 +1230,15 @@ def _deep_read_units(
     for item, raw in readings:
         unit = item["unit"]
         evidence_parts = tuple(str(block["text"]) for block in unit["blocks"])
+        seqs = [int(block["seq"]) for block in unit["blocks"]]
+        restrict_span: tuple[int, int] | None = (min(seqs), max(seqs)) if seqs else None
         got_passages, got_claims = _digest_reading(
-            store, source, raw, warnings, evidence_parts=evidence_parts
+            store,
+            source,
+            raw,
+            warnings,
+            evidence_parts=evidence_parts,
+            restrict_span=restrict_span,
         )
         passages += got_passages
         if not passage_only:

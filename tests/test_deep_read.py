@@ -2691,3 +2691,123 @@ def test_clipped_first_block_library_read_keeps_cross_block_quote(project, monke
         "",
     ]
     store.close()
+
+
+def test_digest_reading_populates_block_end_seq_for_multiblock_quote(
+    project, monkeypatch
+):
+    store = Store(project)
+    try:
+        cur = store.conn.execute(
+            "INSERT INTO sources(key, title, cite_key) VALUES('local:mb', 'MB', 'mb')"
+        )
+        sid = cur.lastrowid
+        store.conn.executemany(
+            "INSERT INTO blocks(source_id, seq, kind, heading_path, text, page_index, "
+            "para) VALUES(?,?,?,?,?,?,?)",
+            [
+                (sid, 0, "paragraph", "Chapter 1", "First sentence starts here.", 1, 1),
+                (sid, 1, "paragraph", "Chapter 1", "Second sentence ends here.", 1, 2),
+                (sid, 2, "paragraph", "Chapter 1", "Third paragraph follows.", 1, 3),
+            ],
+        )
+        store.conn.commit()
+        monkeypatch.setattr(
+            dr,
+            "chat_json",
+            lambda *a, **k: {
+                "passages": [
+                    {
+                        "location": "Chapter 1",
+                        "quote": (
+                            "First sentence starts here. Second sentence ends here."
+                        ),
+                        "relevance": "spans two blocks",
+                    },
+                    {
+                        "location": "Chapter 1",
+                        "quote": "Third paragraph follows.",
+                        "relevance": "next block",
+                    },
+                ],
+                "caveats": [],
+                "further_reading": [],
+            },
+        )
+        res = dr.deep_read(
+            project,
+            target="mb",
+            location_or_section="Chapter 1",
+            question="q",
+            passage_only=True,
+            max_passages=1,
+        )
+        assert len(res.data.passages) == 1
+        assert res.data.passages[0].block_seq == 0
+        assert res.data.passages[0].block_end_seq == 1
+        assert res.data.next is not None
+        assert "location_or_section='para 3'" in res.data.next
+    finally:
+        store.close()
+
+
+def test_deep_read_units_rejects_quote_from_another_unit(project, monkeypatch):
+    store = Store(project)
+    try:
+        cur = store.conn.execute(
+            "INSERT INTO sources(key, title, cite_key) "
+            "VALUES('local:units', 'Units', 'units')"
+        )
+        sid = cur.lastrowid
+        store.conn.executemany(
+            "INSERT INTO blocks(source_id, seq, kind, heading_path, text, page_index, "
+            "para) VALUES(?,?,?,?,?,?,?)",
+            [
+                (sid, 0, "paragraph", "Chapter 1", "Alpha inside unit one.", 1, 1),
+                (sid, 1, "paragraph", "Chapter 2", "Omega outside unit one.", 2, 1),
+            ],
+        )
+        store.conn.commit()
+        source = store.source("units")
+        unit_blocks = store.blocks(sid, 0, 0)
+        chosen = [
+            {
+                "n": 0,
+                "unit": {
+                    "title": "Chapter 1",
+                    "loc_label": "p. 1",
+                    "first_block": 0,
+                    "last_block": 0,
+                    "blocks": unit_blocks,
+                },
+            }
+        ]
+        monkeypatch.setattr(
+            dr,
+            "chat_json",
+            lambda *a, **k: {
+                "summary": "s",
+                "claims": [],
+                "passages": [
+                    {
+                        "location": "p. 1",
+                        "quote": "Alpha inside unit one.",
+                        "relevance": "in unit",
+                    },
+                    {
+                        "location": "p. 2",
+                        "quote": "Omega outside unit one.",
+                        "relevance": "from unit two",
+                    },
+                ],
+                "caveats": [],
+                "further_reading": [],
+            },
+        )
+        res = dr._deep_read_units(
+            project, store, source, "units", "q", chosen, [], total=2, warnings=[]
+        )
+        assert [p.quote for p in res.data.passages] == ["Alpha inside unit one."]
+        assert any("not found in the requested range" in w for w in res.warnings)
+    finally:
+        store.close()
