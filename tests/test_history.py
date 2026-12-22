@@ -1845,16 +1845,18 @@ def test_reembed_reports_history_embedding_failures(project, monkeypatch):
         "sync_history_index",
         lambda *args, **kwargs: {"warning": "index warning"},
     )
-    monkeypatch.setattr(
-        history_index,
-        "_embed_history",
-        lambda *args, **kwargs: (0, 0, ["embedding down"]),
-    )
+
+    def fail_embed(*args, **kwargs):
+        raise RuntimeError("embedding down")
+
+    monkeypatch.setattr(history_index, "_embed_all_rows", fail_embed)
     said: list[str] = []
 
     result = reembed(project, say=said.append)
 
-    assert result["warnings"] == ["index warning", "embedding down"]
+    assert len(result["warnings"]) == 2
+    assert result["warnings"][0] == "index warning"
+    assert "embedding down" in result["warnings"][1]
     assert any("Re-embedded 0 history turn parts" in line for line in said)
     assert any("history embeddings failed" in line for line in said)
     assert result["history_turns"] == 0 and result["history_digests"] == 0
@@ -2079,3 +2081,75 @@ def test_records_made_non_json_requires_word_boundaries():
         )
     ]
     assert records_made(turns) == [{"id": "D4", "turn": "T1"}]
+
+
+def test_reembed_history_keeps_existing_vectors_when_embedding_fails(
+    project, fake_ollama, monkeypatch
+):
+    from rai.store import Store
+
+    created = datetime(2026, 1, 1, 9, tzinfo=UTC)
+    data = export(user("An idea worth preserving.", ms(created)), sid="ses_keep")
+    fake_open_code(
+        monkeypatch, [session("ses_keep", created, created)], {"ses_keep": data}
+    )
+    ingest_sessions(project)
+    store = Store(project)
+    try:
+        history_index.sync_history_index(project, store, embed=True)
+        before_blob = store.conn.execute(
+            "SELECT embedding FROM history_turns WHERE speaker != 'tool' LIMIT 1"
+        ).fetchone()[0]
+        assert before_blob is not None
+        before_meta = (
+            store.get_meta("hist_embed_ref"),
+            store.get_meta("hist_embed_dims"),
+            store.get_meta("hist_embed_doc_template"),
+        )
+    finally:
+        store.close()
+
+    def boom(proj, texts):
+        raise RuntimeError("ollama offline")
+
+    project.models.embedding = "ollama/new-model"
+    project.models.embedding_dims = 8
+    monkeypatch.setattr("rai.embed.embed_texts", boom)
+
+    result = history_index.reembed_history(project)
+    assert result["history_turns"] == 0
+    assert result["history_digests"] == 0
+    assert any("ollama offline" in w for w in result["warnings"])
+
+    store = Store(project)
+    try:
+        after_blob = store.conn.execute(
+            "SELECT embedding FROM history_turns WHERE speaker != 'tool' LIMIT 1"
+        ).fetchone()[0]
+        assert after_blob == before_blob
+        assert (
+            store.get_meta("hist_embed_ref"),
+            store.get_meta("hist_embed_dims"),
+            store.get_meta("hist_embed_doc_template"),
+        ) == before_meta
+    finally:
+        store.close()
+
+
+def test_reembed_history_on_empty_index_updates_metadata(project):
+    from rai.store import Store
+
+    project.models.embedding = "ollama/empty-model"
+    project.models.embedding_dims = 12
+    project.models.document_template = "doc: {text}"
+
+    result = history_index.reembed_history(project)
+    assert result == {"history_turns": 0, "history_digests": 0, "warnings": []}
+
+    store = Store(project)
+    try:
+        assert store.get_meta("hist_embed_ref") == "ollama/empty-model"
+        assert store.get_meta("hist_embed_dims") == "12"
+        assert store.get_meta("hist_embed_doc_template") == "doc: {text}"
+    finally:
+        store.close()

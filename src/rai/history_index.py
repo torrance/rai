@@ -140,12 +140,13 @@ def _embedding_mismatch(store: Store, project: Project) -> str:
     )
 
 
-def _set_history_meta(store: Store, project: Project) -> None:
+def _set_history_meta(store: Store, project: Project, *, commit: bool = True) -> None:
     parsed = parse_ref(project.models.embedding, field="[models] embedding")
     store.set_meta("hist_embed_ref", str(parsed))
     store.set_meta("hist_embed_dims", str(project.models.embedding_dims))
     store.set_meta("hist_embed_doc_template", project.models.document_template)
-    store.conn.commit()
+    if commit:
+        store.conn.commit()
 
 
 def _reset_vectors(project: Project, store: Store) -> None:
@@ -412,6 +413,28 @@ def sync_history_index(
             active.close()
 
 
+def _embed_all_rows(
+    project: Project, rows: list[sqlite3.Row]
+) -> list[tuple[int, bytes]]:
+    from .embed import embed_texts
+
+    vectors: list[tuple[int, bytes]] = []
+    for start in range(0, len(rows), EMBED_BATCH):
+        batch = rows[start : start + EMBED_BATCH]
+        matrix = embed_texts(project, [row["text"] for row in batch])
+        if len(matrix) != len(batch):
+            raise ValueError(f"got {len(matrix)} vectors for {len(batch)} texts")
+        for row, vector in zip(batch, matrix, strict=True):
+            arr = np.asarray(vector, dtype=np.float32)
+            if arr.shape != (project.models.embedding_dims,):
+                raise ValueError(
+                    f"got vector of shape {arr.shape}, "
+                    f"expected ({project.models.embedding_dims},)"
+                )
+            vectors.append((int(row["rowid"]), arr.tobytes()))
+    return vectors
+
+
 def reembed_history(project: Project) -> dict[str, Any]:
     """Drop and rebuild all history vectors; return counts and warnings."""
     warnings: list[str] = []
@@ -420,17 +443,51 @@ def reembed_history(project: Project) -> dict[str, Any]:
         sync = sync_history_index(project, store, embed=False)
         if sync.get("warning"):
             warnings.append(str(sync["warning"]))
-        _reset_vectors(project, store)
-        store.conn.commit()
-        turns, digests, embed_warnings = _embed_history(project, store)
-        warnings.extend(embed_warnings)
+        turn_rows = store.conn.execute(
+            "SELECT rowid, text FROM history_turns "
+            "WHERE speaker != 'tool' ORDER BY rowid"
+        ).fetchall()
+        digest_rows = store.conn.execute(
+            "SELECT rowid, text FROM history_digest_rows ORDER BY rowid"
+        ).fetchall()
+        try:
+            parse_ref(project.models.embedding, field="[models] embedding")
+            turn_vectors = _embed_all_rows(project, turn_rows)
+            digest_vectors = _embed_all_rows(project, digest_rows)
+        except Exception as exc:  # noqa: BLE001 - keyword search must survive
+            warnings.append(
+                f"History vectors could not be rebuilt ({exc}); existing "
+                "vectors were kept unchanged."
+            )
+            return {
+                "history_turns": 0,
+                "history_digests": 0,
+                "warnings": warnings,
+            }
+        with store.conn:
+            _reset_vectors(project, store)
+            for table, vec_table, vectors in (
+                ("history_turns", "history_turns_vec", turn_vectors),
+                ("history_digest_rows", "history_digest_vec", digest_vectors),
+            ):
+                for rowid, blob in vectors:
+                    store.conn.execute(
+                        f"UPDATE {table} SET embedding=? WHERE rowid=?",
+                        (blob, rowid),
+                    )
+                    if store.has_vec:
+                        store.conn.execute(
+                            f"INSERT INTO {vec_table}(rowid, embedding) VALUES(?, ?)",
+                            (rowid, blob),
+                        )
+            _set_history_meta(store, project, commit=False)
+        return {
+            "history_turns": len(turn_vectors),
+            "history_digests": len(digest_vectors),
+            "warnings": warnings,
+        }
     finally:
         store.close()
-    return {
-        "history_turns": turns,
-        "history_digests": digests,
-        "warnings": warnings,
-    }
 
 
 def _filters(
