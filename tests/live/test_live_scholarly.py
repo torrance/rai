@@ -5,7 +5,7 @@ from __future__ import annotations
 import httpx
 import pytest
 
-from rai import candidates
+from rai import candidates, scholarly_api
 
 from .conftest import need_env
 
@@ -19,19 +19,19 @@ def test_openalex_key_works():
     need_env("OPENALEX_API_KEY")
     resp = httpx.get(
         "https://api.openalex.org/rate-limit",
-        headers=candidates._oa_headers(),
+        headers=scholarly_api._oa_headers(),
         timeout=30,
     )
     assert resp.status_code == 200, f"OpenAlex rejected the key: {resp.text[:200]}"
-    with candidates._client() as client:
-        work = candidates.openalex(client, DOI)
+    with scholarly_api._client() as client:
+        work = scholarly_api.openalex(client, DOI)
     assert work and "false" in work["title"].lower()
 
 
 def test_unpaywall_email_works():
     need_env("UNPAYWALL_EMAIL")
-    with candidates._client() as client:
-        urls = candidates.unpaywall(client, DOI)
+    with scholarly_api._client() as client:
+        urls = scholarly_api.unpaywall(client, DOI)
     assert urls, "Unpaywall returned no open-access locations"
 
 

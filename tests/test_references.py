@@ -6,7 +6,7 @@ import httpx
 import numpy as np
 from typer.testing import CliRunner
 
-from rai import candidates
+from rai import candidates, scholarly_api
 from rai.cli import app
 from rai.ingest import ingest_local
 from rai.memory import CommitmentsStore
@@ -303,7 +303,7 @@ def test_trace_citations_adds_the_local_graph_even_when_openalex_cannot_help(
 ):
     build(project)
     monkeypatch.setattr(
-        candidates,
+        scholarly_api,
         "_client",
         lambda: httpx.Client(
             transport=httpx.MockTransport(lambda request: httpx.Response(404))
@@ -345,7 +345,7 @@ def test_trace_citations_bounds_the_local_only_path(project, fake_ollama, monkey
     rebuild_references(project, store)
     store.close()
     monkeypatch.setattr(
-        candidates,
+        scholarly_api,
         "_client",
         lambda: httpx.Client(
             transport=httpx.MockTransport(lambda request: httpx.Response(404))
@@ -452,7 +452,7 @@ def test_trace_citations_applies_its_limit_to_the_local_lists(
     rebuild_references(project, store)
     store.close()
     monkeypatch.setattr(
-        candidates,
+        scholarly_api,
         "_client",
         lambda: httpx.Client(
             transport=httpx.MockTransport(lambda request: httpx.Response(404))

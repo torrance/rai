@@ -11,7 +11,6 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-import os
 import re
 from dataclasses import dataclass
 from datetime import date
@@ -20,6 +19,7 @@ from typing import Any
 
 import httpx
 
+from . import scholarly_api
 from .config import Project, estimate_tokens
 from .extract import extract, extract_html_string
 from .io_utils import read_json
@@ -50,8 +50,6 @@ from .refs import (
 )
 from .store import Store, authors_list, is_metadata_only, now
 
-UA = "rai/0.1 (non-fiction research harness; mailto:{email})"
-OPENALEX_BASE = "https://api.openalex.org"
 POSSIBLE_SCORE = 85
 TRACE_ABSTRACT_CHARS = 600
 MIN_CANDIDATE_HTML_WORDS = 400
@@ -657,157 +655,6 @@ def _with_cached_metadata(project: Project, entry: dict[str, Any]) -> dict[str, 
     return enriched
 
 
-def _client() -> httpx.Client:
-    email = os.environ.get("UNPAYWALL_EMAIL", "unknown@example.org")
-    return httpx.Client(
-        timeout=60,
-        follow_redirects=True,
-        headers={"User-Agent": UA.format(email=email)},
-    )
-
-
-def _oa_params(**extra: Any) -> dict[str, Any]:
-    return {k: v for k, v in extra.items() if v is not None}
-
-
-def _oa_headers() -> dict[str, str]:
-    if key := os.environ.get("OPENALEX_API_KEY"):
-        return {"Authorization": f"Bearer {key}"}
-    return {}
-
-
-def _redact_secrets(text: str) -> str:
-    redacted = re.sub(r"api_key=[^&\s'\"]+", "api_key=[REDACTED]", text)
-    if key := os.environ.get("OPENALEX_API_KEY"):
-        redacted = redacted.replace(key, "[REDACTED]")
-    return redacted
-
-
-def _abstract(inverted: dict[str, list[int]] | None) -> str:
-    if not inverted:
-        return ""
-    positions = [(i, word) for word, idx in inverted.items() for i in idx]
-    return " ".join(w for _, w in sorted(positions))
-
-
-def _oa_urls(w: dict[str, Any]) -> list[str]:
-    oa_urls = []
-    for loc in [w.get("best_oa_location") or {}, *(w.get("locations") or [])]:
-        for k in ("pdf_url", "landing_page_url"):
-            if loc.get(k) and loc.get("is_oa"):
-                oa_urls.append(loc[k])
-    top_oa = (w.get("open_access") or {}).get("oa_url")
-    if top_oa:
-        oa_urls.append(top_oa)
-    return list(dict.fromkeys(oa_urls))
-
-
-def _summarise_openalex_work(w: dict[str, Any]) -> dict[str, Any]:
-    primary = (w.get("primary_location") or {}).get("source") or {}
-    doi = normalise_doi(str(w.get("doi") or "")) if w.get("doi") else ""
-    raw_id = str(w.get("id") or "")
-    oa_id = normalise_openalex_id(raw_id) if raw_id else ""
-    oa_urls = _oa_urls(w)
-    landing = (w.get("primary_location") or {}).get("landing_page_url") or ""
-    url = (
-        f"https://doi.org/{doi}"
-        if doi
-        else (landing or (f"https://openalex.org/{oa_id}" if oa_id else ""))
-    )
-    return {
-        "openalex_id": oa_id,
-        "doi": doi,
-        "url": url,
-        "title": w.get("display_name") or w.get("title") or "",
-        "authors": [
-            a["author"]["display_name"]
-            for a in w.get("authorships", [])[:8]
-            if (a.get("author") or {}).get("display_name")
-        ],
-        "year": w.get("publication_year"),
-        "type": w.get("type", ""),
-        "venue": primary.get("display_name", ""),
-        "peer_reviewed_venue": primary.get("type") == "journal",
-        "cited_by_count": w.get("cited_by_count"),
-        "is_retracted": w.get("is_retracted", False),
-        "is_oa": (w.get("open_access") or {}).get("is_oa", False),
-        "oa_urls": oa_urls,
-        "abstract": _abstract(w.get("abstract_inverted_index")),
-    }
-
-
-def openalex(client: httpx.Client, doi: str) -> dict[str, Any] | None:
-    resp = client.get(
-        f"{OPENALEX_BASE}/works/doi:{doi}",
-        params=_oa_params(),
-        headers=_oa_headers(),
-    )
-    if resp.status_code != 200:
-        return None
-    return _summarise_openalex_work(resp.json())
-
-
-def unpaywall(client: httpx.Client, doi: str) -> list[str]:
-    email = os.environ.get("UNPAYWALL_EMAIL")
-    if not email:
-        return []
-    resp = client.get(f"https://api.unpaywall.org/v2/{doi}", params={"email": email})
-    if resp.status_code != 200:
-        return []
-    data = resp.json()
-    urls = []
-    for loc in [data.get("best_oa_location") or {}, *(data.get("oa_locations") or [])]:
-        for k in ("url_for_pdf", "url"):
-            if loc.get(k):
-                urls.append(loc[k])
-    return list(dict.fromkeys(urls))
-
-
-def _arxiv_pdf(ref: str) -> str | None:
-    m = re.search(r"arxiv\.org/(?:abs|pdf)/([\w.\-/]+?)(?:v\d+)?(?:\.pdf)?$", ref)
-    if not m:
-        m = re.search(r"10\.48550/arxiv\.([\w.\-]+)", ref, re.IGNORECASE)
-    return f"https://arxiv.org/pdf/{m.group(1)}" if m else None
-
-
-def _fetch(
-    client: httpx.Client, url: str, folder: Path
-) -> tuple[Path | None, dict[str, Any]]:
-    attempt: dict[str, Any] = {
-        "url": url,
-        "status": "",
-        "http_status": 0,
-        "detail": "",
-    }
-    try:
-        resp = client.get(url)
-    except httpx.HTTPError as exc:
-        attempt["status"] = "http_error"
-        attempt["detail"] = f"{type(exc).__name__}: {_redact_secrets(str(exc))}"
-        return None, attempt
-    attempt["http_status"] = resp.status_code
-    if resp.status_code != 200:
-        attempt["status"] = "http_error"
-        attempt["detail"] = f"HTTP {resp.status_code}"
-        return None, attempt
-    if not resp.content:
-        attempt["status"] = "empty_text"
-        attempt["detail"] = "empty response body"
-        return None, attempt
-    ctype = resp.headers.get("content-type", "")
-    if "pdf" in ctype or resp.content[:5] == b"%PDF-":
-        path = folder / "source.pdf"
-    elif "html" in ctype or "text" in ctype:
-        path = folder / "source.html"
-    else:
-        attempt["status"] = "empty_text"
-        attempt["detail"] = f"unsupported content type: {ctype or 'unknown'}"
-        return None, attempt
-    path.write_bytes(resp.content)
-    attempt["status"] = "fetched"
-    return path, attempt
-
-
 def _assign_pdf_headings(path: Path, blocks: list[dict]) -> None:
     """PyMuPDF text has no headings; borrow them from the PDF outline."""
     try:
@@ -1121,26 +968,26 @@ def read_candidate(
 def _build_candidate(project: Project, ref: str, folder: Path, cid: str) -> dict:
     data: dict[str, Any] = {"ref": ref, "fetched": now(), "attempts": []}
     urls: list[str] = []
-    with _client() as client:
+    with scholarly_api._client() as client:
         if is_doi(ref):
             doi = normalise_doi(ref)
             data["doi"] = doi
-            meta = openalex(client, doi) or {}
+            meta = scholarly_api.openalex(client, doi) or {}
             data["metadata"] = meta or {"note": "not found in OpenAlex"}
             urls += meta.get("oa_urls", [])
-            urls += unpaywall(client, doi)
+            urls += scholarly_api.unpaywall(client, doi)
         elif is_openalex_id(ref):
             oa_id = normalise_openalex_id(ref)
-            work = _fetch_openalex_work(client, openalex_id=oa_id)
+            work = scholarly_api._fetch_openalex_work(client, openalex_id=oa_id)
             if work is not None:
-                meta = _summarise_openalex_work(work)
+                meta = scholarly_api._summarise_openalex_work(work)
                 data["openalex_id"] = meta["openalex_id"] or oa_id
                 data["doi"] = meta["doi"]
                 data["url"] = meta["url"]
                 data["metadata"] = meta
                 urls += meta.get("oa_urls", [])
                 if meta["doi"]:
-                    urls += unpaywall(client, meta["doi"])
+                    urls += scholarly_api.unpaywall(client, meta["doi"])
             else:
                 data["openalex_id"] = oa_id
                 data["url"] = f"https://openalex.org/{oa_id}"
@@ -1149,11 +996,11 @@ def _build_candidate(project: Project, ref: str, folder: Path, cid: str) -> dict
             data["url"] = ref
             data["metadata"] = {}
             urls.append(ref)
-        if arxiv := _arxiv_pdf(ref):
+        if arxiv := scholarly_api._arxiv_pdf(ref):
             urls.insert(0, arxiv)
         urls.sort(key=lambda u: 0 if u.lower().endswith(".pdf") or "/pdf" in u else 1)
         for url in dict.fromkeys(urls):
-            path, attempt = _fetch(client, url, folder)
+            path, attempt = scholarly_api._fetch(client, url, folder)
             data["attempts"].append(attempt)
             if path is None:
                 continue
@@ -1758,56 +1605,6 @@ def save_candidates(
     return out
 
 
-def _fetch_openalex_work(
-    client: httpx.Client,
-    *,
-    doi: str = "",
-    openalex_id: str = "",
-    search_query: str = "",
-) -> dict[str, Any] | None:
-    if openalex_id and is_openalex_id(openalex_id):
-        norm_id = normalise_openalex_id(openalex_id)
-        resp = client.get(
-            f"{OPENALEX_BASE}/works/{norm_id}",
-            params=_oa_params(),
-            headers=_oa_headers(),
-        )
-        if resp.status_code == 200:
-            return resp.json()
-    if doi and is_doi(doi):
-        norm_doi = normalise_doi(doi)
-        resp = client.get(
-            f"{OPENALEX_BASE}/works/doi:{norm_doi}",
-            params=_oa_params(),
-            headers=_oa_headers(),
-        )
-        if resp.status_code == 200:
-            return resp.json()
-    if search_query.strip():
-        resp = client.get(
-            f"{OPENALEX_BASE}/works",
-            params=_oa_params(search=search_query.strip(), **{"per-page": 3}),
-            headers=_oa_headers(),
-        )
-        if resp.status_code == 200:
-            results = resp.json().get("results") or []
-            if results:
-                return results[0]
-    return None
-
-
-def _extract_embedded_ref(url: str) -> tuple[str, str]:
-    """Return (doi, openalex_id) embedded in a URL string if any."""
-    if not url:
-        return ("", "")
-    doi_match = re.search(r"(10\.\d+/\S+)", url)
-    oa_match = re.search(r"openalex\.org/(W\d+)", url, re.IGNORECASE)
-    return (
-        normalise_doi(doi_match.group(1)) if doi_match else "",
-        oa_match.group(1).upper() if oa_match else "",
-    )
-
-
 def _resolve_seed_work(
     project: Project,
     client: httpx.Client,
@@ -1833,7 +1630,7 @@ def _resolve_seed_work(
             "source_key": str(src["key"] or ""),
         }
         doi = str(src["doi"] or "")
-        url_doi, oa_id = _extract_embedded_ref(str(src["url"] or ""))
+        url_doi, oa_id = scholarly_api._extract_embedded_ref(str(src["url"] or ""))
         doi = doi or url_doi
         openalex_id = oa_id
         search_query = str(src["title"] or "")
@@ -1853,18 +1650,18 @@ def _resolve_seed_work(
             elif is_openalex_id(ref):
                 openalex_id = normalise_openalex_id(ref)
             else:
-                doi, openalex_id = _extract_embedded_ref(ref)
+                doi, openalex_id = scholarly_api._extract_embedded_ref(ref)
             search_query = str(cand_row["title"] or "")
         elif is_doi(raw):
             doi = normalise_doi(raw)
         elif is_openalex_id(raw):
             openalex_id = normalise_openalex_id(raw)
         else:
-            doi, openalex_id = _extract_embedded_ref(raw)
+            doi, openalex_id = scholarly_api._extract_embedded_ref(raw)
             if not doi and not openalex_id:
                 search_query = raw
 
-    work = _fetch_openalex_work(
+    work = scholarly_api._fetch_openalex_work(
         client,
         doi=doi,
         openalex_id=openalex_id,
@@ -1878,7 +1675,7 @@ def _annotate_citation_work(
     store: Store,
     commitments: CommitmentsStore,
 ) -> dict[str, Any]:
-    summary = _summarise_openalex_work(raw_work)
+    summary = scholarly_api._summarise_openalex_work(raw_work)
     doi = summary["doi"]
     url = summary["url"]
     in_lib = store.source_by_doi_or_url(doi, url)
@@ -1990,7 +1787,7 @@ def trace_citations(
         )
 
     try:
-        with _client() as client:
+        with scholarly_api._client() as client:
             seed_raw, context = _resolve_seed_work(project, client, target)
             if seed_raw is None:
                 err = f"Could not resolve {target!r} in OpenAlex."
@@ -2002,7 +1799,7 @@ def trace_citations(
                     warnings=[err],
                 )
 
-            seed_summary = _summarise_openalex_work(seed_raw)
+            seed_summary = scholarly_api._summarise_openalex_work(seed_raw)
             seed_oa_id = seed_summary["openalex_id"]
 
             ref_urls = [str(r) for r in (seed_raw.get("referenced_works") or []) if r]
@@ -2016,12 +1813,12 @@ def trace_citations(
                 ][:capped]
                 if ref_ids:
                     resp = client.get(
-                        f"{OPENALEX_BASE}/works",
-                        params=_oa_params(
+                        f"{scholarly_api.OPENALEX_BASE}/works",
+                        params=scholarly_api._oa_params(
                             filter=f"openalex_id:{'|'.join(ref_ids)}",
                             **{"per-page": len(ref_ids)},
                         ),
-                        headers=_oa_headers(),
+                        headers=scholarly_api._oa_headers(),
                     )
                     if resp.status_code == 200:
                         backward_raw = resp.json().get("results") or []
@@ -2035,13 +1832,13 @@ def trace_citations(
             cited_by_total = seed_summary["cited_by_count"] or 0
             if norm_dir in {"forward", "both"} and seed_oa_id:
                 resp = client.get(
-                    f"{OPENALEX_BASE}/works",
-                    params=_oa_params(
+                    f"{scholarly_api.OPENALEX_BASE}/works",
+                    params=scholarly_api._oa_params(
                         filter=f"cites:{seed_oa_id}",
                         sort="cited_by_count:desc",
                         **{"per-page": capped},
                     ),
-                    headers=_oa_headers(),
+                    headers=scholarly_api._oa_headers(),
                 )
                 if resp.status_code == 200:
                     payload = resp.json()
@@ -2055,7 +1852,9 @@ def trace_citations(
                         f"HTTP {resp.status_code}."
                     )
     except httpx.HTTPError as exc:
-        err = f"OpenAlex citation trace failed: {_redact_secrets(str(exc))}"
+        err = (
+            f"OpenAlex citation trace failed: {scholarly_api._redact_secrets(str(exc))}"
+        )
         if local:
             return without_openalex(err)
         return ToolResult(

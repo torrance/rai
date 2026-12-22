@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import httpx
 from typer.testing import CliRunner
 
-from rai import candidates
+from rai import candidates, scholarly_api
 from rai.cli import app
 from rai.memory import CommitmentsStore
 from rai.output import MAX_TOOL_OUTPUT_BYTES
@@ -99,7 +99,7 @@ def test_build_candidate_records_unreadable_and_extracted_attempts(
         )
 
     monkeypatch.setattr(
-        candidates,
+        scholarly_api,
         "_client",
         lambda: httpx.Client(transport=httpx.MockTransport(handler)),
     )
@@ -136,7 +136,7 @@ def test_build_candidate_records_unreadable_and_extracted_attempts(
         return httpx.Response(404)
 
     monkeypatch.setattr(
-        candidates,
+        scholarly_api,
         "_client",
         lambda: httpx.Client(transport=httpx.MockTransport(missing_handler)),
     )
@@ -150,7 +150,7 @@ def test_build_candidate_records_unreadable_and_extracted_attempts(
         return httpx.Response(200, content=b"", headers={"content-type": "text/html"})
 
     monkeypatch.setattr(
-        candidates,
+        scholarly_api,
         "_client",
         lambda: httpx.Client(transport=httpx.MockTransport(empty_handler)),
     )
@@ -501,7 +501,7 @@ def test_read_candidate_full_text_and_profile(project, monkeypatch, fake_ollama)
         return httpx.Response(200, text=ARTICLE, headers={"content-type": "text/html"})
 
     monkeypatch.setattr(
-        candidates,
+        scholarly_api,
         "_client",
         lambda: httpx.Client(transport=httpx.MockTransport(handler)),
     )
@@ -551,7 +551,7 @@ def test_saved_candidate_keeps_bibliographic_metadata_in_the_reading_list(
         return httpx.Response(200, text=ARTICLE, headers={"content-type": "text/html"})
 
     monkeypatch.setattr(
-        candidates,
+        scholarly_api,
         "_client",
         lambda: httpx.Client(transport=httpx.MockTransport(handler)),
     )
@@ -747,7 +747,7 @@ def test_a_work_read_by_openalex_and_saved_by_doi_is_one_candidate(
         return httpx.Response(404)
 
     monkeypatch.setattr(
-        candidates,
+        scholarly_api,
         "_client",
         lambda: httpx.Client(transport=httpx.MockTransport(handler)),
     )
@@ -938,7 +938,7 @@ def test_reference_links_handle_doi_openalex_ids_and_plain_text():
 def test_short_html_landing_page_falls_back_to_abstract_only(project, monkeypatch):
     doi = "10.1000/landing"
     monkeypatch.setattr(
-        candidates,
+        scholarly_api,
         "openalex",
         lambda client, d: {
             "doi": d,
@@ -953,7 +953,7 @@ def test_short_html_landing_page_falls_back_to_abstract_only(project, monkeypatc
             ],
         },
     )
-    monkeypatch.setattr(candidates, "unpaywall", lambda client, d: [])
+    monkeypatch.setattr(scholarly_api, "unpaywall", lambda client, d: [])
 
     short_body = " ".join(f"word{i}" for i in range(60))
 
@@ -967,7 +967,7 @@ def test_short_html_landing_page_falls_back_to_abstract_only(project, monkeypatc
         )
 
     monkeypatch.setattr(
-        candidates,
+        scholarly_api,
         "_client",
         lambda: httpx.Client(transport=httpx.MockTransport(handler)),
     )
@@ -998,7 +998,7 @@ def test_long_html_article_candidate_succeeds_as_full_text(project, monkeypatch)
         )
 
     monkeypatch.setattr(
-        candidates,
+        scholarly_api,
         "_client",
         lambda: httpx.Client(transport=httpx.MockTransport(handler)),
     )

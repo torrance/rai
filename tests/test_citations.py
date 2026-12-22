@@ -8,7 +8,7 @@ import anyio
 import httpx
 import numpy as np
 
-from rai import candidates
+from rai import candidates, scholarly_api
 from rai.memory import CommitmentsStore
 from rai.output import MAX_TOOL_OUTPUT_BYTES, tool_result_bytes
 from rai.server import make_server
@@ -148,7 +148,7 @@ def test_trace_citations_from_library_seed_annotates_local_matches(
         return httpx.Response(404)
 
     monkeypatch.setattr(
-        candidates,
+        scholarly_api,
         "_client",
         lambda: httpx.Client(transport=httpx.MockTransport(handler)),
     )
@@ -208,7 +208,7 @@ def test_trace_citations_supports_candidate_id_direction_and_mcp_tool(
         return httpx.Response(404)
 
     monkeypatch.setattr(
-        candidates,
+        scholarly_api,
         "_client",
         lambda: httpx.Client(transport=httpx.MockTransport(handler)),
     )
@@ -247,7 +247,7 @@ def test_trace_citations_handles_openalex_id_and_invalid_direction(
         return httpx.Response(404)
 
     monkeypatch.setattr(
-        candidates,
+        scholarly_api,
         "_client",
         lambda: httpx.Client(transport=httpx.MockTransport(handler)),
     )
@@ -299,7 +299,7 @@ def test_trace_citations_bounds_large_lists_and_abstracts(
         return httpx.Response(404)
 
     monkeypatch.setattr(
-        candidates,
+        scholarly_api,
         "_client",
         lambda: httpx.Client(transport=httpx.MockTransport(handler)),
     )
@@ -319,11 +319,11 @@ def test_openalex_uses_bearer_header_and_never_sends_key_to_other_hosts(
     project, monkeypatch, tmp_path
 ):
     monkeypatch.delenv("OPENALEX_API_KEY", raising=False)
-    assert candidates._oa_headers() == {}
+    assert scholarly_api._oa_headers() == {}
 
     monkeypatch.setenv("OPENALEX_API_KEY", "secret-oa-token")
     monkeypatch.setenv("UNPAYWALL_EMAIL", "writer@example.org")
-    with candidates._client() as default_client:
+    with scholarly_api._client() as default_client:
         assert "authorization" not in default_client.headers
 
     seen: list[httpx.Request] = []
@@ -349,15 +349,15 @@ def test_openalex_uses_bearer_header_and_never_sends_key_to_other_hosts(
         )
 
     with httpx.Client(transport=httpx.MockTransport(handler)) as client:
-        candidates.openalex(client, "10.1000/test")
-        candidates._fetch_openalex_work(client, openalex_id="W1")
-        candidates._fetch_openalex_work(client, doi="10.1000/test")
-        candidates._fetch_openalex_work(client, search_query="test")
-        candidates.unpaywall(client, "10.1000/test")
-        candidates._fetch(client, "https://publisher.example.org/paper", tmp_path)
+        scholarly_api.openalex(client, "10.1000/test")
+        scholarly_api._fetch_openalex_work(client, openalex_id="W1")
+        scholarly_api._fetch_openalex_work(client, doi="10.1000/test")
+        scholarly_api._fetch_openalex_work(client, search_query="test")
+        scholarly_api.unpaywall(client, "10.1000/test")
+        scholarly_api._fetch(client, "https://publisher.example.org/paper", tmp_path)
 
     monkeypatch.setattr(
-        candidates,
+        scholarly_api,
         "_client",
         lambda: httpx.Client(transport=httpx.MockTransport(handler)),
     )
@@ -386,7 +386,7 @@ def test_http_errors_redact_api_key_secrets(project, monkeypatch, tmp_path):
         )
 
     with httpx.Client(transport=httpx.MockTransport(boom_handler)) as client:
-        path, attempt = candidates._fetch(
+        path, attempt = scholarly_api._fetch(
             client, "https://publisher.example.org/paper", tmp_path
         )
     assert path is None
@@ -395,7 +395,7 @@ def test_http_errors_redact_api_key_secrets(project, monkeypatch, tmp_path):
     assert "[REDACTED]" in attempt["detail"]
 
     monkeypatch.setattr(
-        candidates,
+        scholarly_api,
         "_client",
         lambda: httpx.Client(transport=httpx.MockTransport(boom_handler)),
     )

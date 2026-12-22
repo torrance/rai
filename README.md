@@ -473,7 +473,7 @@ role: primary
 | `secondary` (usual for scholarship) | scholarship | an argument: thesis, structure, claims and evidence |
 | `primary` | letters, archives, interviews, speeches, novels, newspaper articles of the period | what the text contains and how it presents things, not as an argument about something else |
 | `theory` | works read for their concepts | with extra weight on concepts and precise definitions |
-| `writer_notes` | your own writing | not summarised at all: your notes stay searchable, in your voice, and are never presented as literature |
+| `writer_notes` | your own writing | not summarised at all: your notes stay searchable, in your voice, are never presented as literature, and do not count toward reading-progress totals |
 
 rai guesses from the Zotero item type (letters, manuscripts, interviews, documents, artworks, films, broadcasts, podcasts, statutes, bills, hearings, cases and newspaper articles count as primary), but you decide: tag the item `role:primary`, `role:secondary`, `role:theory` or `role:writer_notes` in Zotero, or set `role:` in a local sidecar. A newspaper article may be either, so tag it. Changing a source's role rebuilds its card. Marking something `writer_notes` removes the card it already had at the next `rai refresh`.
 
@@ -517,7 +517,7 @@ You will use a handful of these constantly and the rest rarely. Commands that ru
 | `rai history digest [--max N] [--quiet-minutes N] [--dry-run] [--all-stale]` | Write or inspect the session digests; `--quiet-minutes 0` treats every ended session as ready. Digests out of date only because the summarising model changed are deferred by default; `--all-stale` rewrites them too (still at most `--max` per run) |
 | `rai history forget S14 [--turns 3-7] [--reason TEXT]` | Remove text and tool records from the history and search |
 | `rai audit` | List everything recorded as yours, who really wrote it, and where you said it |
-| `rai check [FILES]` | Check every quotation in `reports/` and source cards against the real source text |
+| `rai check [FILES]` | Check every quotation in `reports/` and source cards against the real source text (exits non-zero if any quotation is missing or cannot be checked, such as a work held without text) |
 
 **Your library**
 
