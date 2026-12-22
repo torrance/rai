@@ -243,6 +243,14 @@ def _parse_heading_para(loc: str) -> tuple[str, int, int] | None:
 
 
 def _source_sections(store: Store, source_id: int) -> tuple[Section, ...]:
+    sig_row = store.conn.execute(
+        "SELECT count(*) AS n, max(seq) AS hi FROM blocks WHERE source_id=?",
+        (source_id,),
+    ).fetchone()
+    sig = (int(sig_row["n"] or 0), sig_row["hi"] if sig_row else None)
+    cached = store._sections_cache.get(source_id)
+    if cached is not None and cached[0] == sig:
+        return cached[1]
     rows = store.conn.execute(
         "SELECT seq, kind, heading_path, para, chapter, page_index, page_label, "
         "anchor, CASE WHEN kind='heading' THEN text ELSE '' END AS text "
@@ -351,7 +359,9 @@ def _source_sections(store: Store, source_id: int) -> tuple[Section, ...]:
             )
         )
     sections.sort(key=lambda item: item.first_seq)
-    return tuple(sections)
+    result = tuple(sections)
+    store._sections_cache[source_id] = (sig, result)
+    return result
 
 
 def _find_exact_path_matches(sections: tuple[Section, ...], name: str) -> list[Section]:
@@ -690,10 +700,11 @@ def _chapter_para_match(
     store: Store, source_id: int, chapter: int, lo: int, hi: int
 ) -> LocationMatch:
     label = f"ch. {chapter}"
-    rows = store.blocks(source_id)
-    chapter_rows = [
-        r for r in rows if r["chapter"] == chapter and r["para"] is not None
-    ]
+    chapter_rows = store.conn.execute(
+        "SELECT seq, heading_path, chapter, para FROM blocks "
+        "WHERE source_id=? AND chapter=? AND para IS NOT NULL ORDER BY seq",
+        (source_id, chapter),
+    ).fetchall()
     if not chapter_rows:
         return LocationMatch(
             None, section=label, error=f"No chapter {chapter} in this source."

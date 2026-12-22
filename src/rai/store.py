@@ -231,6 +231,7 @@ class Store:
                 f"USING vec0(embedding float[{self.dims}])"
             )
         self.conn.commit()
+        self._sections_cache: dict[int, tuple[tuple[int, int | None], Any]] = {}
 
     def close(self) -> None:
         self.conn.close()
@@ -258,6 +259,7 @@ class Store:
         self.set_meta("embed_dims", str(dims))
         self.set_meta("embed_doc_template", doc_template)
         self.conn.commit()
+        self._sections_cache: dict[int, tuple[tuple[int, int | None], Any]] = {}
 
     def embedding_settings_differ(
         self, prefix: str, ref: str, dims: int, doc_template: str
@@ -478,6 +480,7 @@ class Store:
             "DELETE FROM source_identifiers WHERE source_id=?", (source_id,)
         )
         self.conn.execute("DELETE FROM sources WHERE id=?", (source_id,))
+        self._sections_cache.pop(source_id, None)
 
     def _delete_chunk_index(self, chunk_ids: Sequence[int]) -> None:
         for cid in chunk_ids:
@@ -550,6 +553,7 @@ class Store:
                 ],
             )
             self._insert_chunks(source_id, chunks, vectors, kind="text")
+        self._sections_cache.clear()
         return source_id
 
     def _insert_chunks(
@@ -662,6 +666,7 @@ class Store:
             (path, kind, json.dumps(input_hashes), model, prompt_version, now()),
         )
         self.conn.commit()
+        self._sections_cache: dict[int, tuple[tuple[int, int | None], Any]] = {}
 
     def note(self, path: str) -> sqlite3.Row | None:
         return self.conn.execute("SELECT * FROM notes WHERE path=?", (path,)).fetchone()

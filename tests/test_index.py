@@ -2270,3 +2270,72 @@ def test_verify_quote_reports_multi_block_page_and_para_spans(project):
         assert para_res["location"] == "paras 4-5"
     finally:
         store.close()
+
+
+def test_source_sections_cache_and_invalidation(project):
+    from rai.locate import _source_sections
+
+    store = Store(project)
+    try:
+        source_id = _chaptered_source(
+            store,
+            [
+                (1, "heading", "Chapter 1", "Chapter 1", 1, None),
+                (2, "paragraph", "Chapter 1", "First para.", 1, 1),
+            ],
+            key="sections-cache",
+        )
+        first = _source_sections(store, source_id)
+        second = _source_sections(store, source_id)
+        assert first is second
+        assert len(first) == 1
+
+        store.conn.execute(
+            "INSERT INTO blocks(source_id, seq, kind, heading_path, text, "
+            "chapter, para) "
+            "VALUES(?, 3, 'heading', 'Chapter 2', 'Chapter 2', 2, NULL)",
+            (source_id,),
+        )
+        store.conn.commit()
+        after_insert = _source_sections(store, source_id)
+        assert after_insert is not first
+        assert [s.title for s in after_insert] == ["Chapter 1", "Chapter 2"]
+
+        store.conn.execute(
+            "DELETE FROM blocks WHERE source_id=? AND seq=3", (source_id,)
+        )
+        store.conn.commit()
+        after_delete = _source_sections(store, source_id)
+        assert after_delete is not after_insert
+        assert [s.title for s in after_delete] == ["Chapter 1"]
+
+        with store.conn:
+            store.delete_source(source_id)
+        assert source_id not in store._sections_cache
+    finally:
+        store.close()
+
+
+def test_chapter_para_match_filters_in_sql(project):
+    from rai.locate import _chapter_para_match
+
+    store = Store(project)
+    try:
+        source_id = _chaptered_source(
+            store,
+            [
+                (1, "paragraph", "Chapter 1", "Ch1 p1.", 1, 1),
+                (2, "heading", "Chapter 2", "Chapter 2", 2, None),
+                (3, "paragraph", "Chapter 2", "Ch2 p1.", 2, 1),
+                (4, "paragraph", "Chapter 2", "Ch2 p2.", 2, 2),
+                (5, "paragraph", "Chapter 2", "Ch2 p3.", 2, 3),
+            ],
+            key="chapter-sql",
+        )
+        match = _chapter_para_match(store, source_id, chapter=2, lo=1, hi=2)
+        assert match.error == ""
+        assert match.span == (3, 4)
+        assert match.section == "ch. 2 (Chapter 2)"
+        assert match.total_paras == 3
+    finally:
+        store.close()
