@@ -819,3 +819,35 @@ def test_a_hand_edited_opencode_jsonc_gets_the_timeouts_beside_it(project):
     assert "timeout" not in jsonc.load(path)["mcp"]["servers"]["rai"]
     fresh = jsonc.load(project.root / "opencode.jsonc.rai-new")
     assert fresh["mcp"]["servers"]["rai"]["timeout"]["execution"] == 900000
+
+
+def test_jsonc_strips_trailing_commas_without_touching_strings():
+    raw = """
+    {
+      "bracket": ",]",
+      "spaced_brace": ", }",
+      "inner": "a, ] b",
+      "comment_like": "// ,}",
+      "block_comment_like": "/* ,] */",
+      "escaped": "quote \\",}",
+      "trailing_backslash": ["x\\\\", ],
+      "items": [
+        1,
+        2, // trailing comment before close
+      ],
+      "nested": {
+        "a": true, /* block comment before close */
+      },
+    }
+    """
+    assert jsonc.loads(raw) == {
+        "bracket": ",]",
+        "spaced_brace": ", }",
+        "inner": "a, ] b",
+        "comment_like": "// ,}",
+        "block_comment_like": "/* ,] */",
+        "escaped": 'quote ",}',
+        "trailing_backslash": ["x\\"],
+        "items": [1, 2],
+        "nested": {"a": True},
+    }
