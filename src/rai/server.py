@@ -20,6 +20,7 @@ from .cards import build_card, has_card, no_card_message
 from .cards import read_card as _read_card
 from .config import Project, load_project
 from .deep_read import deep_read as _deep_read
+from .llm import LLMError
 from .logs import setup_logging
 from .memory import CommitmentsStore, normalise_scope
 from .output import (
@@ -602,15 +603,22 @@ def make_server(project: Project) -> FastMCP:
 
         Returns a ToolResult.
         """
-        return _deep_read(
-            project,
-            target=target,
-            location_or_section=location_or_section,
-            query=query,
-            question=question,
-            passage_only=passage_only,
-            max_passages=max_passages,
-        ).model_dump(mode="json")
+        try:
+            return _deep_read(
+                project,
+                target=target,
+                location_or_section=location_or_section,
+                query=query,
+                question=question,
+                passage_only=passage_only,
+                max_passages=max_passages,
+            ).model_dump(mode="json")
+        except LLMError as exc:
+            return _wrap_result(
+                pipeline_summary_provenance(stage="deep_read"),
+                {"ok": False, "target": target, "error": str(exc)},
+                warnings=[str(exc)],
+            )
 
     @mcp.tool()
     def read_annotations(cite_key: str, limit: int = 50) -> dict[str, Any]:
@@ -698,7 +706,10 @@ def make_server(project: Project) -> FastMCP:
                 return f"No source {cite_key!r}."
             if not has_card(source):
                 return no_card_message(cite_key, source)
-            path = build_card(project, s, source, say=log.info)
+            try:
+                path = build_card(project, s, source, say=log.info)
+            except LLMError as exc:
+                return f"Could not rebuild card for {cite_key}: {exc}"
             return f"Rebuilt {project.rel(path)}."
         finally:
             s.close()

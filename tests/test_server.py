@@ -1632,3 +1632,36 @@ def test_read_location_tool_description_explains_coverage_and_conditions(project
     assert "remains within the resolved section" in desc
     assert "when a next range exists" in desc
     assert "clip-consumed" in desc
+
+
+def test_deep_read_and_refresh_card_return_actionable_llm_error(
+    project, fake_ollama, monkeypatch
+):
+    from rai.llm import LLMError
+
+    from .test_deep_read import _ingest_sample
+
+    _ingest_sample(project)
+    server = make_server(project)
+    err = LLMError("The reading model foo/bar returned 400: unsupported_model")
+
+    def boom_deep_read(*_args, **_kwargs):
+        raise err
+
+    def boom_build_card(*_args, **_kwargs):
+        raise err
+
+    monkeypatch.setattr(server_module, "_deep_read", boom_deep_read)
+    monkeypatch.setattr(server_module, "build_card", boom_build_card)
+
+    deep_env = payload(call(server, "deep_read", target="writer2024"))
+    assert deep_env["data"]["ok"] is False
+    assert deep_env["data"]["target"] == "writer2024"
+    assert "400: unsupported_model" in deep_env["data"]["error"]
+    assert any("400: unsupported_model" in w for w in deep_env["warnings"])
+
+    refresh_res = call(server, "refresh_card", cite_key="writer2024")
+    assert refresh_res.is_error is False
+    refresh_text = refresh_res.content[0].text
+    assert refresh_text.startswith("Could not rebuild card for writer2024:")
+    assert "400: unsupported_model" in refresh_text
