@@ -668,10 +668,20 @@ def _client() -> httpx.Client:
 
 
 def _oa_params(**extra: Any) -> dict[str, Any]:
-    params: dict[str, Any] = {k: v for k, v in extra.items() if v is not None}
+    return {k: v for k, v in extra.items() if v is not None}
+
+
+def _oa_headers() -> dict[str, str]:
     if key := os.environ.get("OPENALEX_API_KEY"):
-        params["api_key"] = key
-    return params
+        return {"Authorization": f"Bearer {key}"}
+    return {}
+
+
+def _redact_secrets(text: str) -> str:
+    redacted = re.sub(r"api_key=[^&\s'\"]+", "api_key=[REDACTED]", text)
+    if key := os.environ.get("OPENALEX_API_KEY"):
+        redacted = redacted.replace(key, "[REDACTED]")
+    return redacted
 
 
 def _abstract(inverted: dict[str, list[int]] | None) -> str:
@@ -731,6 +741,7 @@ def openalex(client: httpx.Client, doi: str) -> dict[str, Any] | None:
     resp = client.get(
         f"{OPENALEX_BASE}/works/doi:{doi}",
         params=_oa_params(),
+        headers=_oa_headers(),
     )
     if resp.status_code != 200:
         return None
@@ -773,7 +784,7 @@ def _fetch(
         resp = client.get(url)
     except httpx.HTTPError as exc:
         attempt["status"] = "http_error"
-        attempt["detail"] = f"{type(exc).__name__}: {exc}"
+        attempt["detail"] = f"{type(exc).__name__}: {_redact_secrets(str(exc))}"
         return None, attempt
     attempt["http_status"] = resp.status_code
     if resp.status_code != 200:
@@ -1743,18 +1754,27 @@ def _fetch_openalex_work(
 ) -> dict[str, Any] | None:
     if openalex_id and is_openalex_id(openalex_id):
         norm_id = normalise_openalex_id(openalex_id)
-        resp = client.get(f"{OPENALEX_BASE}/works/{norm_id}", params=_oa_params())
+        resp = client.get(
+            f"{OPENALEX_BASE}/works/{norm_id}",
+            params=_oa_params(),
+            headers=_oa_headers(),
+        )
         if resp.status_code == 200:
             return resp.json()
     if doi and is_doi(doi):
         norm_doi = normalise_doi(doi)
-        resp = client.get(f"{OPENALEX_BASE}/works/doi:{norm_doi}", params=_oa_params())
+        resp = client.get(
+            f"{OPENALEX_BASE}/works/doi:{norm_doi}",
+            params=_oa_params(),
+            headers=_oa_headers(),
+        )
         if resp.status_code == 200:
             return resp.json()
     if search_query.strip():
         resp = client.get(
             f"{OPENALEX_BASE}/works",
             params=_oa_params(search=search_query.strip(), **{"per-page": 3}),
+            headers=_oa_headers(),
         )
         if resp.status_code == 200:
             results = resp.json().get("results") or []
@@ -2005,6 +2025,7 @@ def trace_citations(
                             filter=f"openalex_id:{'|'.join(ref_ids)}",
                             **{"per-page": len(ref_ids)},
                         ),
+                        headers=_oa_headers(),
                     )
                     if resp.status_code == 200:
                         backward_raw = resp.json().get("results") or []
@@ -2024,6 +2045,7 @@ def trace_citations(
                         sort="cited_by_count:desc",
                         **{"per-page": capped},
                     ),
+                    headers=_oa_headers(),
                 )
                 if resp.status_code == 200:
                     payload = resp.json()
@@ -2037,7 +2059,7 @@ def trace_citations(
                         f"HTTP {resp.status_code}."
                     )
     except httpx.HTTPError as exc:
-        err = f"OpenAlex citation trace failed: {exc}"
+        err = f"OpenAlex citation trace failed: {_redact_secrets(str(exc))}"
         if local:
             return without_openalex(err)
         return ToolResult(

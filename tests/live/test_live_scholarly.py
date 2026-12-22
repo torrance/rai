@@ -16,9 +16,11 @@ DOI = "10.1371/journal.pmed.0020124"
 
 
 def test_openalex_key_works():
-    key = need_env("OPENALEX_API_KEY")
+    need_env("OPENALEX_API_KEY")
     resp = httpx.get(
-        "https://api.openalex.org/rate-limit", params={"api_key": key}, timeout=30
+        "https://api.openalex.org/rate-limit",
+        headers=candidates._oa_headers(),
+        timeout=30,
     )
     assert resp.status_code == 200, f"OpenAlex rejected the key: {resp.text[:200]}"
     with candidates._client() as client:

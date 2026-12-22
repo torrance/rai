@@ -313,3 +313,94 @@ def test_trace_citations_bounds_large_lists_and_abstracts(
     shown = res.data["backward_references"] + res.data["forward_citations"]
     assert shown
     assert all(len(work["abstract"]) <= 610 for work in shown)
+
+
+def test_openalex_uses_bearer_header_and_never_sends_key_to_other_hosts(
+    project, monkeypatch, tmp_path
+):
+    monkeypatch.delenv("OPENALEX_API_KEY", raising=False)
+    assert candidates._oa_headers() == {}
+
+    monkeypatch.setenv("OPENALEX_API_KEY", "secret-oa-token")
+    monkeypatch.setenv("UNPAYWALL_EMAIL", "writer@example.org")
+    with candidates._client() as default_client:
+        assert "authorization" not in default_client.headers
+
+    seen: list[httpx.Request] = []
+    seed = _oa_work(
+        "W1", "OpenAlex Paper", referenced_works=["https://openalex.org/W2"]
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if request.url.host == "api.openalex.org":
+            if request.url.path == "/works" and (
+                "openalex_id:" in request.url.params.get("filter", "")
+                or request.url.params.get("filter", "").startswith("cites:")
+            ):
+                return httpx.Response(200, json={"meta": {"count": 0}, "results": []})
+            return httpx.Response(200, json=seed)
+        if request.url.host == "api.unpaywall.org":
+            return httpx.Response(
+                200, json={"best_oa_location": None, "oa_locations": []}
+            )
+        return httpx.Response(
+            200, content=b"<html>hi</html>", headers={"content-type": "text/html"}
+        )
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        candidates.openalex(client, "10.1000/test")
+        candidates._fetch_openalex_work(client, openalex_id="W1")
+        candidates._fetch_openalex_work(client, doi="10.1000/test")
+        candidates._fetch_openalex_work(client, search_query="test")
+        candidates.unpaywall(client, "10.1000/test")
+        candidates._fetch(client, "https://publisher.example.org/paper", tmp_path)
+
+    monkeypatch.setattr(
+        candidates,
+        "_client",
+        lambda: httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+    res = candidates.trace_citations(project, "W1", direction="both", limit=5)
+    assert res.data["ok"] is True
+
+    oa_reqs = [r for r in seen if r.url.host == "api.openalex.org"]
+    other_reqs = [r for r in seen if r.url.host != "api.openalex.org"]
+    assert len(oa_reqs) >= 6 and other_reqs
+    for req in oa_reqs:
+        assert req.headers.get("authorization") == "Bearer secret-oa-token"
+        assert "api_key" not in req.url.params
+        assert "secret-oa-token" not in str(req.url)
+    for req in other_reqs:
+        assert "authorization" not in req.headers
+
+
+def test_http_errors_redact_api_key_secrets(project, monkeypatch, tmp_path):
+    monkeypatch.setenv("OPENALEX_API_KEY", "secret-oa-token")
+
+    def boom_handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError(
+            "failed for https://api.openalex.org/works?api_key=other-key "
+            "with secret-oa-token",
+            request=request,
+        )
+
+    with httpx.Client(transport=httpx.MockTransport(boom_handler)) as client:
+        path, attempt = candidates._fetch(
+            client, "https://publisher.example.org/paper", tmp_path
+        )
+    assert path is None
+    assert "secret-oa-token" not in attempt["detail"]
+    assert "other-key" not in attempt["detail"]
+    assert "[REDACTED]" in attempt["detail"]
+
+    monkeypatch.setattr(
+        candidates,
+        "_client",
+        lambda: httpx.Client(transport=httpx.MockTransport(boom_handler)),
+    )
+    res = candidates.trace_citations(project, "10.1000/seed")
+    assert res.data["ok"] is False
+    assert "secret-oa-token" not in res.data["error"]
+    assert "other-key" not in res.data["error"]
+    assert "[REDACTED]" in res.data["error"]
