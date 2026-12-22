@@ -1202,7 +1202,7 @@ def sync_links(project: Project) -> tuple[int, str]:
         store.conn.commit()
     finally:
         store.close()
-    return len(rows)
+    return len(rows), ""
 
 
 def links_for(project: Project, record_ids: set[str] | None = None) -> dict[str, str]:

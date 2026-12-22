@@ -668,9 +668,7 @@ def run_background(
         progress_status(say, "linking writer records")
         links_error = ""
         try:
-            links_result = sync_links(project)
-            if isinstance(links_result, tuple) and len(links_result) == 2:
-                links_error = str(links_result[1] or "")
+            _, links_error = sync_links(project)
         except Exception as exc:  # noqa: BLE001
             log.exception("history digest: linking writer records failed")
             links_error = str(exc)

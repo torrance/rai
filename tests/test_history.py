@@ -638,7 +638,8 @@ def test_digest_aborts_if_a_turn_is_forgotten_while_summarising(project, monkeyp
     }
 
     def forget_then_reply(*args, **kwargs):
-        forget_session(project, "S1", [1], "private")
+        forgotten = forget_session(project, "S1", [1], "private")
+        assert forgotten["warning"] == ""
         return raw
 
     monkeypatch.setattr(history_digest, "chat_json", forget_then_reply)
@@ -1563,7 +1564,7 @@ def test_background_run_defers_model_stale_before_the_cap(project, monkeypatch):
         lambda project: SimpleNamespace(unavailable="", mismatched=[]),
     )
     monkeypatch.setattr(rai.history_index, "sync_history_index", lambda *a, **k: {})
-    monkeypatch.setattr(rai.history_index, "sync_links", lambda project: None)
+    monkeypatch.setattr(rai.history_index, "sync_links", lambda project: (0, ""))
     monkeypatch.setattr(rai.brief, "build_brief", lambda project: "")
     written: list[str] = []
     monkeypatch.setattr(
@@ -1728,7 +1729,9 @@ def test_brief_shows_recent_sessions_and_dated_decisions(project, monkeypatch):
     decisions.set_reading_status(
         "book2020", "read", writer_utterance="I've read the whole book."
     )
-    sync_links(project)
+    linked, link_warning = sync_links(project)
+    assert linked == 2
+    assert link_warning == ""
     assert link_for(project, "D1") == "S1 T1"
     assert link_for(project, "reading:book2020") == "S1 T6"
     assert "(said in S1 T1)" in read_notes(project, "decisions")
@@ -2021,11 +2024,14 @@ def test_forget_blanks_turns_and_survives_reingest(project, fake_ollama, monkeyp
     CommitmentsStore(project).record_decision(
         "Keep the deactivation analysis", writer_utterance=secret
     )
-    sync_links(project)
+    linked, link_warning = sync_links(project)
+    assert linked == 1
+    assert link_warning == ""
     assert link_for(project, "D1") == "S1 T1"
     assert 'said_in="S1 T1"' in build_brief(project)
 
-    forget_session(project, "S1", [1], "private")
+    forgotten = forget_session(project, "S1", [1], "private")
+    assert forgotten["warning"] == ""
 
     assert link_for(project, "D1") == ""
     assert 'said_in="S1 T1"' not in build_brief(project)
