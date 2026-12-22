@@ -1199,8 +1199,11 @@ def read_candidate_section(
 ) -> dict[str, Any]:
     max_tokens = max(1, min(max_tokens, MAX_TOOL_OUTPUT_TOKENS))
     offset = max(0, int(offset or 0))
-    cache = project.candidates_dir / cid / "candidate.json"
-    if not cache.exists():
+    if not isinstance(cid, str) or not re.fullmatch(r"[0-9a-f]{12}", cid):
+        return {"error": f"Invalid candidate id {str(cid)[:40]!r}."}
+    root = project.candidates_dir.resolve()
+    cache = (root / cid / "candidate.json").resolve()
+    if not cache.is_relative_to(root) or not cache.exists():
         return {"error": f"No cached candidate {cid}. Call read_candidate first."}
     data = json.loads(cache.read_text(encoding="utf-8"))
     sections = _sections(data.get("blocks", []))

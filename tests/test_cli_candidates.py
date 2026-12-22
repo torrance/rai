@@ -323,6 +323,20 @@ def test_read_candidate_section_offset_round_trip(project):
     assert "truncated" not in missing_small
 
 
+def test_read_candidate_section_rejects_invalid_or_escaping_cid(project, tmp_path):
+    outside = tmp_path / "secret"
+    outside.mkdir()
+    (outside / "candidate.json").write_text('{"blocks": []}', encoding="utf-8")
+    for bad in ("../secret", "not-a-hex-id", "a" * 11, "A" * 12, "0123456789ab\n"):
+        res = candidates.read_candidate_section(project, bad, "")
+        assert "Invalid candidate id" in res["error"]
+    link_cid = "0123456789ab"
+    project.candidates_dir.mkdir(parents=True, exist_ok=True)
+    (project.candidates_dir / link_cid).symlink_to(outside)
+    res = candidates.read_candidate_section(project, link_cid, "")
+    assert "No cached candidate" in res["error"]
+
+
 def test_read_candidate_clips_inside_a_single_multibyte_block(project):
     ref = "10.1000/cjk"
     cid, _folder = _cache_candidate(
