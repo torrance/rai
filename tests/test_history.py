@@ -33,6 +33,8 @@ from rai.history_index import (
 from rai.opencode_sessions import SessionInfo
 from rai.output import MAX_TOOL_OUTPUT_BYTES
 
+_REAL_SPAWN_BACKGROUND = history_digest.spawn_background
+
 
 def export(*messages, sid="ses_a"):
     return {"info": {"id": sid}, "messages": list(messages)}
@@ -2153,3 +2155,15 @@ def test_reembed_history_on_empty_index_updates_metadata(project):
         assert store.get_meta("hist_embed_doc_template") == "doc: {text}"
     finally:
         store.close()
+
+
+def test_spawn_background_closes_stdout_file_in_parent(project, monkeypatch):
+    seen = {}
+
+    def fake_popen(cmd, **kwargs):
+        seen["stdout"] = kwargs["stdout"]
+        assert not kwargs["stdout"].closed
+
+    monkeypatch.setattr(history_digest.subprocess, "Popen", fake_popen)
+    _REAL_SPAWN_BACKGROUND(project)
+    assert seen["stdout"].closed

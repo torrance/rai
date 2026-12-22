@@ -63,6 +63,7 @@ def template_values(
     tags: list[str] | None = None,
 ) -> dict[str, str]:
     command = rai_command(settings)
+    drafts_prefix = (settings.drafts_dir_name.strip().strip("/") or "drafts") + "/"
     peer = parse_agent_ref(settings.agents.peer, field="[agents] peer")
     critic = parse_agent_ref(settings.agents.critic, field="[agents] critic")
     return {
@@ -77,6 +78,7 @@ def template_values(
         "{{PAPERS_COMMAND_JSON}}": json.dumps(papers_command(settings)),
         "{{RAI_COMMAND_JSON}}": json.dumps([*command, "--project", ".", "serve"]),
         "{{RAI_COMMAND_SH}}": shlex.join(command).replace("'", "'\\''"),
+        "{{DRAFTS_PREFIX_SH}}": drafts_prefix.replace("'", "'\\''"),
     }
 
 

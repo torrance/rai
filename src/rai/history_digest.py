@@ -706,21 +706,21 @@ def spawn_background(project: Project) -> None:
 
     logs = project.state_dir / "logs"
     logs.mkdir(parents=True, exist_ok=True)
-    out = (logs / "history.out").open("ab")
-    subprocess.Popen(
-        [
-            *rai_command(project),
-            "--project",
-            str(project.root),
-            "history",
-            "digest",
-            "--quiet-minutes",
-            "0",
-        ],
-        cwd=project.root,
-        stdin=subprocess.DEVNULL,
-        stdout=out,
-        stderr=subprocess.STDOUT,
-        start_new_session=True,
-        env={**os.environ, "RAI_LOG_NAME": "history.log", "PWD": str(project.root)},
-    )
+    with (logs / "history.out").open("ab") as out:
+        subprocess.Popen(
+            [
+                *rai_command(project),
+                "--project",
+                str(project.root),
+                "history",
+                "digest",
+                "--quiet-minutes",
+                "0",
+            ],
+            cwd=project.root,
+            stdin=subprocess.DEVNULL,
+            stdout=out,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+            env={**os.environ, "RAI_LOG_NAME": "history.log", "PWD": str(project.root)},
+        )

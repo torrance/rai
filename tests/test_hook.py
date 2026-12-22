@@ -61,3 +61,29 @@ def test_hook_runs_rai_only_after_commits_that_touch_drafts(tmp_path):
     while log_text(root) == after_first and time.monotonic() < deadline:
         time.sleep(0.2)
     assert log_text(root).count("ran --project . manuscript") == 2
+
+
+def test_hook_uses_configured_drafts_dir(tmp_path):
+    root = tmp_path / "p"
+    assert runner.invoke(app, ["new", "p", "--path", str(root)]).exit_code == 0
+    toml = root / "rai.toml"
+    toml.write_text(
+        toml.read_text().replace('dir = "drafts"', 'dir = "chapters"', 1)
+        + '\n[opencode]\nrai_command = ["echo", "ran"]\n'
+    )
+    assert runner.invoke(app, ["--project", str(root), "sync"]).exit_code == 0
+    hook = (root / ".githooks" / "post-commit").read_text()
+    assert "DRAFTS='chapters/'" in hook
+
+    # Commit containing drafts/ (not chapters/) must not trigger the hook.
+    git(root, "add", "-A")
+    git(root, "commit", "-m", "initial commit with drafts/ only")
+    time.sleep(1.5)
+    assert log_text(root) == "", "hook ran for drafts/ instead of chapters/"
+
+    (root / "chapters").mkdir(exist_ok=True)
+    (root / "chapters" / "ch1.md").write_text("# Chapter 1\n\nBody.\n")
+    git(root, "add", "-A")
+    git(root, "commit", "-m", "add chapter")
+    assert wait_for_log(root, "ran --project . brief"), "hook didn't run on chapters/"
+    assert "ran --project . manuscript" in log_text(root)
