@@ -458,7 +458,9 @@ def _check_entries(
     return ok, dropped
 
 
-def _check_passage_quotes(store: Store, source_id: int, output: dict[str, Any]) -> int:
+def _check_passage_quotes(
+    store: Store, source_id: int, output: dict[str, Any], unit: dict | None = None
+) -> int:
     dropped = 0
     kept = []
     for passage in output.get("passages", []):
@@ -466,11 +468,27 @@ def _check_passage_quotes(store: Store, source_id: int, output: dict[str, Any]) 
         if not quote:
             kept.append(passage)
             continue
-        result = verify_quote(store, source_id, quote, passage["location"])
+        result = verify_quote(
+            store, source_id, quote, passage["location"], with_block_seq=True
+        )
         if result["status"] == "exact":
             kept.append(passage)
         elif result["status"] == "near" and result.get("actual_wording"):
             passage["quote"] = result["actual_wording"]
+            kept.append(passage)
+        elif (
+            result["status"] == "elsewhere"
+            and result.get("match") == "exact"
+            and result.get("location")
+            and (
+                unit is None
+                or not (
+                    result["end_block_seq"] < unit["first_block"]
+                    or result["block_seq"] > unit["last_block"]
+                )
+            )
+        ):
+            passage["location"] = result["location"]
             kept.append(passage)
         else:
             dropped += 1
@@ -495,7 +513,7 @@ def check_unit(
 ) -> tuple[dict[str, Any], int, int]:
     """Drop entries with impossible locations; verify or drop quotes."""
     ok, dropped = _check_entries(store, source_id, output, unit)
-    dropped += _check_passage_quotes(store, source_id, output)
+    dropped += _check_passage_quotes(store, source_id, output, unit)
     return output, ok, dropped
 
 

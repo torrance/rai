@@ -2484,3 +2484,65 @@ def test_missing_card_and_corpus_map_files_are_reported_even_with_notes_rows(bui
     assert cards.stale_card_details(built.project, built.store) == [
         (built.store.source("writer2024"), ["no card yet"])
     ]
+
+
+def test_check_unit_and_combined_card_rescue_verbatim_elsewhere_quotes(project):
+    store = Store(project)
+    try:
+        sid = store.conn.execute(
+            "INSERT INTO sources(key, title, cite_key) "
+            "VALUES('local:rescue', 'Rescue', 'rescue')"
+        ).lastrowid
+        store.conn.executemany(
+            "INSERT INTO blocks(source_id, seq, kind, text, page_index, page_label) "
+            "VALUES(?, ?, 'paragraph', ?, ?, ?)",
+            [
+                (sid, 0, "Intro remark at the start.", 1, "1"),
+                (sid, 1, "Filler page two.", 2, "2"),
+                (sid, 2, "Filler page three.", 3, "3"),
+                (sid, 3, "Filler page four.", 4, "4"),
+                (sid, 4, "Target verbatim insight appears here.", 5, "5"),
+                (sid, 5, "Outside unit final page.", 310, "310"),
+            ],
+        )
+        store.conn.commit()
+        unit = {"first_block": 0, "last_block": 4}
+        unit_out = {
+            "passages": [
+                {
+                    "location": "pp. 1, 310",
+                    "what": "shifted inside unit",
+                    "why": "core",
+                    "quote": "Target verbatim insight appears here.",
+                },
+                {
+                    "location": "pp. 1, 310",
+                    "what": "actually outside unit",
+                    "why": "bad",
+                    "quote": "Outside unit final page.",
+                },
+            ]
+        }
+        checked, ok, dropped = cards.check_unit(store, sid, unit, unit_out)
+        assert ok == 2 and dropped == 1
+        assert len(checked["passages"]) == 1
+        assert checked["passages"][0]["location"] == "p. 5"
+
+        combined = {
+            "structure": [],
+            "passages": [
+                {
+                    "location": "p. 1",
+                    "what": "rescued across whole book",
+                    "why": "core",
+                    "quote": "Outside unit final page.",
+                }
+            ],
+        }
+        combined_out, c_ok, c_dropped, s_dropped = cards.check_combined_card(
+            store, sid, combined
+        )
+        assert c_ok == 1 and c_dropped == 0 and s_dropped == 0
+        assert combined_out["passages"][0]["location"] == "p. 310"
+    finally:
+        store.close()

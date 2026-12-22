@@ -149,6 +149,7 @@ def _search(blocks: list[Any], quote: str) -> dict[str, Any]:
             "status": "exact",
             "block": blocks[i],
             "end_block": blocks[j],
+            "blocks": blocks[i : j + 1],
             "actual": None,
         }
     span = _elided_span(text, q)
@@ -160,6 +161,7 @@ def _search(blocks: list[Any], quote: str) -> dict[str, Any]:
             "status": "near",
             "block": blocks[i],
             "end_block": blocks[j],
+            "blocks": blocks[i : j + 1],
             "actual": text[start:end],
         }
     alignment = fuzz.partial_ratio_alignment(q, text)
@@ -171,6 +173,7 @@ def _search(blocks: list[Any], quote: str) -> dict[str, Any]:
             "status": "near",
             "block": blocks[i],
             "end_block": blocks[j],
+            "blocks": blocks[i : j + 1],
             "actual": actual,
         }
     nearest = None
@@ -217,7 +220,7 @@ def verify_quote(
         blocks = store.blocks(sid, restrict_span[0], restrict_span[1])
         found = _search(blocks, quote)
         if found["status"] != "none":
-            where = loc_label([found["block"]])
+            where = loc_label(found.get("blocks") or [found["block"]])
             return matched(found, found["status"], where)
         return {
             "status": "not_found",
@@ -233,7 +236,7 @@ def verify_quote(
             first, last = widen(store, sid, *span, radius=1)
             found = _search(store.blocks(sid, first, last), quote)
             if found["status"] != "none":
-                where = loc_label([found["block"]])
+                where = loc_label(found.get("blocks") or [found["block"]])
                 return matched(found, found["status"], where)
     blocks = store.blocks(sid)
     found = _search(blocks, quote)
@@ -263,7 +266,7 @@ def verify_quote(
                 "and quote exactly, marking any omission with an ellipsis."
             )
         return result
-    where = loc_label([found["block"]])
+    where = loc_label(found.get("blocks") or [found["block"]])
     status = "elsewhere" if loc else found["status"]
     result = matched(found, status, where)
     result["match"] = found["status"]

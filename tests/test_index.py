@@ -2222,3 +2222,53 @@ def test_unique_cite_key_uses_alpha_suffix_past_z(project):
         assert _unique_cite_key(store, "dup", "local:new2") == "dupab"
     finally:
         store.close()
+
+
+def test_verify_quote_reports_multi_block_page_and_para_spans(project):
+    store = Store(project)
+    try:
+        pdf_id = store.conn.execute(
+            "INSERT INTO sources(key, title, cite_key) "
+            "VALUES('local:pdfspan', 'PDF Span', 'pdfspan')"
+        ).lastrowid
+        store.conn.executemany(
+            "INSERT INTO blocks(source_id, seq, kind, text, page_index, page_label) "
+            "VALUES(?, ?, 'paragraph', ?, ?, ?)",
+            [
+                (pdf_id, 0, "First sentence begins on", 42, "42"),
+                (pdf_id, 1, "the following printed page.", 43, "43"),
+            ],
+        )
+        para_id = store.conn.execute(
+            "INSERT INTO sources(key, title, cite_key) "
+            "VALUES('local:paraspan', 'Para Span', 'paraspan')"
+        ).lastrowid
+        store.conn.executemany(
+            "INSERT INTO blocks(source_id, seq, kind, text, para) "
+            "VALUES(?, ?, 'paragraph', ?, ?)",
+            [
+                (para_id, 0, "Earlier paragraph.", 4),
+                (para_id, 1, "Later continuation.", 5),
+            ],
+        )
+        store.conn.commit()
+
+        pdf_res = verify_quote(
+            store,
+            "pdfspan",
+            "First sentence begins on the following printed page.",
+            "p. 42",
+        )
+        assert pdf_res["status"] == "exact"
+        assert pdf_res["location"] == "pp. 42-43"
+
+        para_res = verify_quote(
+            store,
+            "paraspan",
+            "Earlier paragraph. Later continuation.",
+            "para 4",
+        )
+        assert para_res["status"] == "exact"
+        assert para_res["location"] == "paras 4-5"
+    finally:
+        store.close()
