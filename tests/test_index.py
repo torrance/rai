@@ -1886,6 +1886,53 @@ def test_verify_quote_restrict_span_and_block_end_seq(project):
     store.close()
 
 
+def test_ingest_local_skips_invalid_role_without_indexing(project, fake_ollama):
+    (project.sources_local_dir / "bad.md").write_text("Some local text.\n")
+    (project.sources_local_dir / "bad.md.yaml").write_text(
+        "cite_key: badrole\nrole: bogus\n"
+    )
+    msgs: list[str] = []
+    report = ingest_local(project, say=msgs.append)
+    assert any("unknown role" in why for _, why in report.skipped)
+    assert any("skipped: unknown role" in m for m in msgs)
+    assert not report.added
+    store = Store(project)
+    assert store.source("badrole") is None
+    store.close()
+
+    # An already-indexed source whose sidecar gets an invalid role is preserved.
+    (project.sources_local_dir / "keep.md").write_text("Existing local text.\n")
+    (project.sources_local_dir / "keep.md.yaml").write_text(
+        "cite_key: keeprole\nrole: primary\n"
+    )
+    assert ingest_local(project, say=lambda _: None).added
+    (project.sources_local_dir / "keep.md.yaml").write_text(
+        "cite_key: keeprole\nrole: bogus\n"
+    )
+    msgs.clear()
+    again = ingest_local(project, say=msgs.append)
+    assert any("unknown role" in why for _, why in again.skipped)
+    assert any("skipped: unknown role" in m for m in msgs)
+    assert not again.removed
+    store = Store(project)
+    assert store.source("keeprole")["role"] == "primary"
+    store.close()
+
+
+def test_set_source_role_commits_immediately(project):
+    store = Store(project)
+    store.conn.execute(
+        "INSERT INTO sources(key, title, cite_key) VALUES('local:r', 'R', 'r')"
+    )
+    store.conn.commit()
+    store.set_source_role("local:r", "theory")
+    store.close()
+
+    reopened = Store(project)
+    assert reopened.source("r")["role"] == "theory"
+    reopened.close()
+
+
 def test_single_block_markers_use_only_single_block_location_forms(project):
     from rai.chunk import marked_text
 

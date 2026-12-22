@@ -486,7 +486,10 @@ class Store:
                 self.conn.execute("DELETE FROM chunks_vec WHERE rowid=?", (cid,))
 
     def set_source_role(self, key: str, role: str | None) -> None:
-        self.conn.execute("UPDATE sources SET role=? WHERE key=?", (role or None, key))
+        with self.conn:
+            self.conn.execute(
+                "UPDATE sources SET role=? WHERE key=?", (role or None, key)
+            )
 
     def write_source(
         self,

@@ -666,3 +666,35 @@ def test_authors_are_compared_without_accents_or_name_order(project, fake_ollama
         library=[("lundstrom2021", "Riders and Ratings", "2021", ["Anna Lundström"])],
     )
     assert matched == ("lundstrom2021", None)
+
+
+def test_candidate_doi_matches_when_ref_has_surrounding_text(project, fake_ollama):
+    CommitmentsStore(project).add_candidate(
+        {
+            "url_or_doi": "https://doi.org/10.5555/embedded-doi (preprint)",
+            "title": "Unrelated Short Label",
+        },
+        status="shortlisted",
+    )
+    seed(
+        project,
+        "citing2024",
+        "A Citing Book",
+        "2024",
+        blocks=[
+            {
+                "seq": 0,
+                "kind": "paragraph",
+                "heading_path": "Bibliography",
+                "text": "Author, A. (2023). Some Paper. doi:10.5555/embedded-doi.",
+            },
+        ],
+    )
+    store = Store(project)
+    rebuild_references(project, store)
+    row = store.conn.execute(
+        "SELECT r.matched_candidate FROM references_out r "
+        "JOIN sources s ON s.id=r.source_id WHERE s.cite_key='citing2024'"
+    ).fetchone()
+    store.close()
+    assert row is not None and row["matched_candidate"] == "C1"

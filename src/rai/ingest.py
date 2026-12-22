@@ -644,12 +644,12 @@ def ingest_local(
         }
         label = meta["cite_key"]
         seen.add(meta["key"])
-        role = str(side.get("role", "")).strip().lower()
+        role = str(side.get("role") or "").strip().lower()
         if role and role not in SOURCE_ROLES:
-            report.skipped.append(
-                (rel, f"unknown role {role!r}; use one of {', '.join(SOURCE_ROLES)}")
-            )
-            side = {k: v for k, v in side.items() if k != "role"}
+            msg = f"unknown role {role!r}; use one of {', '.join(SOURCE_ROLES)}"
+            report.skipped.append((rel, msg))
+            progress_step(say, index, total, f"{label}: skipped: {msg}")
+            continue
         try:
             outcome = _index_file(project, store, meta, path, report, pdf_engine, say)
             if outcome.ok:

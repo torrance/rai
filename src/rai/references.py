@@ -177,11 +177,11 @@ def rebuild_references(project: Project, store: Store) -> int:
         if c.get("title") or c.get("ref")
     ]
     cand_titles = {c["id"]: str(c.get("title") or "").lower() for c in candidates}
-    cand_doi = {
-        _norm_doi(str(c["ref"])): c["id"]
-        for c in candidates
-        if DOI.search(str(c.get("ref", "")))
-    }
+    cand_doi: dict[str, Any] = {}
+    for c in candidates:
+        match = DOI.search(str(c.get("ref", "")))
+        if match:
+            cand_doi[_norm_doi(match.group(0))] = c["id"]
 
     surnames = {s["id"]: author_surnames(authors_list(s)) for s in targets}
 
