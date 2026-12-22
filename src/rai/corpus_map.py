@@ -448,8 +448,12 @@ def build_map(
         themes = []
         new_cache = {}
         for n, group in enumerate(groups, start=1):
-            keys = sorted(c["cite_key"] for c in group["cards"])
-            digest = json_hash([c["card_data"] for c in group["cards"]])
+            ordered_cards = sorted(
+                group["cards"], key=lambda c: (c["cite_key"], c["source_key"])
+            )
+            keys = [c["cite_key"] for c in ordered_cards]
+            payloads = [_format_card_payload(c) for c in ordered_cards]
+            digest = json_hash(payloads)
             if digest in theme_cache:
                 themes.append(theme_cache[digest])
                 new_cache[digest] = theme_cache[digest]
@@ -470,10 +474,7 @@ def build_map(
                 load_prompt("corpus_theme"),
                 render_xml_block(
                     "source_cards",
-                    json.dumps(
-                        [_format_card_payload(c) for c in group["cards"]],
-                        ensure_ascii=False,
-                    ),
+                    json.dumps(payloads, ensure_ascii=False),
                     provenance=cards_prov,
                 ),
                 THEME_SCHEMA,

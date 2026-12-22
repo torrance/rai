@@ -1109,6 +1109,10 @@ def _write_combined_card(
         rows = "row" if structure_dropped == 1 else "rows"
         checks += f", {structure_dropped} structure {rows} dropped"
 
+    # Embed and update search chunks before overwriting files or notes, so an
+    # embedding failure leaves the previous card, backups, and note row intact.
+    _index_card(project, store, source, combined)
+
     json_file = card_json_path(project, source["cite_key"])
     md_file = card_path(project, source["cite_key"])
     if md_file.exists():
@@ -1145,7 +1149,6 @@ def _write_combined_card(
         card_model_signature(project),
         artefact_prompt_version(plan.card_kind),
     )
-    _index_card(project, store, source, combined)
     return card_record
 
 

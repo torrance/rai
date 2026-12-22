@@ -2370,3 +2370,102 @@ def test_removing_a_card_leaves_other_sources_alone(project, scripted):
     assert cards.remove_cards_without_a_card(project, store) == []
     assert cards.card_json_path(project, "keep2024").exists()
     assert search_card_hit(store)
+
+
+def test_write_combined_card_does_not_record_note_if_indexing_fails(built, monkeypatch):
+    def boom(*args, **kwargs):
+        raise RuntimeError("embedding down")
+
+    json_file = cards.card_json_path(built.project, "writer2024")
+    md_file = cards.card_path(built.project, "writer2024")
+    orig_json = json_file.read_text(encoding="utf-8")
+    orig_md = md_file.read_text(encoding="utf-8")
+    source = _set_role(built, "theory")
+    monkeypatch.setattr(cards, "_index_card", boom)
+    with pytest.raises(RuntimeError, match="embedding down"):
+        cards.build_card(built.project, built.store, source, say=lambda _: None)
+    assert json_file.read_text(encoding="utf-8") == orig_json
+    assert md_file.read_text(encoding="utf-8") == orig_md
+    assert "writer2024" in _stale_everything(built)["cards"]
+
+
+def test_corpus_map_theme_cache_invalidates_when_project_note_changes(
+    project, fake_ollama, monkeypatch
+):
+    from rai import corpus_map
+
+    project.limits.corpus_single_pass_cards = 0
+    store = Store(project)
+    for i in range(2):
+        key = f"k{i}"
+        store.conn.execute(
+            "INSERT INTO sources(key, title, cite_key, status) VALUES(?, ?, ?, 'ok')",
+            (f"local:{key}", f"Title {i}", key),
+        )
+        cards.write_json(
+            cards.card_json_path(project, key),
+            {"cite_key": key, "source_key": f"local:{key}", "card": {"thesis": "T"}},
+        )
+        cards.write_json(
+            cards.project_note_json_path(project, key),
+            {"overall": "initial relevance", "relevance": []},
+        )
+    store.conn.commit()
+    store.close()
+
+    theme_calls = 0
+
+    def fake_chat(proj, system, user, schema, retries=1, *, stage=""):
+        nonlocal theme_calls
+        if "members" in schema.get("properties", {}):
+            theme_calls += 1
+            return {
+                "name": "Theme",
+                "description": "d",
+                "members": [
+                    {"cite_key": "k0", "stance": "supports"},
+                    {"cite_key": "k1", "stance": "supports"},
+                ],
+                "tensions": "",
+            }
+        return {
+            "overview": "o",
+            "themes": [
+                {
+                    "name": "Theme",
+                    "description": "d",
+                    "members": [
+                        {"cite_key": "k0", "stance": "supports"},
+                        {"cite_key": "k1", "stance": "supports"},
+                    ],
+                }
+            ],
+            "disagreements": [],
+            "gaps": [],
+        }
+
+    monkeypatch.setattr(corpus_map, "chat_json", fake_chat)
+    monkeypatch.setattr(
+        corpus_map,
+        "_groups",
+        lambda proj, store, items: [{"cards": items}],
+    )
+    corpus_map.build_map(project, say=lambda _: None)
+    assert theme_calls == 1
+
+    # Unchanged inputs reuse the cache even when group ordering differs.
+    monkeypatch.setattr(
+        corpus_map,
+        "_groups",
+        lambda proj, store, items: [{"cards": list(reversed(items))}],
+    )
+    corpus_map.build_map(project, say=lambda _: None)
+    assert theme_calls == 1
+
+    # Changing a project note invalidates the theme cache.
+    cards.write_json(
+        cards.project_note_json_path(project, "k0"),
+        {"overall": "updated relevance", "relevance": [{"q": "q1", "fit": "strong"}]},
+    )
+    corpus_map.build_map(project, say=lambda _: None)
+    assert theme_calls == 2
